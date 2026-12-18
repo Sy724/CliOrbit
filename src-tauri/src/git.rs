@@ -32,12 +32,28 @@ pub struct GitStatusReport {
     pub recent_commits: Vec<GitCommitEntry>,
 }
 
+fn enriched_git_path() -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+        dirs.push(std::path::PathBuf::from(extra));
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        for seg in std::env::split_paths(&existing) {
+            if !dirs.contains(&seg) {
+                dirs.push(seg);
+            }
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 fn run_git(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .map_err(|e| format!("执行 git 失败: {e}"))
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(cwd);
+    if let Some(p) = enriched_git_path() {
+        cmd.env("PATH", p);
+    }
+    cmd.output().map_err(|e| format!("执行 git 失败: {e}"))
 }
 
 pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {

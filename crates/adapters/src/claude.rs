@@ -291,6 +291,7 @@ impl ClaudeAdapter {
             file_mtime,
             file_size,
             pinned: false,
+            archived: false,
         };
 
         let searchable_text = searchable_chunks.join("\n");
@@ -484,6 +485,76 @@ impl CliAdapter for ClaudeAdapter {
         match workspace_path {
             Some(dir) if !dir.is_empty() => Some(format!("cd {} && {}", shell_escape(dir), cmd)),
             _ => Some(cmd),
+        }
+    }
+
+    fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()> {
+        let projects_root = self.projects_dir();
+        if file_path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            anyhow::bail!("Refusing to delete non-jsonl Claude session path: {}", file_path.display());
+        }
+
+        if file_path.exists() {
+            let canon_root = std::fs::canonicalize(&projects_root)?;
+            let canon_file = std::fs::canonicalize(file_path)?;
+            if !canon_file.starts_with(&canon_root) {
+                anyhow::bail!(
+                    "Refusing to delete Claude session outside projects dir: {}",
+                    file_path.display()
+                );
+            }
+            if let Err(e) = std::fs::remove_file(&canon_file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+
+            if let Some(project_dir) = canon_file.parent() {
+                // Remove companion sub-agent/tool-result directory `<project>/<session-id>/` if present
+                let mut candidate_dirs: Vec<String> = Vec::new();
+                if is_safe_segment(native_id) {
+                    candidate_dirs.push(native_id.to_string());
+                }
+                if let Some(stem) = canon_file.file_stem().and_then(|s| s.to_str()) {
+                    if is_safe_segment(stem) && !candidate_dirs.iter().any(|c| c == stem) {
+                        candidate_dirs.push(stem.to_string());
+                    }
+                }
+                for dir_name in candidate_dirs {
+                    let sub_dir = project_dir.join(dir_name);
+                    if sub_dir.is_dir() {
+                        let _ = std::fs::remove_dir_all(&sub_dir);
+                    }
+                }
+
+                // Best-effort prune entry from Claude Code's `sessions-index.json`
+                prune_claude_sessions_index(project_dir, native_id);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_safe_segment(s: &str) -> bool {
+    !s.is_empty() && !s.contains('/') && !s.contains('\\') && s != "." && s != ".."
+}
+
+fn prune_claude_sessions_index(project_dir: &Path, native_id: &str) {
+    let index_path = project_dir.join("sessions-index.json");
+    let Ok(raw) = std::fs::read_to_string(&index_path) else {
+        return;
+    };
+    let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(entries) = val.get_mut("entries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let before = entries.len();
+    entries.retain(|entry| entry.get("sessionId").and_then(Value::as_str) != Some(native_id));
+    if entries.len() != before {
+        if let Ok(serialized) = serde_json::to_string_pretty(&val) {
+            let _ = std::fs::write(&index_path, serialized);
         }
     }
 }

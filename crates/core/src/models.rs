@@ -131,6 +131,8 @@ pub struct SessionSummary {
     pub file_size: u64,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +220,7 @@ pub struct SessionQuery {
     pub workspace_path: Option<String>,
     pub search: Option<String>,
     pub pinned_only: Option<bool>,
+    pub archived_only: Option<bool>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }

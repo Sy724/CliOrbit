@@ -34,13 +34,29 @@ async fn detect_clis(
     state: State<'_, AppState>,
     force_refresh: Option<bool>,
 ) -> Result<CliScanResult, String> {
-    if force_refresh == Some(true) {
-        invalidate_path_cache().await;
-    }
     let counts = state
         .index
         .counts_by_source()
         .map_err(|e| e.to_string())?;
+
+    if force_refresh != Some(true) {
+        let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
+        if !guard.is_empty() {
+            for cli in guard.iter_mut() {
+                cli.session_count = cli
+                    .source
+                    .and_then(|s| counts.get(&s).copied())
+                    .unwrap_or(0);
+            }
+            return Ok(CliScanResult {
+                clis: guard.clone(),
+                scanned_at: chrono::Utc::now().timestamp_millis(),
+            });
+        }
+    } else {
+        invalidate_path_cache().await;
+    }
+
     let scan = discover_all_clis(&counts).await;
     {
         let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
@@ -81,12 +97,42 @@ async fn toggle_pin_session(state: State<'_, AppState>, id: String) -> Result<bo
 }
 
 #[tauri::command]
+async fn toggle_archive_session(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.toggle_archive(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_archived_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let index = state.index.clone();
+    let adapters = state.adapters.clone();
+    tokio::task::spawn_blocking(move || index.delete_archived_session(&id, &adapters))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_archived_count(state: State<'_, AppState>) -> Result<usize, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.archived_count())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_workspaces(
     state: State<'_, AppState>,
     source: Option<CliSource>,
+    archived_only: Option<bool>,
 ) -> Result<Vec<WorkspaceStat>, String> {
     let index = state.index.clone();
-    tokio::task::spawn_blocking(move || index.list_workspaces(source))
+    let only_archived = archived_only.unwrap_or(false);
+    tokio::task::spawn_blocking(move || index.list_workspaces(source, only_archived))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
@@ -109,11 +155,46 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Session not found: {id}"))?;
     let adapter = adapter_for(summary.source);
-    let messages = adapter
+    let mut messages = adapter
         .parse_messages(Path::new(&summary.file_path))
         .map_err(|e| e.to_string())?;
+
+    let mut resume_native_id = summary.native_id.clone();
+
+    // If this session has a linked CLI continuation (e.g. Antigravity Desktop -> agy CLI),
+    // append the continuation messages seamlessly into the same conversation view.
+    if let Ok(Some((_target_sid, target_native_id, target_file_opt))) =
+        index.get_continuation(id)
+    {
+        let target_path = target_file_opt.or_else(|| {
+            if summary.source == CliSource::Agy {
+                dirs::home_dir().map(|h| {
+                    h.join(".gemini/antigravity-cli/brain")
+                        .join(&target_native_id)
+                        .join(".system_generated/logs/transcript.jsonl")
+                        .to_string_lossy()
+                        .to_string()
+                })
+            } else {
+                None
+            }
+        });
+        if let Some(ref tp) = target_path {
+            let p = Path::new(tp);
+            if p.is_file() {
+                if let Ok(mut cont_msgs) = adapter.parse_messages(p) {
+                    for m in &mut cont_msgs {
+                        m.id = format!("cont-{}", m.id);
+                    }
+                    messages.extend(cont_msgs);
+                }
+            }
+        }
+        resume_native_id = target_native_id;
+    }
+
     let resume_command =
-        adapter.resume_command(&summary.native_id, summary.workspace_path.as_deref());
+        adapter.resume_command(&resume_native_id, summary.workspace_path.as_deref());
     let touched_files = extract_touched_files(&messages, summary.workspace_path.as_deref());
     Ok(SessionDetail {
         summary,
@@ -198,68 +279,127 @@ async fn send_chat_message(
     tauri::async_runtime::spawn(async move {
         // Antigravity Desktop App sessions live in `~/.gemini/antigravity`, whereas
         // `agy --resume <id>` only resolves trajectories in `~/.gemini/antigravity-cli`.
-        // If the target trajectory isn't in `antigravity-cli`, seamlessly carry over the
-        // conversation context into a fresh native `agy` CLI session instead of failing
-        // with `not_found: trajectory not found`.
+        // Link each Desktop session 1:1 to a single hidden CLI continuation trajectory
+        // in `session_continuations` so continuing stays inside the exact same conversation
+        // without creating duplicate sessions in the list.
+        let mut linked_origin_session_id: Option<String> = None;
+
         if request.source == CliSource::Agy {
             if let Some(native_id) = request.native_session_id.clone() {
                 if !native_id.trim().is_empty() && !agy_cli_has_trajectory(&native_id) {
-                    let full_id = format!("agy:{native_id}");
-                    let idx_for_handoff = index.clone();
-                    let handoff_opt = tokio::task::spawn_blocking(move || {
-                        load_detail(&idx_for_handoff, &full_id)
-                            .ok()
-                            .map(|d| build_handoff_draft(&d))
-                    })
-                    .await
-                    .ok()
-                    .flatten();
+                    let origin_id = format!("agy:{native_id}");
+                    linked_origin_session_id = Some(origin_id.clone());
 
-                    if let Some(draft) = handoff_opt {
-                        request.prompt = format!(
-                            "{}\n\n---\n\n请基于以上历史对话上下文，直接处理以下最新消息：\n{}",
-                            draft.prompt,
-                            request.prompt.trim()
-                        );
+                    let existing_cont = index
+                        .get_continuation(&origin_id)
+                        .ok()
+                        .flatten()
+                        .filter(|(_, target_nid, _)| agy_cli_has_trajectory(target_nid));
+
+                    if let Some((_, target_nid, _)) = existing_cont {
+                        // Reuse the already-linked CLI continuation trajectory in place
+                        request.native_session_id = Some(target_nid);
+                    } else {
+                        // First time continuing this Desktop session in CliOrbit: carry over context once
+                        let idx_for_handoff = index.clone();
+                        let origin_for_load = origin_id.clone();
+                        let handoff_opt = tokio::task::spawn_blocking(move || {
+                            load_detail(&idx_for_handoff, &origin_for_load)
+                                .ok()
+                                .map(|d| build_handoff_draft(&d))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some(draft) = handoff_opt {
+                            let context_body = draft
+                                .prompt
+                                .split("\n---\n")
+                                .next()
+                                .unwrap_or(&draft.prompt)
+                                .trim();
+                            request.prompt = format!(
+                                "[CLIORBIT_CONTINUATION_CONTEXT]\n{}\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\n{}",
+                                context_body,
+                                request.prompt.trim()
+                            );
+                        }
+                        request.native_session_id = None;
                     }
-                    request.native_session_id = None;
-
-                    let _ = app.emit(
-                        "chat-stream",
-                        &ChatStreamEvent::ToolActivity {
-                            run_id: run_id.clone(),
-                            name: "会话续接".to_string(),
-                            detail: "该会话源自 Antigravity 桌面端，已自动携带上下文在 agy CLI 中新建可续聊会话".to_string(),
-                        },
-                    );
                 }
             }
         }
 
         let app_emit = app.clone();
+        let index_for_emit = index.clone();
+        let origin_for_emit = linked_origin_session_id.clone();
         let res = chat_manager
-            .run_turn(request, move |ev| {
+            .run_turn(request, move |mut ev| {
+                if let Some(ref origin_id) = origin_for_emit {
+                    match &mut ev {
+                        ChatStreamEvent::SessionResolved {
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            let _ = index_for_emit.set_continuation(
+                                origin_id,
+                                session_id,
+                                native_session_id,
+                            );
+                            *session_id = origin_id.clone();
+                        }
+                        ChatStreamEvent::Completed {
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            if let (Some(target_nid), Some(target_sid)) =
+                                (native_session_id.as_ref(), session_id.as_ref())
+                            {
+                                let _ = index_for_emit.set_continuation(
+                                    origin_id,
+                                    target_sid,
+                                    target_nid,
+                                );
+                            }
+                            *session_id = Some(origin_id.clone());
+                        }
+                        _ => {}
+                    }
+                }
                 let _ = app_emit.emit("chat-stream", &ev);
             })
             .await;
 
-        if let Err(err) = res {
-            let _ = app.emit(
-                "chat-stream",
-                &ChatStreamEvent::Completed {
-                    run_id,
-                    exit_code: -1,
-                    native_session_id: None,
-                    session_id: None,
-                    error: Some(err.to_string()),
-                },
-            );
-            return;
-        }
+        let resolved_sid = match res {
+            Ok(sid) => sid,
+            Err(err) => {
+                let _ = app.emit(
+                    "chat-stream",
+                    &ChatStreamEvent::Completed {
+                        run_id,
+                        exit_code: -1,
+                        native_session_id: None,
+                        session_id: linked_origin_session_id.clone(),
+                        error: Some(err.to_string()),
+                    },
+                );
+                return;
+            }
+        };
 
-        if let Ok(Ok(report)) =
+        let display_sid = linked_origin_session_id.or(resolved_sid);
+
+        if let Ok(Ok(mut report)) =
             tokio::task::spawn_blocking(move || index.sync_all(&adapters)).await
         {
+            if let Some(sid) = display_sid {
+                if !report.updated_session_ids.contains(&sid) {
+                    report.updated_session_ids.push(sid);
+                }
+            }
             let _ = app.emit("sessions-updated", &report);
         }
     });
@@ -487,6 +627,9 @@ pub fn run() {
             sync_sessions,
             list_sessions,
             toggle_pin_session,
+            toggle_archive_session,
+            delete_archived_session,
+            get_archived_count,
             list_workspaces,
             get_session_detail,
             build_handoff_prompt,

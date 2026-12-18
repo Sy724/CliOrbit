@@ -238,6 +238,7 @@ mod tests {
                 file_mtime: 0,
                 file_size: 0,
                 pinned: false,
+                archived: false,
             },
             messages: vec![
                 SessionMessage {

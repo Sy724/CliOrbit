@@ -1,12 +1,17 @@
 import { useEffect, useRef } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   Loader2,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   Plus,
   Search,
   Sparkles,
   SquarePen,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -22,12 +27,14 @@ import type { ActiveChatTurn, CliSource, SessionSummary } from "../types";
 
 interface SessionListProps {
   width: number;
+  sidebarCollapsed: boolean;
   sessions: SessionSummary[];
   draftTurns: ActiveChatTurn[];
   runningSessionIds: Set<string>;
   selectedKey: string | null;
   selectedSource: CliSource | null;
   selectedWorkspace: string | null;
+  archivedOnly: boolean;
   isComposingNew: boolean;
   search: string;
   loading: boolean;
@@ -35,17 +42,24 @@ interface SessionListProps {
   onSelect: (key: string) => void;
   onQuickNewChat: () => void;
   onTogglePin: (sessionId: string) => void;
+  onToggleArchive: (sessionId: string) => void;
+  onRequestDelete: (session: SessionSummary) => void;
+  onExitArchived: () => void;
   onDismissTurn: (turnKey: string) => void;
+  onExpandSidebar: () => void;
+  onCollapse: () => void;
 }
 
 export function SessionList({
   width,
+  sidebarCollapsed,
   sessions,
   draftTurns,
   runningSessionIds,
   selectedKey,
   selectedSource,
   selectedWorkspace,
+  archivedOnly,
   isComposingNew,
   search,
   loading,
@@ -53,10 +67,16 @@ export function SessionList({
   onSelect,
   onQuickNewChat,
   onTogglePin,
+  onToggleArchive,
+  onRequestDelete,
+  onExitArchived,
   onDismissTurn,
+  onExpandSidebar,
+  onCollapse,
 }: SessionListProps) {
   const { locale, t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
+  const visibleDrafts = archivedOnly ? [] : draftTurns;
   const selectedWsName = selectedWorkspace
     ? selectedWorkspace.split("/").filter(Boolean).pop() ?? selectedWorkspace
     : null;
@@ -90,12 +110,25 @@ export function SessionList({
       style={{ width }}
       className="flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/60"
     >
-      {/* Search header + quick new chat */}
+      {/* Search header + quick new chat + collapse controls */}
       <div
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 px-3"
+        className={`flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 pr-2.5 ${
+          sidebarCollapsed ? "pl-[84px]" : "pl-3"
+        }`}
       >
+        {sidebarCollapsed && (
+          <Tooltip content={t("layout.expandSidebar")} shortcut="⌘B">
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
         <div className="relative flex min-w-0 flex-1 items-center">
           <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
           <input
@@ -130,12 +163,39 @@ export function SessionList({
             <SquarePen className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
+        <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
+          <button
+            type="button"
+            onClick={onCollapse}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
       </div>
+
+      {/* Archived view indicator banner */}
+      {archivedOnly && (
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/60 bg-zinc-900/65 px-3.5 py-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-zinc-300">
+            <Archive className="h-3 w-3 text-indigo-400" />
+            {t("sessionList.archivedBanner")}
+            <span className="text-zinc-500">({sessions.length})</span>
+          </span>
+          <button
+            type="button"
+            onClick={onExitArchived}
+            className="text-indigo-400 transition hover:text-indigo-300 hover:underline"
+          >
+            {t("sessionList.exitArchived")}
+          </button>
+        </div>
+      )}
 
       {/* List */}
       <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/50">
         {/* In-flight brand-new conversations */}
-        {draftTurns.map((turn) => {
+        {visibleDrafts.map((turn) => {
           const meta = SOURCE_META[turn.source];
           const active = selectedKey === turn.key;
           return (
@@ -192,21 +252,29 @@ export function SessionList({
           );
         })}
 
-        {loading && sessions.length === 0 && draftTurns.length === 0 ? (
+        {loading && sessions.length === 0 && visibleDrafts.length === 0 ? (
           <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
             {t("sessionList.loading")}
           </div>
-        ) : sessions.length === 0 && draftTurns.length === 0 ? (
+        ) : sessions.length === 0 && visibleDrafts.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-2.5 px-6 text-center text-xs text-zinc-500">
-            <MessageSquare className="h-6 w-6 text-zinc-700" />
+            {archivedOnly ? (
+              <Archive className="h-6 w-6 text-zinc-700" />
+            ) : (
+              <MessageSquare className="h-6 w-6 text-zinc-700" />
+            )}
             <p>
-              {search
+              {archivedOnly
+                ? search
+                  ? t("sessionList.emptyArchivedSearch")
+                  : t("sessionList.emptyArchived")
+                : search
                 ? t("sessionList.emptySearch")
                 : selectedWsName
                 ? t("sessionList.emptyWorkspace", { workspace: selectedWsName })
                 : t("sessionList.emptyDefault")}
             </p>
-            {!search && selectedWorkspace && (
+            {!archivedOnly && !search && selectedWorkspace && (
               <button
                 type="button"
                 onClick={onQuickNewChat}
@@ -250,26 +318,62 @@ export function SessionList({
                     )}
                   </div>
                   <div className="flex items-center gap-1">
+                    {!session.archived && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTogglePin(session.id);
+                        }}
+                        title={
+                          session.pinned
+                            ? t("sessionList.unpin")
+                            : t("sessionList.pin")
+                        }
+                        className={`rounded p-0.5 transition ${
+                          session.pinned
+                            ? "text-amber-400"
+                            : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
+                        }`}
+                      >
+                        <Pin
+                          className={`h-3 w-3 ${session.pinned ? "fill-current" : ""}`}
+                        />
+                      </button>
+                    )}
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        onTogglePin(session.id);
+                        onToggleArchive(session.id);
                       }}
                       title={
-                        session.pinned
-                          ? t("sessionList.unpin")
-                          : t("sessionList.pin")
+                        session.archived
+                          ? t("sessionList.unarchive")
+                          : t("sessionList.archive")
                       }
                       className={`rounded p-0.5 transition ${
-                        session.pinned
-                          ? "text-amber-400"
+                        session.archived
+                          ? "text-indigo-400 opacity-80 hover:text-indigo-300 hover:opacity-100"
                           : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
                       }`}
                     >
-                      <Pin
-                        className={`h-3 w-3 ${session.pinned ? "fill-current" : ""}`}
-                      />
+                      {session.archived ? (
+                        <ArchiveRestore className="h-3 w-3" />
+                      ) : (
+                        <Archive className="h-3 w-3" />
+                      )}
                     </button>
+                    {session.archived && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRequestDelete(session);
+                        }}
+                        title={t("sessionList.delete")}
+                        className="rounded p-0.5 text-zinc-500 opacity-75 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                     <span className="text-[11px] text-zinc-500">
                       {formatRelativeTime(session.updatedAt, locale)}
                     </span>

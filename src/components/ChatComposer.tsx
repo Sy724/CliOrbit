@@ -4,7 +4,6 @@ import {
   api,
   filterEffortOptions,
   getExecutionModeOptions,
-  SOURCE_META,
 } from "../api";
 import { useI18n } from "../i18n";
 import { SelectField } from "./SelectField";
@@ -54,7 +53,6 @@ export function ChatComposer({
   const [models, setModels] = useState<CliModelOption[]>([]);
   const composingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const meta = SOURCE_META[source];
 
   useEffect(() => {
     let cancelled = false;
@@ -214,18 +212,13 @@ export function ChatComposer({
               placeholder ??
               (isRunning
                 ? t("composer.placeholderRunning")
-                : t("composer.placeholderReady", { cli: meta.label }))
+                : t("composer.placeholderReady"))
             }
             className="w-full resize-none bg-transparent pr-4 text-[13px] leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
           />
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 flex items-center gap-1.5">
-                <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
-                <span className="font-medium text-zinc-400">{meta.short}</span>
-              </span>
-
               {/* Model Selector */}
               <div className="flex h-7 max-w-[200px] items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2">
                 <Cpu className="h-3 w-3 shrink-0 text-indigo-400" />

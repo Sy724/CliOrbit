@@ -7,7 +7,7 @@ use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -75,25 +75,27 @@ impl CodexAdapter {
             }
         }
 
-        // 2. Fallback title from session_index.jsonl
+        // 2. Fallback title from session_index.jsonl (stream match without building full map)
         if meta.title.is_none() {
             let index_path = self.root_dir.join("session_index.jsonl");
             if let Ok(file) = File::open(index_path) {
                 let reader = BufReader::new(file);
-                let mut map: HashMap<String, String> = HashMap::new();
+                let mut matched_title: Option<String> = None;
                 for line in reader.lines().map_while(Result::ok) {
+                    if !line.contains(native_id) {
+                        continue;
+                    }
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                        if let (Some(id), Some(name)) = (
-                            v.get("id").and_then(Value::as_str),
-                            v.get("thread_name").and_then(Value::as_str),
-                        ) {
-                            if !name.trim().is_empty() {
-                                map.insert(id.to_string(), name.trim().to_string());
+                        if v.get("id").and_then(Value::as_str) == Some(native_id) {
+                            if let Some(name) = v.get("thread_name").and_then(Value::as_str) {
+                                if !name.trim().is_empty() {
+                                    matched_title = Some(name.trim().to_string());
+                                }
                             }
                         }
                     }
                 }
-                meta.title = map.remove(native_id);
+                meta.title = matched_title;
             }
         }
 
@@ -451,6 +453,7 @@ impl CodexAdapter {
             file_mtime,
             file_size,
             pinned: false,
+            archived: false,
         };
 
         Ok(Some((
@@ -543,6 +546,80 @@ impl CliAdapter for CodexAdapter {
         match workspace_path {
             Some(dir) if !dir.is_empty() => Some(format!("cd {} && {}", shell_escape(dir), cmd)),
             _ => Some(cmd),
+        }
+    }
+
+    fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()> {
+        if file_path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            anyhow::bail!("Refusing to delete non-jsonl Codex session path: {}", file_path.display());
+        }
+
+        if file_path.exists() {
+            let canon_file = std::fs::canonicalize(file_path)?;
+            let allowed_roots = [
+                self.sessions_dir(),
+                self.root_dir.join("archived_sessions"),
+            ];
+            let inside_allowed = allowed_roots.iter().any(|root| {
+                std::fs::canonicalize(root)
+                    .map(|canon_root| canon_file.starts_with(&canon_root))
+                    .unwrap_or(false)
+            });
+            if !inside_allowed {
+                anyhow::bail!(
+                    "Refusing to delete Codex session outside sessions dir: {}",
+                    file_path.display()
+                );
+            }
+            if let Err(e) = std::fs::remove_file(&canon_file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+        }
+
+        // Best-effort cleanup of Codex local metadata (non-fatal if locked by running app-server)
+        self.prune_codex_metadata(native_id);
+        Ok(())
+    }
+}
+
+impl CodexAdapter {
+    fn prune_codex_metadata(&self, native_id: &str) {
+        let db_path = self.root_dir.join("state_5.sqlite");
+        if db_path.is_file() {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(400));
+                let _ = conn.pragma_update(None, "foreign_keys", "ON");
+                let _ = conn.execute("DELETE FROM threads WHERE id = ?1", [native_id]);
+            }
+        }
+
+        let index_path = self.root_dir.join("session_index.jsonl");
+        if let Ok(raw) = std::fs::read_to_string(&index_path) {
+            let mut changed = false;
+            let kept: Vec<&str> = raw
+                .lines()
+                .filter(|line| {
+                    let matches = serde_json::from_str::<Value>(line)
+                        .ok()
+                        .and_then(|v| v.get("id").and_then(Value::as_str).map(|s| s == native_id))
+                        .unwrap_or(false);
+                    if matches {
+                        changed = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            if changed {
+                let mut out = kept.join("\n");
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                let _ = std::fs::write(&index_path, out);
+            }
         }
     }
 }

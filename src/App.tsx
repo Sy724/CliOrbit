@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
 import { api, SOURCE_META } from "./api";
 import { I18nProvider, translate, type Locale } from "./i18n";
 import { CliStatusModal } from "./components/CliStatusModal";
@@ -65,6 +66,8 @@ export default function App() {
   const [selectedSource, setSelectedSource] = useState<CliSource | null>(null);
   const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(null);
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [archivedOnly, setArchivedOnly] = useState(false);
+  const [archivedCount, setArchivedCount] = useState(0);
   const [search, setSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -81,6 +84,8 @@ export default function App() {
   const [showCliModal, setShowCliModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
+  const [deletingSession, setDeletingSession] = useState(false);
 
   const [statsDays, setStatsDays] = useState<number | null>(1);
   const [stats, setStats] = useState<TokenStatsReport | null>(null);
@@ -121,33 +126,36 @@ export default function App() {
       byPath.set(ws.workspacePath, ws);
     }
     const customOnly = new Set<string>();
-    for (const cp of settings.customProjects) {
-      const visible =
-        selectedSource === null ||
-        cp.sources.length === 0 ||
-        cp.sources.includes(selectedSource);
-      if (!visible) continue;
-      if (!byPath.has(cp.path)) {
-        const displayName =
-          cp.path.split("/").filter(Boolean).pop() ?? cp.path;
-        byPath.set(cp.path, {
-          workspacePath: cp.path,
-          displayName,
-          sessionCount: 0,
-        });
-        customOnly.add(cp.path);
+    if (!archivedOnly) {
+      for (const cp of settings.customProjects) {
+        const visible =
+          selectedSource === null ||
+          cp.sources.length === 0 ||
+          cp.sources.includes(selectedSource);
+        if (!visible) continue;
+        if (!byPath.has(cp.path)) {
+          const displayName =
+            cp.path.split("/").filter(Boolean).pop() ?? cp.path;
+          byPath.set(cp.path, {
+            workspacePath: cp.path,
+            displayName,
+            sessionCount: 0,
+          });
+          customOnly.add(cp.path);
+        }
       }
     }
     return {
       mergedWorkspaces: Array.from(byPath.values()),
       customOnlyWorkspaces: customOnly,
     };
-  }, [workspaces, settings.customProjects, selectedSource]);
+  }, [workspaces, settings.customProjects, selectedSource, archivedOnly]);
 
   const stateRef = useRef({
     selectedSource,
     selectedWorkspace,
     pinnedOnly,
+    archivedOnly,
     search,
     selectedKey,
     statsDays,
@@ -159,6 +167,7 @@ export default function App() {
     selectedSource,
     selectedWorkspace,
     pinnedOnly,
+    archivedOnly,
     search,
     selectedKey,
     statsDays,
@@ -213,16 +222,22 @@ export default function App() {
   }, []);
 
   const loadMetadata = useCallback(
-    async (sourceFilter: CliSource | null, forceRefresh = false) => {
+    async (
+      sourceFilter: CliSource | null,
+      onlyArchived = false,
+      forceRefresh = false
+    ) => {
       setScanningClis(true);
       try {
-        const [scan, ws] = await Promise.all([
+        const [scan, ws, archCount] = await Promise.all([
           api.detectClis(forceRefresh),
-          api.listWorkspaces(sourceFilter),
+          api.listWorkspaces(sourceFilter, onlyArchived),
+          api.getArchivedCount(),
         ]);
         setClis(scan.clis);
         setLastCliScan(scan.scannedAt);
         setWorkspaces(ws);
+        setArchivedCount(archCount);
       } finally {
         setScanningClis(false);
       }
@@ -235,7 +250,8 @@ export default function App() {
       source: CliSource | null,
       workspacePath: string | null,
       searchText: string,
-      onlyPinned: boolean
+      onlyPinned: boolean,
+      onlyArchived: boolean
     ) => {
       setLoadingList(true);
       try {
@@ -244,6 +260,7 @@ export default function App() {
           workspacePath,
           search: searchText || null,
           pinnedOnly: onlyPinned ? true : null,
+          archivedOnly: onlyArchived ? true : null,
           limit: 300,
         });
         setSessions(list);
@@ -269,8 +286,14 @@ export default function App() {
     try {
       const report = await api.syncSessions();
       await Promise.all([
-        loadMetadata(selectedSource, true),
-        loadSessions(selectedSource, selectedWorkspace, search, pinnedOnly),
+        loadMetadata(selectedSource, archivedOnly, true),
+        loadSessions(
+          selectedSource,
+          selectedWorkspace,
+          search,
+          pinnedOnly,
+          archivedOnly
+        ),
         activeTab === "analytics" ? loadStats(statsDays) : Promise.resolve(),
         refreshTraySummary(runningTurns.length),
       ]);
@@ -299,6 +322,7 @@ export default function App() {
     selectedWorkspace,
     search,
     pinnedOnly,
+    archivedOnly,
     activeTab,
     statsDays,
     notify,
@@ -320,6 +344,9 @@ export default function App() {
 
       setActiveTab("sessions");
       setComposeTarget(null);
+      if (!params.targetSessionId) {
+        setArchivedOnly(false);
+      }
       setSelectedKey(turnKey);
       if (!params.targetSessionId) {
         setDetail(null);
@@ -336,10 +363,15 @@ export default function App() {
         reasoningEffort: params.reasoningEffort,
         prompt: params.prompt,
         startedAt: Date.now(),
+        lastActivityAt: Date.now(),
+        finishedAt: null,
         commandPreview: "",
+        phase: "starting",
+        statusMessage: null,
         text: "",
         thinking: "",
         tools: [],
+        runtimeLogs: [],
         stderr: [],
         status: "running",
         error: null,
@@ -363,9 +395,17 @@ export default function App() {
         setTurnsByKey((prev) => {
           const cur = prev[turnKey];
           if (!cur || cur.runId !== runId) return prev;
+          const now = Date.now();
           return {
             ...prev,
-            [turnKey]: { ...cur, status: "error", error: String(e) },
+            [turnKey]: {
+              ...cur,
+              status: "error",
+              phase: "error",
+              finishedAt: now,
+              lastActivityAt: now,
+              error: String(e),
+            },
           };
         });
       }
@@ -597,7 +637,8 @@ export default function App() {
           cur.selectedSource,
           cur.selectedWorkspace,
           cur.search,
-          cur.pinnedOnly
+          cur.pinnedOnly,
+          cur.archivedOnly
         );
         setDetail((prev) =>
           prev && prev.summary.id === sessionId
@@ -620,6 +661,106 @@ export default function App() {
     },
     [loadSessions, notify]
   );
+
+  const handleToggleArchive = useCallback(
+    async (sessionId: string) => {
+      try {
+        const archived = await api.toggleArchiveSession(sessionId);
+        const cur = stateRef.current;
+        await Promise.all([
+          loadSessions(
+            cur.selectedSource,
+            cur.selectedWorkspace,
+            cur.search,
+            cur.pinnedOnly,
+            cur.archivedOnly
+          ),
+          api
+            .listWorkspaces(cur.selectedSource, cur.archivedOnly)
+            .then(setWorkspaces),
+          api.detectClis(false).then((scan) => {
+            setClis(scan.clis);
+            setLastCliScan(scan.scannedAt);
+          }),
+          api.getArchivedCount().then(setArchivedCount),
+        ]);
+        setDetail((prev) =>
+          prev && prev.summary.id === sessionId
+            ? { ...prev, summary: { ...prev.summary, archived } }
+            : prev
+        );
+        notify(
+          translate(
+            stateRef.current.settings.locale,
+            archived ? "app.archived" : "app.unarchived"
+          )
+        );
+      } catch (e) {
+        notify(
+          translate(stateRef.current.settings.locale, "app.archiveFail", {
+            err: String(e),
+          })
+        );
+      }
+    },
+    [loadSessions, notify]
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget || deletingSession) return;
+    const target = deleteTarget;
+    setDeletingSession(true);
+    try {
+      await api.deleteArchivedSession(target.id);
+      setDeleteTarget(null);
+      const cur = stateRef.current;
+      if (cur.selectedKey === target.id) {
+        setSelectedKey(null);
+        setDetail(null);
+      }
+      await Promise.all([
+        loadSessions(
+          cur.selectedSource,
+          cur.selectedWorkspace,
+          cur.search,
+          cur.pinnedOnly,
+          cur.archivedOnly
+        ),
+        api
+          .listWorkspaces(cur.selectedSource, cur.archivedOnly)
+          .then(setWorkspaces),
+        api.detectClis(false).then((scan) => {
+          setClis(scan.clis);
+          setLastCliScan(scan.scannedAt);
+        }),
+        api.getArchivedCount().then(setArchivedCount),
+        refreshTraySummary(
+          Object.values(cur.turnsByKey).filter((t) => t.status === "running")
+            .length
+        ),
+      ]);
+      notify(translate(stateRef.current.settings.locale, "app.deleted"));
+    } catch (e) {
+      notify(
+        translate(stateRef.current.settings.locale, "app.deleteFail", {
+          err: String(e),
+        })
+      );
+    } finally {
+      setDeletingSession(false);
+    }
+  }, [deleteTarget, deletingSession, loadSessions, notify, refreshTraySummary]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deletingSession) {
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteTarget, deletingSession]);
 
   const handleOpenHandoff = useCallback(
     async (sessionId: string) => {
@@ -644,8 +785,8 @@ export default function App() {
       try {
         await api.syncSessions();
         await Promise.all([
-          loadMetadata(null),
-          loadSessions(null, null, "", false),
+          loadMetadata(null, false),
+          loadSessions(null, null, "", false, false),
           refreshTraySummary(0),
         ]);
       } finally {
@@ -664,9 +805,13 @@ export default function App() {
         cur.selectedSource,
         cur.selectedWorkspace,
         cur.search,
-        cur.pinnedOnly
+        cur.pinnedOnly,
+        cur.archivedOnly
       );
-      void api.listWorkspaces(cur.selectedSource).then(setWorkspaces);
+      void api
+        .listWorkspaces(cur.selectedSource, cur.archivedOnly)
+        .then(setWorkspaces);
+      void api.getArchivedCount().then(setArchivedCount);
       void api.detectClis(false).then((scan) => {
         setClis(scan.clis);
         setLastCliScan(scan.scannedAt);
@@ -761,40 +906,209 @@ export default function App() {
         );
         if (!entry) return prev;
         const [k, t] = entry;
+        const now = Date.now();
         let updated: ActiveChatTurn = t;
+        const appendLog = (
+          logs: ActiveChatTurn["runtimeLogs"],
+          item: Omit<ActiveChatTurn["runtimeLogs"][number], "id" | "ts"> & {
+            id?: string;
+          }
+        ) => {
+          const id = item.id ?? `log-${now}-${logs.length}`;
+          const existingIdx = item.id
+            ? logs.findIndex((l) => l.id === item.id)
+            : -1;
+          if (existingIdx >= 0) {
+            const copy = [...logs];
+            copy[existingIdx] = {
+              ...copy[existingIdx],
+              label: item.label || copy[existingIdx].label,
+              detail: item.detail || copy[existingIdx].detail,
+              status: item.status ?? copy[existingIdx].status,
+            };
+            return copy;
+          }
+          return [...logs.slice(-79), { ...item, id, ts: now }];
+        };
 
         switch (ev.type) {
           case "started":
-            updated = { ...t, commandPreview: ev.commandPreview };
-            break;
-          case "session_resolved":
-            updated = { ...t, resolvedSessionId: ev.sessionId };
-            break;
-          case "text_delta":
-            updated = { ...t, text: t.text + ev.text };
-            break;
-          case "text_replace":
-            updated = { ...t, text: ev.text };
-            break;
-          case "thinking_delta":
-            updated = { ...t, thinking: t.thinking + ev.text };
-            break;
-          case "tool_activity":
             updated = {
               ...t,
-              tools: [...t.tools, { name: ev.name, detail: ev.detail }],
+              commandPreview: ev.commandPreview,
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                id: "started",
+                kind: "status",
+                label: "CLI process started",
+                detail: ev.commandPreview,
+                status: "done",
+              }),
             };
             break;
+          case "session_resolved":
+            updated = {
+              ...t,
+              resolvedSessionId: ev.sessionId,
+              phase: t.phase === "starting" ? "connected" : t.phase,
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                id: `session-${ev.sessionId}`,
+                kind: "status",
+                label: "Session connected",
+                detail: ev.nativeSessionId,
+                status: "done",
+              }),
+            };
+            break;
+          case "status": {
+            const stage =
+              ev.stage === "connected" ||
+              ev.stage === "thinking" ||
+              ev.stage === "tool" ||
+              ev.stage === "responding"
+                ? ev.stage
+                : t.phase;
+            updated = {
+              ...t,
+              phase: stage,
+              statusMessage: ev.message,
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                kind: "status",
+                label: ev.message,
+              }),
+            };
+            break;
+          }
+          case "text_delta":
+            updated = {
+              ...t,
+              text: t.text + ev.text,
+              phase: "responding",
+              statusMessage: null,
+              lastActivityAt: now,
+            };
+            break;
+          case "text_replace":
+            updated = {
+              ...t,
+              text: ev.text,
+              phase: "responding",
+              statusMessage: null,
+              lastActivityAt: now,
+            };
+            break;
+          case "thinking_delta": {
+            const hadThinking = t.thinking.length > 0;
+            updated = {
+              ...t,
+              thinking: t.thinking + ev.text,
+              phase: t.text ? t.phase : "thinking",
+              lastActivityAt: now,
+              runtimeLogs: hadThinking
+                ? t.runtimeLogs
+                : appendLog(t.runtimeLogs, {
+                    id: "thinking-start",
+                    kind: "thinking",
+                    label: "Thinking…",
+                  }),
+            };
+            break;
+          }
+          case "tool_activity": {
+            const toolStatus = ev.status ?? "running";
+            const callId =
+              ev.callId?.trim() || `tool-${t.tools.length}-${ev.name}`;
+            const existingIdx = ev.callId
+              ? t.tools.findIndex((item) => item.id === callId)
+              : -1;
+            const nextTools = [...t.tools];
+            let effectiveName = ev.name;
+            let effectiveDetail = ev.detail;
+            if (existingIdx >= 0) {
+              const prevTool = nextTools[existingIdx];
+              effectiveName = prevTool.name || ev.name;
+              effectiveDetail = ev.detail || prevTool.detail;
+              nextTools[existingIdx] = {
+                ...prevTool,
+                name: effectiveName,
+                detail: effectiveDetail,
+                status: toolStatus,
+                finishedAt:
+                  toolStatus === "done" || toolStatus === "error"
+                    ? now
+                    : prevTool.finishedAt,
+              };
+            } else {
+              nextTools.push({
+                id: callId,
+                name: ev.name,
+                detail: ev.detail,
+                status: toolStatus,
+                startedAt: now,
+                finishedAt:
+                  toolStatus === "done" || toolStatus === "error" ? now : null,
+              });
+            }
+            const anyRunning = nextTools.some((item) => item.status === "running");
+            updated = {
+              ...t,
+              tools: nextTools,
+              phase: anyRunning ? "tool" : t.text ? "responding" : "thinking",
+              statusMessage: anyRunning
+                ? `${effectiveName}${effectiveDetail ? `: ${effectiveDetail}` : ""}`
+                : t.statusMessage,
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                id: `tool:${callId}`,
+                kind: "tool",
+                label: effectiveName,
+                detail: effectiveDetail,
+                status: toolStatus,
+              }),
+            };
+            break;
+          }
           case "stderr_line":
-            updated = { ...t, stderr: [...t.stderr, ev.line] };
+            updated = {
+              ...t,
+              stderr: [...t.stderr, ev.line],
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                kind: "stderr",
+                label: "stderr",
+                detail: ev.line,
+              }),
+            };
             break;
           case "completed": {
             const resolvedSid = ev.sessionId ?? t.resolvedSessionId;
+            const finalizedTools = t.tools.map((item) =>
+              item.status === "running"
+                ? {
+                    ...item,
+                    status: (ev.error ? "error" : "done") as "done" | "error",
+                    finishedAt: now,
+                  }
+                : item
+            );
             updated = {
               ...t,
+              tools: finalizedTools,
               resolvedSessionId: resolvedSid,
               status: ev.error ? "error" : "done",
+              phase: ev.error ? "error" : "done",
+              finishedAt: now,
+              lastActivityAt: now,
               error: ev.error,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                id: "completed",
+                kind: ev.error ? "error" : "status",
+                label: ev.error ? "Failed" : "Completed",
+                detail: ev.error ?? `exit ${ev.exitCode}`,
+                status: ev.error ? "error" : "done",
+              }),
             };
             break;
           }
@@ -817,8 +1131,9 @@ export default function App() {
           void api.sendNotification("CliOrbit", body).catch(() => {});
         }
 
-        if (!ev.error && ev.sessionId) {
-          const sid = ev.sessionId;
+        const resolvedSid = ev.sessionId ?? origTurn?.resolvedSessionId ?? null;
+        if (!ev.error && resolvedSid) {
+          const sid = resolvedSid;
           setTimeout(() => {
             void api
               .getSessionDetail(sid)
@@ -857,15 +1172,30 @@ export default function App() {
   }, [loadSessions, loadStats, notify, refreshTraySummary]);
 
   useEffect(() => {
-    void api.listWorkspaces(selectedSource).then(setWorkspaces);
-  }, [selectedSource]);
+    void api
+      .listWorkspaces(selectedSource, archivedOnly)
+      .then(setWorkspaces);
+  }, [selectedSource, archivedOnly]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void loadSessions(selectedSource, selectedWorkspace, search, pinnedOnly);
+      void loadSessions(
+        selectedSource,
+        selectedWorkspace,
+        search,
+        pinnedOnly,
+        archivedOnly
+      );
     }, 140);
     return () => clearTimeout(timer);
-  }, [selectedSource, selectedWorkspace, search, pinnedOnly, loadSessions]);
+  }, [
+    selectedSource,
+    selectedWorkspace,
+    search,
+    pinnedOnly,
+    archivedOnly,
+    loadSessions,
+  ]);
 
   useEffect(() => {
     if (activeTab === "analytics") {
@@ -897,6 +1227,34 @@ export default function App() {
     };
   }, [selectedKey]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "b" && e.shiftKey) {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          sessionListCollapsed: !prev.sessionListCollapsed,
+        }));
+      } else if (key === "b" && !e.shiftKey) {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          sidebarCollapsed: !prev.sidebarCollapsed,
+        }));
+      } else if (key === "k") {
+        setSettings((prev) =>
+          prev.sessionListCollapsed
+            ? { ...prev, sessionListCollapsed: false }
+            : prev
+        );
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const totalSessions = clis.reduce((acc, c) => acc + c.sessionCount, 0);
 
   return (
@@ -907,86 +1265,129 @@ export default function App() {
       }
     >
       <div className="relative flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
-      <Sidebar
-        activeTab={activeTab}
-        clis={clis}
-        workspaces={mergedWorkspaces}
-        customOnlyWorkspaces={customOnlyWorkspaces}
-        selectedSource={selectedSource}
-        selectedWorkspace={selectedWorkspace}
-        pinnedOnly={pinnedOnly}
-        syncing={syncing}
-        runningCount={runningTurns.length}
-        totalSessions={totalSessions}
-        onChangeTab={setActiveTab}
-        onSelectSource={(src) => {
-          setSelectedSource(src);
-          setComposeTarget(null);
-        }}
-        onSelectWorkspace={(ws) => {
-          setSelectedWorkspace(ws);
-          setComposeTarget(null);
-        }}
-        onAddWorkspace={() => void handleAddWorkspace()}
-        onRemoveWorkspace={handleRemoveWorkspace}
-        onTogglePinnedOnly={setPinnedOnly}
-        onSync={runSync}
-        onOpenCliModal={() => setShowCliModal(true)}
-        onOpenNewChat={() => setShowNewChatModal(true)}
-        onOpenSettings={() => setShowSettingsModal(true)}
-      />
+      {!settings.sidebarCollapsed && (
+        <Sidebar
+          activeTab={activeTab}
+          clis={clis}
+          workspaces={mergedWorkspaces}
+          customOnlyWorkspaces={customOnlyWorkspaces}
+          selectedSource={selectedSource}
+          selectedWorkspace={selectedWorkspace}
+          pinnedOnly={pinnedOnly}
+          archivedOnly={archivedOnly}
+          archivedCount={archivedCount}
+          syncing={syncing}
+          runningCount={runningTurns.length}
+          totalSessions={totalSessions}
+          onChangeTab={setActiveTab}
+          onSelectSource={(src) => {
+            setSelectedSource(src);
+            setComposeTarget(null);
+          }}
+          onSelectWorkspace={(ws) => {
+            setSelectedWorkspace(ws);
+            setComposeTarget(null);
+          }}
+          onAddWorkspace={() => void handleAddWorkspace()}
+          onRemoveWorkspace={handleRemoveWorkspace}
+          onTogglePinnedOnly={(val) => {
+            setPinnedOnly(val);
+            if (val) setArchivedOnly(false);
+          }}
+          onToggleArchivedOnly={(val) => {
+            setArchivedOnly(val);
+            if (val) {
+              setPinnedOnly(false);
+              setComposeTarget(null);
+            }
+          }}
+          onSync={runSync}
+          onOpenCliModal={() => setShowCliModal(true)}
+          onOpenNewChat={() => setShowNewChatModal(true)}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onCollapse={() =>
+            setSettings((prev) => ({ ...prev, sidebarCollapsed: true }))
+          }
+        />
+      )}
 
       {activeTab === "sessions" ? (
         <>
-          <SessionList
-            width={settings.sessionListWidth}
-            sessions={sessions}
-            draftTurns={draftTurns}
-            runningSessionIds={runningSessionIds}
-            selectedKey={selectedKey}
-            selectedSource={selectedSource}
-            selectedWorkspace={selectedWorkspace}
-            isComposingNew={composeTarget !== null}
-            search={search}
-            loading={loadingList}
-            onSearchChange={setSearch}
-            onSelect={(key) => {
-              setComposeTarget(null);
-              setSelectedKey(key);
-            }}
-            onQuickNewChat={handleQuickNewChat}
-            onTogglePin={(id) => void handleTogglePin(id)}
-            onDismissTurn={handleDismissTurn}
-          />
+          {!settings.sessionListCollapsed && (
+            <>
+              <SessionList
+                width={settings.sessionListWidth}
+                sidebarCollapsed={settings.sidebarCollapsed}
+                sessions={sessions}
+                draftTurns={draftTurns}
+                runningSessionIds={runningSessionIds}
+                selectedKey={selectedKey}
+                selectedSource={selectedSource}
+                selectedWorkspace={selectedWorkspace}
+                archivedOnly={archivedOnly}
+                isComposingNew={composeTarget !== null}
+                search={search}
+                loading={loadingList}
+                onSearchChange={setSearch}
+                onSelect={(key) => {
+                  setComposeTarget(null);
+                  setSelectedKey(key);
+                }}
+                onQuickNewChat={handleQuickNewChat}
+                onTogglePin={(id) => void handleTogglePin(id)}
+                onToggleArchive={(id) => void handleToggleArchive(id)}
+                onRequestDelete={(session) => setDeleteTarget(session)}
+                onExitArchived={() => setArchivedOnly(false)}
+                onDismissTurn={handleDismissTurn}
+                onExpandSidebar={() =>
+                  setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+                }
+                onCollapse={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    sessionListCollapsed: true,
+                  }))
+                }
+              />
 
-          <ResizeHandle
-            title={translate(settings.locale, "layout.resizeTooltip")}
-            onDragStart={() => {
-              sessionListDragStartRef.current = settings.sessionListWidth;
-            }}
-            onDragMove={(dx) => {
-              const next = Math.round(
-                Math.max(
-                  200,
-                  Math.min(540, sessionListDragStartRef.current + dx)
-                )
-              );
-              setSettings((prev) =>
-                prev.sessionListWidth === next
-                  ? prev
-                  : { ...prev, sessionListWidth: next }
-              );
-            }}
-            onReset={() =>
-              setSettings((prev) => ({ ...prev, sessionListWidth: 300 }))
-            }
-          />
+              <ResizeHandle
+                title={translate(settings.locale, "layout.resizeTooltip")}
+                onDragStart={() => {
+                  sessionListDragStartRef.current = settings.sessionListWidth;
+                }}
+                onDragMove={(dx) => {
+                  const next = Math.round(
+                    Math.max(
+                      200,
+                      Math.min(540, sessionListDragStartRef.current + dx)
+                    )
+                  );
+                  setSettings((prev) =>
+                    prev.sessionListWidth === next
+                      ? prev
+                      : { ...prev, sessionListWidth: next }
+                  );
+                }}
+                onReset={() =>
+                  setSettings((prev) => ({ ...prev, sessionListWidth: 300 }))
+                }
+              />
+            </>
+          )}
 
           <ConversationView
             detail={detail}
             activeTurn={currentTurn}
             composeTarget={composeTarget}
             loading={loadingDetail}
+            sidebarCollapsed={settings.sidebarCollapsed}
+            sessionListCollapsed={settings.sessionListCollapsed}
+            onExpandSidebar={() =>
+              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+            }
+            onExpandSessionList={() =>
+              setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
+            }
             selectedModel={selectedModel}
             executionMode={executionMode}
             reasoningEffort={reasoningEffort}
@@ -1023,6 +1424,8 @@ export default function App() {
             onRetryTurn={handleRetryTurn}
             onDismissTurn={handleDismissTurn}
             onTogglePin={(id) => void handleTogglePin(id)}
+            onToggleArchive={(id) => void handleToggleArchive(id)}
+            onRequestDelete={(session) => setDeleteTarget(session)}
             onOpenNewChat={() => setShowNewChatModal(true)}
             onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
             onNotify={notify}
@@ -1041,6 +1444,10 @@ export default function App() {
             days={statsDays}
             loading={loadingStats}
             effectiveTheme={effectiveTheme}
+            sidebarCollapsed={settings.sidebarCollapsed}
+            onExpandSidebar={() =>
+              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+            }
             onChangeDays={setStatsDays}
           />
         </Suspense>
@@ -1051,7 +1458,7 @@ export default function App() {
           clis={clis}
           scannedAt={lastCliScan}
           scanning={scanningClis}
-          onRescan={() => void loadMetadata(selectedSource, true)}
+          onRescan={() => void loadMetadata(selectedSource, archivedOnly, true)}
           onClose={() => setShowCliModal(false)}
         />
       )}
@@ -1131,6 +1538,90 @@ export default function App() {
           onClose={() => setShowSettingsModal(false)}
           onNotify={notify}
         />
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+          onClick={() => {
+            if (!deletingSession) setDeleteTarget(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  {translate(settings.locale, "deleteModal.title")}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingSession}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-zinc-300">
+              {translate(settings.locale, "deleteModal.description", {
+                title: deleteTarget.title,
+              })}
+            </p>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-[11px]">
+              <div className="mb-1 flex items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${SOURCE_META[deleteTarget.source].badgeClass}`}
+                >
+                  {SOURCE_META[deleteTarget.source].label}
+                </span>
+                <span className="text-zinc-500">
+                  {translate(settings.locale, "deleteModal.fileLabel")}
+                </span>
+              </div>
+              <p className="break-all font-mono text-[10.5px] text-zinc-400">
+                {deleteTarget.filePath}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingSession}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+              >
+                {translate(settings.locale, "common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={deletingSession}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-60"
+              >
+                {deletingSession ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {translate(settings.locale, "deleteModal.deleting")}
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {translate(settings.locale, "deleteModal.confirm")}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {statusBanner && (

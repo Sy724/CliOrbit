@@ -1,18 +1,23 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   Bot,
   Brain,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Loader2,
   RotateCcw,
+  Terminal,
   User,
   Wrench,
   X,
+  XCircle,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { ActiveChatTurn } from "../types";
+import type { ActiveChatTurn, RuntimeToolEntry } from "../types";
 import {
   MarkdownRenderer,
   type FilePreviewTarget,
@@ -25,6 +30,27 @@ interface StreamingTurnCardProps {
   onOpenFile?: (target: FilePreviewTarget) => void;
 }
 
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins === 0) return `${secs}s`;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function formatOffset(offsetMs: number): string {
+  const sec = Math.max(0, offsetMs) / 1000;
+  if (sec < 10) return `+${sec.toFixed(1)}s`;
+  return `+${Math.floor(sec)}s`;
+}
+
+function formatToolDuration(tool: RuntimeToolEntry, now: number): string {
+  const end = tool.finishedAt ?? now;
+  const ms = Math.max(0, end - tool.startedAt);
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
 export function StreamingTurnCard({
   turn,
   onRetry,
@@ -33,6 +59,85 @@ export function StreamingTurnCard({
 }: StreamingTurnCardProps) {
   const { t } = useI18n();
   const [showThinking, setShowThinking] = useState(false);
+  const [showRuntime, setShowRuntime] = useState(false);
+  const [showStderr, setShowStderr] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const runtimeScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (turn.status !== "running") return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [turn.status, turn.runId]);
+
+  useEffect(() => {
+    if (showRuntime && turn.status === "running" && runtimeScrollRef.current) {
+      runtimeScrollRef.current.scrollTop =
+        runtimeScrollRef.current.scrollHeight;
+    }
+  }, [showRuntime, turn.runtimeLogs.length, turn.tools.length, turn.status]);
+
+  const elapsedMs = (turn.finishedAt ?? now) - turn.startedAt;
+  const activeTool = [...turn.tools]
+    .reverse()
+    .find((item) => item.status === "running");
+  const recentTools = turn.tools.slice(-3);
+  const hiddenToolCount = Math.max(0, turn.tools.length - recentTools.length);
+
+  const phaseLabel = (() => {
+    if (turn.status === "done") return t("stream.doneSyncing");
+    if (turn.status === "error") return t("stream.error");
+    switch (turn.phase) {
+      case "starting":
+        return t("stream.phaseStarting");
+      case "connected":
+        return t("stream.phaseConnected");
+      case "thinking":
+        return t("stream.phaseThinking");
+      case "tool":
+        return activeTool
+          ? t("stream.waitingTool", { name: activeTool.name })
+          : t("stream.phaseTool");
+      case "responding":
+        return t("stream.phaseResponding");
+      default:
+        return t("stream.running");
+    }
+  })();
+
+  const liveWaitingMessage = (() => {
+    if (activeTool) {
+      return activeTool.detail
+        ? `${activeTool.name}: ${activeTool.detail}`
+        : t("stream.waitingTool", { name: activeTool.name });
+    }
+    if (turn.statusMessage) return turn.statusMessage;
+    if (turn.phase === "thinking" || turn.thinking.length > 0) {
+      return t("stream.waitingThinking");
+    }
+    if (turn.phase === "connected") {
+      return t("stream.waitingConnected");
+    }
+    return t("stream.waiting");
+  })();
+
+  const thinkingTailPreview = turn.thinking
+    ? turn.thinking
+        .trim()
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(-2)
+        .join(" · ")
+    : "";
+
+  const hasRuntimeDetails =
+    turn.runtimeLogs.length > 0 ||
+    turn.tools.length > 0 ||
+    Boolean(turn.commandPreview);
 
   return (
     <div className="space-y-4">
@@ -40,7 +145,9 @@ export function StreamingTurnCard({
       <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
         <div className="mb-2 flex items-center gap-2 text-[11px] text-zinc-400">
           <User className="h-3.5 w-3.5 text-indigo-400" />
-          <span className="font-semibold text-zinc-200">{t("conv.roleUser")}</span>
+          <span className="font-semibold text-zinc-200">
+            {t("conv.roleUser")}
+          </span>
           <span className="text-indigo-400">{t("common.justNow")}</span>
         </div>
         <MarkdownRenderer
@@ -58,41 +165,62 @@ export function StreamingTurnCard({
             : "border-emerald-500/30 bg-zinc-900/80"
         }`}
       >
-        <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-          <div className="flex items-center gap-2">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+          <div className="flex min-w-0 items-center gap-2">
             {turn.status === "running" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
             ) : turn.status === "error" ? (
-              <AlertCircle className="h-3.5 w-3.5 text-rose-400" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
             ) : (
-              <Bot className="h-3.5 w-3.5 text-emerald-400" />
+              <Bot className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
             )}
             <span className="font-semibold text-zinc-200">Assistant</span>
-            {turn.status === "running" && (
-              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-400">
-                {t("stream.running")}
-              </span>
-            )}
-            {turn.status === "done" && (
-              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                {t("stream.doneSyncing")}
-              </span>
-            )}
-            {turn.status === "error" && (
-              <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-400">
-                {t("stream.error")}
-              </span>
-            )}
+
+            <span
+              className={`inline-flex max-w-[260px] items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                turn.status === "error"
+                  ? "bg-rose-500/15 text-rose-400"
+                  : turn.status === "done"
+                  ? "bg-indigo-500/15 text-indigo-300"
+                  : turn.phase === "tool"
+                  ? "bg-amber-500/15 text-amber-300"
+                  : turn.phase === "thinking"
+                  ? "bg-purple-500/15 text-purple-300"
+                  : "bg-emerald-500/15 text-emerald-400"
+              }`}
+            >
+              {phaseLabel}
+            </span>
+
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+              <Clock className="h-2.5 w-2.5 text-zinc-500" />
+              {formatElapsed(elapsedMs)}
+            </span>
           </div>
 
           <div className="flex items-center gap-1.5">
-            {turn.commandPreview && (
-              <span
-                title={turn.commandPreview}
-                className="max-w-xs truncate font-mono text-[10px] text-zinc-500"
+            {hasRuntimeDetails && (
+              <button
+                type="button"
+                onClick={() => setShowRuntime((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${
+                  showRuntime
+                    ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200"
+                    : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-zinc-600 hover:text-zinc-100"
+                }`}
               >
-                {turn.commandPreview}
-              </span>
+                <Activity className="h-3 w-3" />
+                <span>
+                  {showRuntime
+                    ? t("stream.runtimeHide")
+                    : t("stream.runtimeBtn")}
+                </span>
+                {turn.tools.length > 0 && (
+                  <span className="rounded bg-zinc-950/60 px-1 font-mono text-[10px] text-zinc-400">
+                    {turn.tools.length}
+                  </span>
+                )}
+              </button>
             )}
             {turn.status !== "running" && onRetry && (
               <button
@@ -117,9 +245,180 @@ export function StreamingTurnCard({
         </div>
 
         <div className="space-y-2.5">
+          {/* Expandable Full Runtime Inspector */}
+          {showRuntime && (
+            <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/85 text-[11px]">
+              {turn.commandPreview && (
+                <div className="flex items-center gap-2 border-b border-zinc-800/80 bg-zinc-900/60 px-3 py-1.5 text-zinc-400">
+                  <Terminal className="h-3 w-3 shrink-0 text-indigo-400" />
+                  <span className="shrink-0 text-[10px] text-zinc-500">
+                    {t("stream.runtimeCommand")}
+                  </span>
+                  <code
+                    title={turn.commandPreview}
+                    className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-300"
+                  >
+                    {turn.commandPreview}
+                  </code>
+                </div>
+              )}
+
+              <div
+                ref={runtimeScrollRef}
+                className="max-h-56 space-y-1 overflow-y-auto px-3 py-2 font-mono"
+              >
+                {turn.runtimeLogs.length === 0 ? (
+                  <div className="text-zinc-500">{t("stream.runtimeEmpty")}</div>
+                ) : (
+                  turn.runtimeLogs.map((entry) => {
+                    const matchedTool = entry.id.startsWith("tool:")
+                      ? turn.tools.find(
+                          (item) => `tool:${item.id}` === entry.id
+                        )
+                      : undefined;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-start gap-2 leading-relaxed"
+                      >
+                        <span className="w-11 shrink-0 text-right text-[10px] text-zinc-600">
+                          {formatOffset(entry.ts - turn.startedAt)}
+                        </span>
+                        <span className="mt-0.5 shrink-0">
+                          {entry.kind === "tool" ? (
+                            entry.status === "error" ? (
+                              <XCircle className="h-3 w-3 text-rose-400" />
+                            ) : entry.status === "done" ? (
+                              <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                            ) : (
+                              <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                            )
+                          ) : entry.kind === "thinking" ? (
+                            <Brain className="h-3 w-3 text-purple-400" />
+                          ) : entry.kind === "stderr" ? (
+                            <AlertCircle className="h-3 w-3 text-amber-400" />
+                          ) : entry.kind === "error" ? (
+                            <XCircle className="h-3 w-3 text-rose-400" />
+                          ) : (
+                            <Activity className="h-3 w-3 text-sky-400" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1 break-all">
+                          <span
+                            className={
+                              entry.kind === "stderr"
+                                ? "text-amber-300"
+                                : entry.kind === "error"
+                                ? "text-rose-300"
+                                : entry.kind === "tool"
+                                ? "font-medium text-zinc-200"
+                                : "text-zinc-300"
+                            }
+                          >
+                            {entry.label}
+                          </span>
+                          {entry.detail && (
+                            <span className="ml-1.5 text-zinc-500">
+                              {entry.detail}
+                            </span>
+                          )}
+                        </div>
+                        {matchedTool && (
+                          <span className="shrink-0 text-[10px] text-zinc-600">
+                            {formatToolDuration(matchedTool, now)}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Compact live activity card while waiting for assistant text */}
+          {!turn.text && turn.status === "running" && !showRuntime && (
+            <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/65 px-3 py-2.5">
+              <div className="flex items-center gap-2 text-xs text-zinc-300">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                </span>
+                <span className="min-w-0 flex-1 truncate">
+                  {liveWaitingMessage}
+                </span>
+                {turn.runtimeLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRuntime(true)}
+                    className="shrink-0 text-[10.5px] text-indigo-400 hover:text-indigo-300 hover:underline"
+                  >
+                    {t("stream.runtimeBtn")}
+                  </button>
+                )}
+              </div>
+
+              {/* Live 2-line thinking tail snippet while waiting */}
+              {thinkingTailPreview && !showThinking && (
+                <button
+                  type="button"
+                  onClick={() => setShowThinking(true)}
+                  className="flex w-full items-start gap-2 rounded-md border border-purple-500/20 bg-purple-950/15 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-purple-500/35 hover:text-zinc-300"
+                >
+                  <Brain className="mt-0.5 h-3 w-3 shrink-0 text-purple-400" />
+                  <span className="line-clamp-2 min-w-0 flex-1 font-mono text-[10.5px] leading-relaxed">
+                    {thinkingTailPreview}
+                  </span>
+                </button>
+              )}
+
+              {/* Compact recent tool steps (last 3) */}
+              {recentTools.length > 0 && (
+                <div className="space-y-1 border-t border-zinc-800/70 pt-2">
+                  {hiddenToolCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRuntime(true)}
+                      className="text-[10.5px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      {t("stream.moreTools", { count: hiddenToolCount })}
+                    </button>
+                  )}
+                  {recentTools.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-2 text-[11px]"
+                    >
+                      {item.status === "error" ? (
+                        <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                      ) : item.status === "done" ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                      ) : (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
+                      )}
+                      <span className="shrink-0 font-mono font-medium text-zinc-300">
+                        {item.name}
+                      </span>
+                      {item.detail && (
+                        <span className="min-w-0 flex-1 truncate font-mono text-zinc-500">
+                          {item.detail}
+                        </span>
+                      )}
+                      <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-600">
+                        {formatToolDuration(item, now)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible full thinking block */}
           {turn.thinking && (
             <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70">
               <button
+                type="button"
                 onClick={() => setShowThinking(!showThinking)}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-zinc-400 hover:text-zinc-200"
               >
@@ -142,28 +441,32 @@ export function StreamingTurnCard({
             </div>
           )}
 
-          {turn.tools.length > 0 && (
-            <div className="space-y-1">
-              {turn.tools.slice(-6).map((t, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-1.5 text-[11px] text-zinc-400"
-                >
-                  <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
-                  <span className="font-mono font-medium text-zinc-300">
-                    {t.name}
+          {/* Compact tool summary bar once text has started streaming (or after completion) */}
+          {(turn.text || turn.status !== "running") &&
+            turn.tools.length > 0 &&
+            !showRuntime && (
+              <button
+                type="button"
+                onClick={() => setShowRuntime(true)}
+                className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+              >
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
+                <span className="shrink-0 font-mono font-medium text-zinc-300">
+                  {turn.tools[turn.tools.length - 1].name}
+                </span>
+                {turn.tools[turn.tools.length - 1].detail && (
+                  <span className="min-w-0 flex-1 truncate font-mono text-zinc-500">
+                    {turn.tools[turn.tools.length - 1].detail}
                   </span>
-                  {t.detail && (
-                    <span className="truncate font-mono text-zinc-500">
-                      {t.detail}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+                <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
+                  {t("stream.toolsCalled", { count: turn.tools.length })}
+                </span>
+              </button>
+            )}
 
-          {turn.text ? (
+          {turn.text && (
             <div>
               <MarkdownRenderer
                 content={turn.text}
@@ -174,9 +477,29 @@ export function StreamingTurnCard({
                 <span className="mt-1 inline-block h-3.5 w-1.5 animate-pulse bg-emerald-400 align-middle" />
               )}
             </div>
-          ) : turn.status === "running" ? (
-            <p className="text-xs text-zinc-500">{t("stream.waiting")}</p>
-          ) : null}
+          )}
+
+          {turn.stderr.length > 0 && !showRuntime && (
+            <div className="rounded-lg border border-amber-500/25 bg-amber-950/15">
+              <button
+                type="button"
+                onClick={() => setShowStderr((v) => !v)}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-amber-300/90 hover:text-amber-200"
+              >
+                {showStderr ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                <span>{t("stream.stderr", { count: turn.stderr.length })}</span>
+              </button>
+              {showStderr && (
+                <pre className="max-h-48 overflow-auto border-t border-amber-500/20 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-amber-200/90">
+                  {turn.stderr.join("\n")}
+                </pre>
+              )}
+            </div>
+          )}
 
           {turn.error && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-xs text-rose-300 whitespace-pre-wrap">

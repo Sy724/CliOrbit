@@ -28,8 +28,16 @@ export const api = {
     invoke<SessionSummary[]>("list_sessions", { query }),
   togglePinSession: (id: string) =>
     invoke<boolean>("toggle_pin_session", { id }),
-  listWorkspaces: (source?: CliSource | null) =>
-    invoke<WorkspaceStat[]>("list_workspaces", { source: source ?? null }),
+  toggleArchiveSession: (id: string) =>
+    invoke<boolean>("toggle_archive_session", { id }),
+  deleteArchivedSession: (id: string) =>
+    invoke<void>("delete_archived_session", { id }),
+  getArchivedCount: () => invoke<number>("get_archived_count"),
+  listWorkspaces: (source?: CliSource | null, archivedOnly = false) =>
+    invoke<WorkspaceStat[]>("list_workspaces", {
+      source: source ?? null,
+      archivedOnly,
+    }),
   getSessionDetail: (id: string) =>
     invoke<SessionDetail>("get_session_detail", { id }),
   buildHandoffPrompt: (id: string) =>

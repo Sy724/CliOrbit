@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatTimestamp } from "../api";
 import { useI18n } from "../i18n";
 
@@ -27,6 +27,10 @@ export function TurnMinimap({
     top: number;
     left: number;
   } | null>(null);
+
+  useEffect(() => {
+    setHovered(null);
+  }, [nodes]);
 
   if (nodes.length === 0) return null;
 
@@ -73,14 +77,15 @@ export function TurnMinimap({
                   )
                 }
                 aria-label={t("minimap.turnLabel", { n: node.turnNumber })}
+                aria-current={isActive ? "true" : undefined}
                 className="group flex h-2.5 w-4 cursor-pointer items-center justify-start focus:outline-none"
               >
                 <span
                   className={`block rounded-full transition-all duration-150 ${
-                    isHovered
+                    isActive
                       ? "h-[3px] w-3.5 bg-indigo-400"
-                      : isActive
-                      ? "h-[3px] w-3 bg-indigo-400/90"
+                      : isHovered
+                      ? "h-[3px] w-3 bg-indigo-300/75"
                       : "h-[2px] w-2 bg-zinc-600/60 group-hover:w-3 group-hover:bg-zinc-400"
                   }`}
                 />

@@ -13,10 +13,12 @@ import {
   FolderGit2,
   Gauge,
   MessageSquare,
+  PanelLeftOpen,
   Sparkles,
 } from "lucide-react";
 import { formatTokens, formatUsd, SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
+import { Tooltip as UiTooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
 import type { TokenStatsReport } from "../types";
 
@@ -25,6 +27,8 @@ interface StatsDashboardProps {
   days: number | null;
   loading: boolean;
   effectiveTheme: "dark" | "light";
+  sidebarCollapsed: boolean;
+  onExpandSidebar: () => void;
   onChangeDays: (days: number | null) => void;
 }
 
@@ -33,6 +37,8 @@ export default function StatsDashboard({
   days,
   loading,
   effectiveTheme,
+  sidebarCollapsed,
+  onExpandSidebar,
   onChangeDays,
 }: StatsDashboardProps) {
   const { locale, t } = useI18n();
@@ -69,9 +75,22 @@ export default function StatsDashboard({
       <header
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 px-6"
+        className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-6 ${
+          sidebarCollapsed ? "pl-[84px]" : "pl-6"
+        }`}
       >
         <div data-tauri-drag-region className="flex items-center gap-2.5">
+          {sidebarCollapsed && (
+            <UiTooltip content={t("layout.expandSidebar")} shortcut="⌘B">
+              <button
+                type="button"
+                onClick={onExpandSidebar}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              </button>
+            </UiTooltip>
+          )}
           <h1
             data-tauri-drag-region
             className="text-sm font-semibold text-zinc-100"

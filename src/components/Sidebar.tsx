@@ -1,4 +1,5 @@
 import {
+  Archive,
   BarChart3,
   Cpu,
   FolderGit2,
@@ -8,6 +9,7 @@ import {
   Loader2,
   MessageSquareText,
   Orbit,
+  PanelLeftClose,
   Pin,
   Plus,
   Radio,
@@ -31,6 +33,8 @@ interface SidebarProps {
   selectedSource: CliSource | null;
   selectedWorkspace: string | null;
   pinnedOnly: boolean;
+  archivedOnly: boolean;
+  archivedCount: number;
   syncing: boolean;
   runningCount: number;
   totalSessions: number;
@@ -40,10 +44,12 @@ interface SidebarProps {
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspacePath: string) => void;
   onTogglePinnedOnly: (val: boolean) => void;
+  onToggleArchivedOnly: (val: boolean) => void;
   onSync: () => void;
   onOpenCliModal: () => void;
   onOpenNewChat: () => void;
   onOpenSettings: () => void;
+  onCollapse: () => void;
 }
 
 export function Sidebar({
@@ -54,6 +60,8 @@ export function Sidebar({
   selectedSource,
   selectedWorkspace,
   pinnedOnly,
+  archivedOnly,
+  archivedCount,
   syncing,
   runningCount,
   totalSessions,
@@ -63,10 +71,12 @@ export function Sidebar({
   onAddWorkspace,
   onRemoveWorkspace,
   onTogglePinnedOnly,
+  onToggleArchivedOnly,
   onSync,
   onOpenCliModal,
   onOpenNewChat,
   onOpenSettings,
+  onCollapse,
 }: SidebarProps) {
   const { locale, setLocale, t } = useI18n();
   const trackedClis = clis.filter((c) => c.sessionSupported && c.source !== null);
@@ -106,6 +116,15 @@ export function Sidebar({
               className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
             >
               <Settings className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+          <Tooltip content={t("layout.collapseSidebar")} shortcut="⌘B">
+            <button
+              type="button"
+              onClick={onCollapse}
+              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
         </div>
@@ -180,10 +199,12 @@ export function Sidebar({
               onSelectSource(null);
               onSelectWorkspace(null);
               onTogglePinnedOnly(false);
+              onToggleArchivedOnly(false);
             }}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
               activeTab === "sessions" &&
               !pinnedOnly &&
+              !archivedOnly &&
               selectedSource === null &&
               selectedWorkspace === null
                 ? "bg-zinc-800 text-zinc-50"
@@ -214,6 +235,34 @@ export function Sidebar({
               <Pin className="h-3.5 w-3.5 text-amber-400" />
               {t("sidebar.pinnedSessions")}
             </span>
+          </button>
+
+          <button
+            onClick={() => {
+              onChangeTab("sessions");
+              onToggleArchivedOnly(!archivedOnly);
+            }}
+            className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+              activeTab === "sessions" && archivedOnly
+                ? "bg-indigo-500/15 text-indigo-300"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Archive
+                className={`h-3.5 w-3.5 ${
+                  activeTab === "sessions" && archivedOnly
+                    ? "text-indigo-400"
+                    : "text-zinc-400"
+                }`}
+              />
+              {t("sidebar.archivedSessions")}
+            </span>
+            {archivedCount > 0 && (
+              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                {archivedCount}
+              </span>
+            )}
           </button>
 
           <div className="mt-1 space-y-0.5">

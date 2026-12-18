@@ -69,6 +69,7 @@ export interface SessionSummary {
   fileMtime: number;
   fileSize: number;
   pinned: boolean;
+  archived: boolean;
 }
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
@@ -145,6 +146,7 @@ export interface SessionQuery {
   workspacePath?: string | null;
   search?: string | null;
   pinnedOnly?: boolean | null;
+  archivedOnly?: boolean | null;
   limit?: number;
   offset?: number;
 }
@@ -230,7 +232,15 @@ export type ChatStreamEvent =
   | { type: "text_delta"; runId: string; text: string }
   | { type: "text_replace"; runId: string; text: string }
   | { type: "thinking_delta"; runId: string; text: string }
-  | { type: "tool_activity"; runId: string; name: string; detail: string }
+  | {
+      type: "tool_activity";
+      runId: string;
+      callId?: string | null;
+      name: string;
+      detail: string;
+      status?: "running" | "done" | "error" | null;
+    }
+  | { type: "status"; runId: string; stage: string; message: string }
   | { type: "stderr_line"; runId: string; line: string }
   | {
       type: "completed";
@@ -240,6 +250,33 @@ export type ChatStreamEvent =
       sessionId: string | null;
       error: string | null;
     };
+
+export type RuntimePhase =
+  | "starting"
+  | "connected"
+  | "thinking"
+  | "tool"
+  | "responding"
+  | "done"
+  | "error";
+
+export interface RuntimeToolEntry {
+  id: string;
+  name: string;
+  detail: string;
+  status: "running" | "done" | "error";
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface RuntimeLogEntry {
+  id: string;
+  ts: number;
+  kind: "status" | "tool" | "thinking" | "stderr" | "error";
+  label: string;
+  detail?: string;
+  status?: "running" | "done" | "error";
+}
 
 export interface ActiveChatTurn {
   key: string;
@@ -252,10 +289,15 @@ export interface ActiveChatTurn {
   reasoningEffort: ReasoningEffort;
   prompt: string;
   startedAt: number;
+  lastActivityAt: number;
+  finishedAt: number | null;
   commandPreview: string;
+  phase: RuntimePhase;
+  statusMessage: string | null;
   text: string;
   thinking: string;
-  tools: { name: string; detail: string }[];
+  tools: RuntimeToolEntry[];
+  runtimeLogs: RuntimeLogEntry[];
   stderr: string[];
   status: "running" | "done" | "error";
   error: string | null;

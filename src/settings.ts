@@ -29,6 +29,8 @@ export interface AppSettings {
   closeToTray: boolean;
   promptTemplates: PromptTemplate[];
   customProjects: CustomProject[];
+  sidebarCollapsed: boolean;
+  sessionListCollapsed: boolean;
   sessionListWidth: number;
   drawerWidth: number;
   drawerPreviewWidth: number;
@@ -88,6 +90,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
   customProjects: [],
+  sidebarCollapsed: false,
+  sessionListCollapsed: false,
   sessionListWidth: 300,
   drawerWidth: 320,
   drawerPreviewWidth: 680,
@@ -111,6 +115,8 @@ export function loadSettings(): AppSettings {
       customProjects: Array.isArray(parsed.customProjects)
         ? parsed.customProjects
         : [],
+      sidebarCollapsed: parsed.sidebarCollapsed === true,
+      sessionListCollapsed: parsed.sessionListCollapsed === true,
       sessionListWidth:
         typeof parsed.sessionListWidth === "number" &&
         parsed.sessionListWidth >= 200 &&

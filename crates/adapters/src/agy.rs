@@ -368,6 +368,7 @@ impl AgyAdapter {
             file_mtime,
             file_size,
             pinned: false,
+            archived: false,
         };
 
         Ok(Some((
@@ -389,27 +390,52 @@ fn clean_agy_user_content(raw: &str) -> String {
 
     // Desktop Antigravity wraps user messages in <USER_REQUEST>...</USER_REQUEST>
     // followed by <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks.
-    if let Some(start) = trimmed.find("<USER_REQUEST>") {
+    let mut cleaned = if let Some(start) = trimmed.find("<USER_REQUEST>") {
         let after_start = &trimmed[start + "<USER_REQUEST>".len()..];
         if let Some(end) = after_start.find("</USER_REQUEST>") {
-            return after_start[..end].trim().to_string();
+            after_start[..end].trim().to_string()
+        } else {
+            after_start.trim().to_string()
+        }
+    } else {
+        let mut s = trimmed.to_string();
+        for tag in ["ADDITIONAL_METADATA", "USER_SETTINGS_CHANGE"] {
+            let open = format!("<{tag}>");
+            let close = format!("</{tag}>");
+            while let Some(idx) = s.find(&open) {
+                if let Some(rel_e) = s[idx..].find(&close) {
+                    s.replace_range(idx..idx + rel_e + close.len(), "");
+                } else {
+                    s.truncate(idx);
+                    break;
+                }
+            }
+        }
+        s.trim().to_string()
+    };
+
+    // Strip internal CliOrbit desktop->CLI continuation context wrapper so only the user's real prompt is shown
+    const CTX_OPEN: &str = "[CLIORBIT_CONTINUATION_CONTEXT]";
+    const CTX_CLOSE: &str = "[/CLIORBIT_CONTINUATION_CONTEXT]";
+    if let Some(start) = cleaned.find(CTX_OPEN) {
+        if let Some(rel_end) = cleaned[start..].find(CTX_CLOSE) {
+            cleaned.replace_range(start..start + rel_end + CTX_CLOSE.len(), "");
+            cleaned = cleaned.trim().to_string();
         }
     }
 
-    let mut cleaned = trimmed.to_string();
-    for tag in ["ADDITIONAL_METADATA", "USER_SETTINGS_CHANGE"] {
-        let open = format!("<{tag}>");
-        let close = format!("</{tag}>");
-        while let Some(s) = cleaned.find(&open) {
-            if let Some(rel_e) = cleaned[s..].find(&close) {
-                cleaned.replace_range(s..s + rel_e + close.len(), "");
-            } else {
-                cleaned.truncate(s);
-                break;
+    // Also clean legacy automatic continuation wrapper
+    const LEGACY_MARKER: &str = "请基于以上历史对话上下文，直接处理以下最新消息：";
+    if cleaned.contains("以下是从 **Antigravity** 接力过来的历史会话上下文") {
+        if let Some(idx) = cleaned.find(LEGACY_MARKER) {
+            let tail = cleaned[idx + LEGACY_MARKER.len()..].trim();
+            if !tail.is_empty() {
+                cleaned = tail.to_string();
             }
         }
     }
-    cleaned.trim().to_string()
+
+    cleaned
 }
 
 fn parse_first_workspace_uri(raw: &str) -> Option<String> {
@@ -492,6 +518,92 @@ impl CliAdapter for AgyAdapter {
             _ => Some(cmd),
         }
     }
+
+    fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()> {
+        let expected_name = file_path.file_name().and_then(|s| s.to_str());
+        if expected_name != Some("transcript.jsonl") {
+            anyhow::bail!(
+                "Refusing to delete unexpected Antigravity session path: {}",
+                file_path.display()
+            );
+        }
+
+        // Expected: <root>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+        let conv_dir = file_path
+            .parent() // logs
+            .and_then(Path::parent) // .system_generated
+            .and_then(Path::parent); // <conversation-id>
+        let owner_root = Self::root_from_transcript_path(file_path);
+
+        let (Some(conv_dir), Some(owner_root)) = (conv_dir, owner_root) else {
+            anyhow::bail!(
+                "Invalid Antigravity session directory layout: {}",
+                file_path.display()
+            );
+        };
+
+        let allowed = self.all_roots().iter().any(|root| {
+            match (std::fs::canonicalize(root), std::fs::canonicalize(owner_root)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => *root == owner_root,
+            }
+        });
+        if !allowed {
+            anyhow::bail!(
+                "Refusing to delete Antigravity session outside known data dirs: {}",
+                file_path.display()
+            );
+        }
+
+        if conv_dir.exists() {
+            let canon_brain = std::fs::canonicalize(owner_root.join("brain"))?;
+            let canon_conv = std::fs::canonicalize(conv_dir)?;
+            if !canon_conv.starts_with(&canon_brain) || canon_conv == canon_brain {
+                anyhow::bail!(
+                    "Refusing to delete Antigravity directory outside brain root: {}",
+                    conv_dir.display()
+                );
+            }
+            if let Err(e) = std::fs::remove_dir_all(&canon_conv) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+        }
+
+        // Best-effort cleanup of sibling conversation DB & annotation files
+        let conv_id = if !native_id.is_empty()
+            && !native_id.contains('/')
+            && !native_id.contains('\\')
+            && native_id != "."
+            && native_id != ".."
+        {
+            native_id.to_string()
+        } else {
+            Self::conversation_id_from_path(file_path)
+        };
+        if !conv_id.is_empty()
+            && conv_id != "unknown"
+            && !conv_id.contains('/')
+            && !conv_id.contains('\\')
+            && conv_id != "."
+            && conv_id != ".."
+        {
+            let conv_db_dir = owner_root.join("conversations");
+            for suffix in [".db", ".db-wal", ".db-shm"] {
+                let p = conv_db_dir.join(format!("{conv_id}{suffix}"));
+                if p.is_file() {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+            let ann = owner_root.join("annotations").join(format!("{conv_id}.pbtxt"));
+            if ann.is_file() {
+                let _ = std::fs::remove_file(&ann);
+            }
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -533,6 +645,9 @@ mod tests {
         let raw = "<USER_REQUEST>\n帮我优化布局\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-19T00:14:23+08:00.\n</ADDITIONAL_METADATA>";
         assert_eq!(clean_agy_user_content(raw), "帮我优化布局");
         assert_eq!(clean_agy_user_content("plain prompt"), "plain prompt");
+
+        let cont = "<USER_REQUEST>\n[CLIORBIT_CONTINUATION_CONTEXT]\n### 背景\n旧内容\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\n继续修复对齐问题\n</USER_REQUEST>";
+        assert_eq!(clean_agy_user_content(cont), "继续修复对齐问题");
     }
 
     #[test]

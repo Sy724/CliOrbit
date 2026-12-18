@@ -136,8 +136,18 @@ pub enum ChatStreamEvent {
     ToolActivity {
         #[serde(rename = "runId")]
         run_id: String,
+        #[serde(rename = "callId", skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
         name: String,
         detail: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
+    Status {
+        #[serde(rename = "runId")]
+        run_id: String,
+        stage: String,
+        message: String,
     },
     StderrLine {
         #[serde(rename = "runId")]
@@ -262,6 +272,7 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
             if let Some(id) = native_id {
                 args.push("resume".to_string());
                 args.push("--json".to_string());
+                args.push("--all".to_string());
                 args.push("--skip-git-repo-check".to_string());
                 if req.execution_mode == ExecutionMode::Auto {
                     args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
@@ -707,6 +718,7 @@ impl ChatManager {
         let mut cmd = Command::new(&bin_path);
         cmd.args(&built.args)
             .current_dir(&built.cwd)
+            .env_remove("CLAUDECODE")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

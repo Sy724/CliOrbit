@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 pub struct SessionIndex {
     conn: Mutex<Connection>,
+    sync_lock: Mutex<()>,
 }
 
 impl SessionIndex {
@@ -44,6 +45,7 @@ impl SessionIndex {
 
         let index = Self {
             conn: Mutex::new(conn),
+            sync_lock: Mutex::new(()),
         };
         index.init_schema()?;
         Ok(index)
@@ -102,6 +104,18 @@ impl SessionIndex {
                 pinned_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS session_archives (
+                session_id TEXT PRIMARY KEY,
+                archived_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS session_continuations (
+                origin_session_id TEXT PRIMARY KEY,
+                target_session_id TEXT NOT NULL UNIQUE,
+                target_native_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
             CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
                 session_id UNINDEXED,
                 title,
@@ -134,6 +148,7 @@ impl SessionIndex {
 
     /// Incrementally scan all adapters, skip unchanged files, upsert updated sessions + per-turn usages, and prune deleted files.
     pub fn sync_all(&self, adapters: &[Arc<dyn CliAdapter>]) -> Result<SyncReport> {
+        let _sync_guard = self.sync_lock.lock().expect("sync mutex poisoned");
         let existing_stats: HashMap<String, (String, i64, u64)> = {
             let conn = self.conn.lock().expect("sqlite mutex poisoned");
             let mut stmt =
@@ -321,12 +336,77 @@ impl SessionIndex {
                 tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [old_id])?;
                 tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [old_id])?;
                 tx.execute("DELETE FROM session_pins WHERE session_id = ?1", [old_id])?;
+                tx.execute("DELETE FROM session_archives WHERE session_id = ?1", [old_id])?;
+                tx.execute(
+                    "DELETE FROM session_continuations WHERE origin_session_id = ?1 OR target_session_id = ?1",
+                    [old_id],
+                )?;
                 report.removed_sessions += 1;
             }
         }
 
+        // Propagate continuation target updates to their unified origin session IDs
+        let mut extra_origins: Vec<String> = Vec::new();
+        for sid in &report.updated_session_ids {
+            if let Ok(origin) = tx.query_row(
+                "SELECT origin_session_id FROM session_continuations WHERE target_session_id = ?1 LIMIT 1",
+                [sid],
+                |r| r.get::<_, String>(0),
+            ) {
+                if !report.updated_session_ids.contains(&origin)
+                    && !extra_origins.contains(&origin)
+                {
+                    extra_origins.push(origin);
+                }
+            }
+        }
+        report.updated_session_ids.extend(extra_origins);
+
         tx.commit()?;
         Ok(report)
+    }
+
+    pub fn set_continuation(
+        &self,
+        origin_session_id: &str,
+        target_session_id: &str,
+        target_native_id: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT OR REPLACE INTO session_continuations (
+                origin_session_id, target_session_id, target_native_id, created_at
+            ) VALUES (?1, ?2, ?3, ?4)",
+            params![origin_session_id, target_session_id, target_native_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `(target_session_id, target_native_id, target_file_path_if_indexed)` for a linked continuation.
+    pub fn get_continuation(
+        &self,
+        origin_session_id: &str,
+    ) -> Result<Option<(String, String, Option<String>)>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT c.target_session_id, c.target_native_id, t.file_path
+             FROM session_continuations c
+             LEFT JOIN sessions t ON t.id = c.target_session_id
+             WHERE c.origin_session_id = ?1
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([origin_session_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
     }
 
     pub fn toggle_pin(&self, session_id: &str) -> Result<bool> {
@@ -349,6 +429,163 @@ impl SessionIndex {
         }
     }
 
+    pub fn toggle_archive(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM session_archives WHERE session_id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            conn.execute(
+                "DELETE FROM session_archives WHERE session_id = ?1",
+                [session_id],
+            )?;
+            Ok(false)
+        } else {
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT OR REPLACE INTO session_archives (session_id, archived_at) VALUES (?1, ?2)",
+                params![session_id, now],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn archived_count(&self) -> Result<usize> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*)
+             FROM sessions s
+             INNER JOIN session_archives a ON a.session_id = s.id
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM session_continuations sc
+                 INNER JOIN sessions orig ON orig.id = sc.origin_session_id
+                 WHERE sc.target_session_id = s.id
+             )",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Permanently delete an archived session's local files (and any linked continuation files)
+    /// and remove all of its indexed records from SQLite.
+    /// Refuses to delete sessions that are not currently archived.
+    pub fn delete_archived_session(
+        &self,
+        session_id: &str,
+        adapters: &[Arc<dyn CliAdapter>],
+    ) -> Result<()> {
+        let _sync_guard = self.sync_lock.lock().expect("sync mutex poisoned");
+
+        let (source, native_id, file_path, is_archived, continuation) = {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let row = conn.query_row(
+                "SELECT s.source, s.native_id, s.file_path,
+                        CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
+                 FROM sessions s
+                 LEFT JOIN session_archives a ON a.session_id = s.id
+                 WHERE s.id = ?1
+                 LIMIT 1",
+                [session_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                    ))
+                },
+            );
+            let (source_str, native_id, file_path, is_archived) = match row {
+                Ok(v) => v,
+                Err(rusqlite::Error::QueryReturnedNoRows) => {
+                    anyhow::bail!("Session not found: {session_id}");
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let source = CliSource::from_str(&source_str)
+                .ok_or_else(|| anyhow::anyhow!("Unknown CLI source: {source_str}"))?;
+
+            let cont = conn
+                .query_row(
+                    "SELECT c.target_session_id, c.target_native_id, t.file_path
+                     FROM session_continuations c
+                     LEFT JOIN sessions t ON t.id = c.target_session_id
+                     WHERE c.origin_session_id = ?1
+                     LIMIT 1",
+                    [session_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .ok();
+
+            (source, native_id, file_path, is_archived, cont)
+        };
+
+        if !is_archived {
+            anyhow::bail!("Only archived sessions can be deleted");
+        }
+
+        let adapter = adapters
+            .iter()
+            .find(|a| a.source() == source)
+            .ok_or_else(|| anyhow::anyhow!("No adapter configured for source {}", source.as_str()))?;
+
+        adapter.delete_session_files(Path::new(&file_path), &native_id)?;
+
+        // Also clean up linked continuation files (e.g. Antigravity Desktop -> agy CLI)
+        if let Some((_, ref target_native_id, ref target_file_opt)) = continuation {
+            let target_path = target_file_opt.clone().or_else(|| {
+                if source == CliSource::Agy {
+                    adapter
+                        .extra_data_dirs()
+                        .into_iter()
+                        .map(|root| {
+                            root.join("brain")
+                                .join(target_native_id)
+                                .join(".system_generated/logs/transcript.jsonl")
+                        })
+                        .find(|p| p.exists())
+                        .map(|p| p.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            });
+            if let Some(tp) = target_path {
+                let _ = adapter.delete_session_files(Path::new(&tp), target_native_id);
+            }
+        }
+
+        let mut ids_to_remove = vec![session_id.to_string()];
+        if let Some((target_sid, _, _)) = continuation {
+            ids_to_remove.push(target_sid);
+        }
+
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction()?;
+        for id in &ids_to_remove {
+            tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM session_pins WHERE session_id = ?1", [id])?;
+            tx.execute("DELETE FROM session_archives WHERE session_id = ?1", [id])?;
+            tx.execute(
+                "DELETE FROM session_continuations WHERE origin_session_id = ?1 OR target_session_id = ?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+
+        Ok(())
+    }
+
     pub fn query_sessions(&self, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let limit = query.limit.unwrap_or(200) as i64;
@@ -360,7 +597,15 @@ impl SessionIndex {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let mut conditions: Vec<String> = Vec::new();
+        let mut conditions: Vec<String> = vec![
+            // Hide linked continuation targets when their origin session is present
+            "NOT EXISTS (
+                SELECT 1 FROM session_continuations sc
+                INNER JOIN sessions orig ON orig.id = sc.origin_session_id
+                WHERE sc.target_session_id = s.id
+            )"
+            .to_string(),
+        ];
         let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
 
         if let Some(source) = query.source {
@@ -379,26 +624,48 @@ impl SessionIndex {
             conditions.push("p.session_id IS NOT NULL".to_string());
         }
 
+        if query.archived_only == Some(true) {
+            conditions.push("a.session_id IS NOT NULL".to_string());
+        } else {
+            conditions.push("a.session_id IS NULL".to_string());
+        }
+
         if let Some(term) = search_trimmed {
             let fts_query = build_fts_query(term);
-            let like_pattern = format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"));
-
-            bind_values.push(rusqlite::types::Value::Text(like_pattern));
-            let like_idx = bind_values.len();
+            let needs_body_like = term
+                .chars()
+                .any(|c| !c.is_ascii_alphanumeric() && !c.is_ascii_whitespace() && c != '_' && c != '-');
 
             if let Some(fts) = fts_query {
                 bind_values.push(rusqlite::types::Value::Text(fts));
                 let fts_idx = bind_values.len();
-                conditions.push(format!(
-                    "(s.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}) \
-                     OR s.title LIKE ?{like_idx} ESCAPE '\\' \
-                     OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
-                     OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
-                ));
+                if needs_body_like {
+                    let like_pattern =
+                        format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"));
+                    bind_values.push(rusqlite::types::Value::Text(like_pattern));
+                    let like_idx = bind_values.len();
+                    conditions.push(format!(
+                        "(s.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}) \
+                         OR t.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}) \
+                         OR s.title LIKE ?{like_idx} ESCAPE '\\' \
+                         OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
+                         OR COALESCE(t.searchable_body, '') LIKE ?{like_idx} ESCAPE '\\' \
+                         OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
+                    ));
+                } else {
+                    conditions.push(format!(
+                        "(s.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}) \
+                         OR t.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}))"
+                    ));
+                }
             } else {
+                let like_pattern = format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"));
+                bind_values.push(rusqlite::types::Value::Text(like_pattern));
+                let like_idx = bind_values.len();
                 conditions.push(format!(
                     "(s.title LIKE ?{like_idx} ESCAPE '\\' \
                      OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
+                     OR COALESCE(t.searchable_body, '') LIKE ?{like_idx} ESCAPE '\\' \
                      OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
                 ));
             }
@@ -415,17 +682,33 @@ impl SessionIndex {
         bind_values.push(rusqlite::types::Value::Integer(offset));
         let offset_idx = bind_values.len();
 
+        let order_clause = if query.archived_only == Some(true) {
+            "ORDER BY COALESCE(a.archived_at, 0) DESC, eff_updated_at DESC"
+        } else {
+            "ORDER BY is_pinned DESC, COALESCE(p.pinned_at, 0) DESC, eff_updated_at DESC"
+        };
+
         let sql = format!(
             "SELECT
                 s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
-                s.models_json, s.created_at, s.updated_at, s.message_count,
-                s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens,
+                s.models_json, s.created_at,
+                MAX(s.updated_at, COALESCE(t.updated_at, 0)) AS eff_updated_at,
+                s.message_count + COALESCE(t.message_count, 0) AS eff_message_count,
+                s.input_tokens + COALESCE(t.input_tokens, 0),
+                s.output_tokens + COALESCE(t.output_tokens, 0),
+                s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),
+                s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0),
+                s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0),
                 s.file_path, s.file_mtime, s.file_size,
-                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
+                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
+                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
             FROM sessions s
             LEFT JOIN session_pins p ON p.session_id = s.id
+            LEFT JOIN session_archives a ON a.session_id = s.id
+            LEFT JOIN session_continuations c ON c.origin_session_id = s.id
+            LEFT JOIN sessions t ON t.id = c.target_session_id
             {where_clause}
-            ORDER BY is_pinned DESC, COALESCE(p.pinned_at, 0) DESC, s.updated_at DESC
+            {order_clause}
             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
@@ -443,12 +726,22 @@ impl SessionIndex {
         let mut stmt = conn.prepare(
             "SELECT
                 s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
-                s.models_json, s.created_at, s.updated_at, s.message_count,
-                s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens,
+                s.models_json, s.created_at,
+                MAX(s.updated_at, COALESCE(t.updated_at, 0)),
+                s.message_count + COALESCE(t.message_count, 0),
+                s.input_tokens + COALESCE(t.input_tokens, 0),
+                s.output_tokens + COALESCE(t.output_tokens, 0),
+                s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),
+                s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0),
+                s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0),
                 s.file_path, s.file_mtime, s.file_size,
-                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
+                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
+                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
             FROM sessions s
             LEFT JOIN session_pins p ON p.session_id = s.id
+            LEFT JOIN session_archives a ON a.session_id = s.id
+            LEFT JOIN session_continuations c ON c.origin_session_id = s.id
+            LEFT JOIN sessions t ON t.id = c.target_session_id
             WHERE s.id = ?1 LIMIT 1",
         )?;
         let mut rows = stmt.query_map([id], row_to_summary)?;
@@ -458,18 +751,41 @@ impl SessionIndex {
         }
     }
 
-    pub fn list_workspaces(&self, source: Option<CliSource>) -> Result<Vec<WorkspaceStat>> {
+    pub fn list_workspaces(
+        &self,
+        source: Option<CliSource>,
+        archived_only: bool,
+    ) -> Result<Vec<WorkspaceStat>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut results = Vec::new();
+        let hide_linked = "AND NOT EXISTS (
+            SELECT 1 FROM session_continuations sc
+            INNER JOIN sessions orig ON orig.id = sc.origin_session_id
+            WHERE sc.target_session_id = sessions.id
+        )";
+        let archive_filter = if archived_only {
+            "AND EXISTS (
+                SELECT 1 FROM session_archives sa
+                WHERE sa.session_id = sessions.id
+            )"
+        } else {
+            "AND NOT EXISTS (
+                SELECT 1 FROM session_archives sa
+                WHERE sa.session_id = sessions.id
+            )"
+        };
 
         if let Some(src) = source {
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 "SELECT workspace_path, COUNT(*) as cnt
                  FROM sessions
                  WHERE workspace_path IS NOT NULL AND workspace_path != '' AND source = ?1
+                 {hide_linked}
+                 {archive_filter}
                  GROUP BY workspace_path
-                 ORDER BY cnt DESC, workspace_path ASC",
-            )?;
+                 ORDER BY cnt DESC, workspace_path ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([src.as_str()], |row| {
                 let ws: String = row.get(0)?;
                 let cnt: i64 = row.get(1)?;
@@ -479,13 +795,16 @@ impl SessionIndex {
                 results.push(r?);
             }
         } else {
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 "SELECT workspace_path, COUNT(*) as cnt
                  FROM sessions
                  WHERE workspace_path IS NOT NULL AND workspace_path != ''
+                 {hide_linked}
+                 {archive_filter}
                  GROUP BY workspace_path
-                 ORDER BY cnt DESC, workspace_path ASC",
-            )?;
+                 ORDER BY cnt DESC, workspace_path ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |row| {
                 let ws: String = row.get(0)?;
                 let cnt: i64 = row.get(1)?;
@@ -500,7 +819,19 @@ impl SessionIndex {
 
     pub fn counts_by_source(&self) -> Result<HashMap<CliSource, usize>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = conn.prepare("SELECT source, COUNT(*) FROM sessions GROUP BY source")?;
+        let mut stmt = conn.prepare(
+            "SELECT source, COUNT(*) FROM sessions
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM session_continuations sc
+                 INNER JOIN sessions orig ON orig.id = sc.origin_session_id
+                 WHERE sc.target_session_id = sessions.id
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM session_archives sa
+                 WHERE sa.session_id = sessions.id
+             )
+             GROUP BY source",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
         })?;
@@ -586,14 +917,17 @@ impl SessionIndex {
                 list.push(row?);
             }
 
-            let msg_sum: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(SUM(message_count), 0) FROM sessions WHERE updated_at >= ?1",
-                    [cutoff_ms],
-                    |r| r.get(0),
+            let msg_sum: usize = if days.is_some() {
+                list.len()
+            } else {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(message_count), 0) FROM sessions",
+                    [],
+                    |r| r.get::<_, i64>(0),
                 )
-                .unwrap_or(0);
-            (list, msg_sum as usize)
+                .unwrap_or(0) as usize
+            };
+            (list, msg_sum)
         };
 
         let mut total_usage = TokenUsage::default();
@@ -803,13 +1137,14 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         file_mtime: row.get(17)?,
         file_size: row.get::<_, i64>(18)? as u64,
         pinned: row.get::<_, i64>(19).unwrap_or(0) != 0,
+        archived: row.get::<_, i64>(20).unwrap_or(0) != 0,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use session_hub_adapters::ClaudeAdapter;
+    use session_hub_adapters::{AgyAdapter, ClaudeAdapter, CodexAdapter};
     use std::fs::File;
     use std::io::Write;
     use tempfile::TempDir;
@@ -848,5 +1183,238 @@ mod tests {
         assert_eq!(stats.total_tokens, 2450);
         assert_eq!(stats.by_model.len(), 2);
         assert_eq!(stats.daily.len(), 2);
+    }
+
+    #[test]
+    fn linked_continuation_hides_duplicate_and_merges_stats() {
+        use session_hub_adapters::AgyAdapter;
+
+        let tmp = TempDir::new().unwrap();
+        let desktop_root = tmp.path().join("antigravity");
+        let cli_root = tmp.path().join("antigravity-cli");
+
+        let p_origin = desktop_root.join("brain/desk-1/.system_generated/logs");
+        let p_target = cli_root.join("brain/cli-cont-1/.system_generated/logs");
+        std::fs::create_dir_all(&p_origin).unwrap();
+        std::fs::create_dir_all(&p_target).unwrap();
+
+        let mut f1 = File::create(p_origin.join("transcript.jsonl")).unwrap();
+        writeln!(f1, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-18T10:00:00Z","content":"Desktop origin prompt"}}"#).unwrap();
+        writeln!(f1, r#"{{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-18T10:00:05Z","model":"gemini-4-neon-high","input_tokens":100,"output_tokens":50,"content":"Desktop reply"}}"#).unwrap();
+
+        let mut f2 = File::create(p_target.join("transcript.jsonl")).unwrap();
+        writeln!(f2, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-18T11:00:00Z","content":"[CLIORBIT_CONTINUATION_CONTEXT]\nold\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nFollow-up in CliOrbit"}}"#).unwrap();
+        writeln!(f2, r#"{{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-18T11:00:05Z","model":"gemini-4-neon-high","input_tokens":200,"output_tokens":80,"content":"CLI continuation reply"}}"#).unwrap();
+
+        let adapter: Arc<dyn CliAdapter> =
+            Arc::new(AgyAdapter::with_roots(desktop_root, vec![cli_root]));
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+
+        index.sync_all(std::slice::from_ref(&adapter)).unwrap();
+        index
+            .set_continuation("agy:desk-1", "agy:cli-cont-1", "cli-cont-1")
+            .unwrap();
+
+        // Only the unified origin session should appear in the session list and counts
+        let list = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "agy:desk-1");
+        assert_eq!(list[0].message_count, 4);
+        assert_eq!(list[0].usage.input_tokens, 300);
+        assert_eq!(list[0].usage.output_tokens, 130);
+
+        let counts = index.counts_by_source().unwrap();
+        assert_eq!(counts.get(&CliSource::Agy).copied(), Some(1));
+
+        // Searching a term from the continuation still finds the unified origin session
+        let hits = index
+            .query_sessions(&SessionQuery {
+                search: Some("CliOrbit".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "agy:desk-1");
+    }
+
+    #[test]
+    fn archive_toggle_filters_lists_and_preserves_token_stats() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("claude/projects/-Users-sy-demo");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let mut f1 = File::create(proj.join("s1.jsonl")).unwrap();
+        writeln!(f1, r#"{{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/Users/sy/demo","timestamp":"2026-12-10T10:00:00Z","message":{{"role":"user","content":"Active session"}}}}"#).unwrap();
+        writeln!(f1, r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-12-10T10:00:05Z","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Reply 1"}}],"usage":{{"input_tokens":100,"output_tokens":50}}}}}}"#).unwrap();
+
+        let mut f2 = File::create(proj.join("s2.jsonl")).unwrap();
+        writeln!(f2, r#"{{"type":"user","uuid":"u2","sessionId":"s2","cwd":"/Users/sy/demo","timestamp":"2026-12-11T10:00:00Z","message":{{"role":"user","content":"To archive"}}}}"#).unwrap();
+        writeln!(f2, r#"{{"type":"assistant","uuid":"a2","sessionId":"s2","timestamp":"2026-12-11T10:00:05Z","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Reply 2"}}],"usage":{{"input_tokens":200,"output_tokens":100}}}}}}"#).unwrap();
+
+        let adapter: Arc<dyn CliAdapter> =
+            Arc::new(ClaudeAdapter::with_root(tmp.path().join("claude")));
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(std::slice::from_ref(&adapter)).unwrap();
+
+        assert_eq!(index.archived_count().unwrap(), 0);
+        assert_eq!(index.query_sessions(&SessionQuery::default()).unwrap().len(), 2);
+
+        // Archive s2
+        assert!(index.toggle_archive("claude:s2").unwrap());
+        assert_eq!(index.archived_count().unwrap(), 1);
+        assert!(index.get_session("claude:s2").unwrap().unwrap().archived);
+
+        // Active query excludes archived session; counts & workspaces exclude archived
+        let active = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "claude:s1");
+        assert!(!active[0].archived);
+
+        let counts = index.counts_by_source().unwrap();
+        assert_eq!(counts.get(&CliSource::Claude).copied(), Some(1));
+
+        let active_ws = index.list_workspaces(None, false).unwrap();
+        assert_eq!(active_ws.len(), 1);
+        assert_eq!(active_ws[0].session_count, 1);
+
+        let archived_ws = index.list_workspaces(None, true).unwrap();
+        assert_eq!(archived_ws.len(), 1);
+        assert_eq!(archived_ws[0].session_count, 1);
+
+        // Archived query returns only archived session
+        let archived = index
+            .query_sessions(&SessionQuery {
+                archived_only: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, "claude:s2");
+        assert!(archived[0].archived);
+
+        // Token analytics still includes both active and archived sessions
+        let stats = index.compute_token_stats(None).unwrap();
+        assert_eq!(stats.total_tokens, 450);
+
+        // Unarchive s2
+        assert!(!index.toggle_archive("claude:s2").unwrap());
+        assert_eq!(index.archived_count().unwrap(), 0);
+        assert_eq!(index.query_sessions(&SessionQuery::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delete_archived_session_removes_files_and_refuses_active_sessions() {
+        let tmp = TempDir::new().unwrap();
+
+        // 1. Claude session + companion dir + sessions-index.json
+        let claude_proj = tmp.path().join("claude/projects/-Users-sy-demo");
+        std::fs::create_dir_all(&claude_proj).unwrap();
+        let claude_file = claude_proj.join("s-del.jsonl");
+        {
+            let mut f = File::create(&claude_file).unwrap();
+            writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"s-del","cwd":"/Users/sy/demo","timestamp":"2026-12-10T10:00:00Z","message":{{"role":"user","content":"Delete me"}}}}"#).unwrap();
+        }
+        let claude_companion = claude_proj.join("s-del");
+        std::fs::create_dir_all(&claude_companion).unwrap();
+        File::create(claude_companion.join("sub.jsonl")).unwrap();
+        std::fs::write(
+            claude_proj.join("sessions-index.json"),
+            r#"{"version":1,"entries":[{"sessionId":"s-del"},{"sessionId":"s-keep"}]}"#,
+        )
+        .unwrap();
+
+        // 2. Antigravity desktop session + linked CLI continuation
+        let agy_desk_logs = tmp
+            .path()
+            .join("agy-desk/brain/desk-del/.system_generated/logs");
+        let agy_cli_logs = tmp
+            .path()
+            .join("agy-cli/brain/cli-cont/.system_generated/logs");
+        std::fs::create_dir_all(&agy_desk_logs).unwrap();
+        std::fs::create_dir_all(&agy_cli_logs).unwrap();
+        std::fs::create_dir_all(tmp.path().join("agy-desk/annotations")).unwrap();
+        std::fs::write(
+            tmp.path().join("agy-desk/annotations/desk-del.pbtxt"),
+            "title:\"Delete me\"",
+        )
+        .unwrap();
+        {
+            let mut f = File::create(agy_desk_logs.join("transcript.jsonl")).unwrap();
+            writeln!(f, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-10T10:00:00Z","content":"Desktop prompt"}}"#).unwrap();
+            let mut f2 = File::create(agy_cli_logs.join("transcript.jsonl")).unwrap();
+            writeln!(f2, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-10T10:05:00Z","content":"CLI continuation"}}"#).unwrap();
+        }
+
+        // 3. Codex rollout file + session_index.jsonl
+        let codex_sess_dir = tmp.path().join("codex/sessions/2026/12/10");
+        std::fs::create_dir_all(&codex_sess_dir).unwrap();
+        let codex_file = codex_sess_dir.join("rollout-2026-12-10-codex-del.jsonl");
+        {
+            let mut f = File::create(&codex_file).unwrap();
+            writeln!(f, r#"{{"timestamp":"2026-12-10T10:00:00Z","type":"session_meta","payload":{{"id":"codex-del","cwd":"/Users/sy/demo","model_provider":"openai"}}}}"#).unwrap();
+            writeln!(f, r#"{{"timestamp":"2026-12-10T10:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Codex delete test"}}}}"#).unwrap();
+        }
+        std::fs::write(
+            tmp.path().join("codex/session_index.jsonl"),
+            "{\"id\":\"codex-del\",\"thread_name\":\"Delete me\"}\n{\"id\":\"codex-keep\",\"thread_name\":\"Keep me\"}\n",
+        )
+        .unwrap();
+
+        let adapters: Vec<Arc<dyn CliAdapter>> = vec![
+            Arc::new(ClaudeAdapter::with_root(tmp.path().join("claude"))),
+            Arc::new(CodexAdapter::with_root(tmp.path().join("codex"))),
+            Arc::new(AgyAdapter::with_roots(
+                tmp.path().join("agy-desk"),
+                vec![tmp.path().join("agy-cli")],
+            )),
+        ];
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(&adapters).unwrap();
+        index
+            .set_continuation("agy:desk-del", "agy:cli-cont", "cli-cont")
+            .unwrap();
+
+        // Active (non-archived) session MUST NOT be deleted
+        assert!(index.delete_archived_session("claude:s-del", &adapters).is_err());
+        assert!(claude_file.exists());
+
+        // Archive and delete Claude session
+        assert!(index.toggle_archive("claude:s-del").unwrap());
+        index
+            .delete_archived_session("claude:s-del", &adapters)
+            .unwrap();
+        assert!(!claude_file.exists());
+        assert!(!claude_companion.exists());
+        assert!(index.get_session("claude:s-del").unwrap().is_none());
+        let idx_json = std::fs::read_to_string(claude_proj.join("sessions-index.json")).unwrap();
+        assert!(!idx_json.contains("s-del"));
+        assert!(idx_json.contains("s-keep"));
+
+        // Archive and delete Codex session
+        assert!(index.toggle_archive("codex:codex-del").unwrap());
+        index
+            .delete_archived_session("codex:codex-del", &adapters)
+            .unwrap();
+        assert!(!codex_file.exists());
+        assert!(index.get_session("codex:codex-del").unwrap().is_none());
+        let codex_idx = std::fs::read_to_string(tmp.path().join("codex/session_index.jsonl")).unwrap();
+        assert!(!codex_idx.contains("codex-del"));
+        assert!(codex_idx.contains("codex-keep"));
+
+        // Archive and delete Antigravity session -> removes both desktop & linked CLI continuation
+        assert!(index.toggle_archive("agy:desk-del").unwrap());
+        index
+            .delete_archived_session("agy:desk-del", &adapters)
+            .unwrap();
+        assert!(!tmp.path().join("agy-desk/brain/desk-del").exists());
+        assert!(!tmp.path().join("agy-desk/annotations/desk-del.pbtxt").exists());
+        assert!(!tmp.path().join("agy-cli/brain/cli-cont").exists());
+        assert!(index.get_session("agy:desk-del").unwrap().is_none());
+        assert!(index.get_session("agy:cli-cont").unwrap().is_none());
+        assert_eq!(index.archived_count().unwrap(), 0);
+
+        // Subsequent sync must not resurrect deleted sessions
+        index.sync_all(&adapters).unwrap();
+        assert!(index.query_sessions(&SessionQuery::default()).unwrap().is_empty());
     }
 }

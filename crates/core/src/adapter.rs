@@ -32,6 +32,10 @@ pub trait CliAdapter: Send + Sync {
 
     /// Build a shell command to resume this session in the user's terminal.
     fn resume_command(&self, native_id: &str, workspace_path: Option<&str>) -> Option<String>;
+
+    /// Permanently delete local session files on disk for a single session.
+    /// Implementations MUST verify that `file_path` lies within the adapter's data directory.
+    fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()>;
 }
 
 /// Truncate a string cleanly on UTF-8 character boundaries for titles/previews.

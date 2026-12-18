@@ -48,8 +48,10 @@
 :root[data-theme="light"] .bg-zinc-950,
 :root[data-theme="light"] .bg-zinc-950\/95,
 :root[data-theme="light"] .bg-zinc-950\/90,
+:root[data-theme="light"] .bg-zinc-950\/85,
 :root[data-theme="light"] .bg-zinc-950\/80,
 :root[data-theme="light"] .bg-zinc-950\/70,
+:root[data-theme="light"] .bg-zinc-950\/65,
 :root[data-theme="light"] .bg-zinc-950\/60 {
   background-color: #fafafa !important;
 }
@@ -81,6 +83,9 @@
 :root[data-theme="light"] .bg-amber-950\/15 {
   background-color: #fffbeb !important;
 }
+:root[data-theme="light"] .bg-purple-950\/15 {
+  background-color: #faf5ff !important;
+}
 :root[data-theme="light"] .border-zinc-800,
 :root[data-theme="light"] .border-zinc-800\/90,
 :root[data-theme="light"] .border-zinc-800\/80,
@@ -110,7 +115,8 @@
 :root[data-theme="light"] .text-indigo-300 {
   color: #3730a3 !important;
 }
-:root[data-theme="light"] .text-violet-300 {
+:root[data-theme="light"] .text-violet-300,
+:root[data-theme="light"] .text-purple-300 {
   color: #6d28d9 !important;
 }
 :root[data-theme="light"] .text-emerald-300 {

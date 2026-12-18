@@ -1,6 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Activity,
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
@@ -16,10 +19,13 @@ import {
   FileDiff,
   FolderOpen,
   GitBranch,
+  List,
+  PanelLeftOpen,
   Pin,
   Plus,
   Search,
   Terminal,
+  Trash2,
   User,
   Wrench,
   X,
@@ -42,6 +48,7 @@ import type {
   ReasoningEffort,
   SessionDetail,
   SessionMessage,
+  SessionSummary,
   TerminalApp,
 } from "../types";
 import { ChatComposer } from "./ChatComposer";
@@ -63,6 +70,10 @@ interface ConversationViewProps {
   activeTurn: ActiveChatTurn | null;
   composeTarget: { source: CliSource; workspacePath: string } | null;
   loading: boolean;
+  sidebarCollapsed: boolean;
+  sessionListCollapsed: boolean;
+  onExpandSidebar: () => void;
+  onExpandSessionList: () => void;
   selectedModel: string;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
@@ -83,6 +94,8 @@ interface ConversationViewProps {
   onRetryTurn: (turn: ActiveChatTurn) => void;
   onDismissTurn: (turnKey: string) => void;
   onTogglePin: (sessionId: string) => void;
+  onToggleArchive: (sessionId: string) => void;
+  onRequestDelete: (session: SessionSummary) => void;
   onOpenNewChat: () => void;
   onOpenHandoff: (sessionId: string) => void;
   onNotify: (msg: string) => void;
@@ -93,6 +106,10 @@ export function ConversationView({
   activeTurn,
   composeTarget,
   loading,
+  sidebarCollapsed,
+  sessionListCollapsed,
+  onExpandSidebar,
+  onExpandSessionList,
   selectedModel,
   executionMode,
   reasoningEffort,
@@ -113,12 +130,14 @@ export function ConversationView({
   onRetryTurn,
   onDismissTurn,
   onTogglePin,
+  onToggleArchive,
+  onRequestDelete,
   onOpenNewChat,
   onOpenHandoff,
   onNotify,
 }: ConversationViewProps) {
   const { t } = useI18n();
-  const [showTools, setShowTools] = useState(true);
+  const [showTools, setShowTools] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -140,7 +159,9 @@ export function ConversationView({
   const [selectedTurnNumber, setSelectedTurnNumber] = useState<number | null>(
     null
   );
+  const [activeMessageIndex, setActiveMessageIndex] = useState<number>(0);
   const jumpTimerRef = useRef<number | null>(null);
+  const jumpLockUntilRef = useRef<number>(0);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const autoScrolledSessionRef = useRef<string | null>(null);
@@ -152,6 +173,8 @@ export function ConversationView({
     setPreviewTarget(null);
     setJumpedIndex(null);
     setSelectedTurnNumber(null);
+    setActiveMessageIndex(0);
+    jumpLockUntilRef.current = 0;
   }, [detail?.summary.id]);
 
   const handleOpenFileInDrawer = useCallback((target: FilePreviewTarget) => {
@@ -175,73 +198,142 @@ export function ConversationView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [detail, showFind]);
 
-  const visibleMessages = useMemo(() => {
-    if (!detail) return [];
-    return showTools
-      ? detail.messages
-      : detail.messages.filter((m) => m.role !== "tool");
-  }, [detail, showTools]);
-
   // Infer actual project root when workspacePath is empty (e.g. MiHome -> cli-session-hub)
   const inferredProjectRoot = useMemo(() => {
     if (!detail) return null;
     return inferProjectRoot(detail.touchedFiles, detail.summary.workspacePath);
   }, [detail]);
 
-  // Analyze per-turn file changes & diffs across the conversation
+  // Always analyze full messages so right-drawer file changes & diffs stay complete
+  // even when tool calls/results are hidden from the conversation stream.
   const conversationTurns = useMemo(() => {
     if (!detail) return [];
-    return analyzeConversationTurns(visibleMessages, inferredProjectRoot);
-  }, [detail, visibleMessages, inferredProjectRoot]);
+    return analyzeConversationTurns(detail.messages, inferredProjectRoot);
+  }, [detail, inferredProjectRoot]);
 
-  // Map message index -> ConversationTurn for instant click linkage
-  const turnByMsgIndex = useMemo(() => {
-    const map = new Map<number, (typeof conversationTurns)[number]>();
-    for (const t of conversationTurns) {
-      for (let i = t.startIndex; i <= t.endIndex; i++) {
-        map.set(i, t);
-      }
-    }
-    return map;
-  }, [conversationTurns]);
-
-  // Identify the final Assistant text-bearing summary message index for each turn
-  const summaryMsgIndices = useMemo(() => {
-    const set = new Set<number>();
-    for (const t of conversationTurns) {
-      let lastAssistantTextIdx: number | null = null;
-      for (let i = t.startIndex; i <= t.endIndex; i++) {
-        const m = visibleMessages[i];
-        if (
-          m &&
-          m.role === "assistant" &&
-          m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)
-        ) {
-          lastAssistantTextIdx = i;
+  // Collect runtime blocks (thinking / tool_call / tool_result) per turn so clean mode
+  // can offer an inline one-click "Runtime · N steps" expandable drawer per turn.
+  const turnRuntimeByTurn = useMemo(() => {
+    const map = new Map<
+      number,
+      { blocks: ContentBlock[]; stepCount: number; lastAssistantMsgId: string | null; hasAssistantText: boolean }
+    >();
+    if (!detail) return map;
+    for (const turn of conversationTurns) {
+      const blocks: ContentBlock[] = [];
+      let toolCalls = 0;
+      let thinkingBlocks = 0;
+      let lastAssistantMsgId: string | null = null;
+      let hasAssistantText = false;
+      for (let i = turn.startIndex; i <= turn.endIndex; i++) {
+        const m = detail.messages[i];
+        if (!m || m.role === "user") continue;
+        if (m.role === "assistant") {
+          lastAssistantMsgId = m.id;
+          if (m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) {
+            hasAssistantText = true;
+          }
+        }
+        for (const b of m.blocks) {
+          if (b.type === "tool_call") {
+            toolCalls += 1;
+            blocks.push(b);
+          } else if (b.type === "tool_result") {
+            blocks.push(b);
+          } else if (b.type === "thinking" && b.text.trim().length > 0) {
+            thinkingBlocks += 1;
+            blocks.push(b);
+          }
         }
       }
-      if (lastAssistantTextIdx !== null) {
-        set.add(lastAssistantTextIdx);
+      map.set(turn.turnNumber, {
+        blocks,
+        stepCount: toolCalls > 0 ? toolCalls : thinkingBlocks,
+        lastAssistantMsgId,
+        hasAssistantText,
+      });
+    }
+    return map;
+  }, [detail, conversationTurns]);
+
+  const visibleMessages = useMemo(() => {
+    if (!detail) return [];
+    if (showTools) return detail.messages;
+    // Also preserve the last assistant card of any turn that only has runtime/tool steps (no text reply yet)
+    const runtimeOnlyFallbackIds = new Set<string>();
+    for (const info of turnRuntimeByTurn.values()) {
+      if (!info.hasAssistantText && info.stepCount > 0 && info.lastAssistantMsgId) {
+        runtimeOnlyFallbackIds.add(info.lastAssistantMsgId);
       }
     }
-    return set;
-  }, [conversationTurns, visibleMessages]);
+    return detail.messages.filter(
+      (m) =>
+        (m.role !== "tool" &&
+          m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) ||
+        runtimeOnlyFallbackIds.has(m.id)
+    );
+  }, [detail, showTools, turnRuntimeByTurn]);
 
-  // Extract user prompt turn nodes for the left minimap rail
+  // Map visible message index -> ConversationTurn for instant click linkage
+  const turnByMsgIndex = useMemo(() => {
+    const map = new Map<number, (typeof conversationTurns)[number]>();
+    if (!detail) return map;
+    const turnByRawId = new Map<string, (typeof conversationTurns)[number]>();
+    for (const t of conversationTurns) {
+      for (let i = t.startIndex; i <= t.endIndex; i++) {
+        const rawMsg = detail.messages[i];
+        if (rawMsg) turnByRawId.set(rawMsg.id, t);
+      }
+    }
+    visibleMessages.forEach((msg, visIdx) => {
+      const turn = turnByRawId.get(msg.id);
+      if (turn) map.set(visIdx, turn);
+    });
+    return map;
+  }, [detail, conversationTurns, visibleMessages]);
+
+  // Identify the final visible Assistant summary message index for each turn
+  const summaryMsgIndices = useMemo(() => {
+    const lastByTurn = new Map<number, number>();
+    visibleMessages.forEach((m, visIdx) => {
+      if (m.role === "assistant") {
+        const turn = turnByMsgIndex.get(visIdx);
+        if (turn) {
+          lastByTurn.set(turn.turnNumber, visIdx);
+        }
+      }
+    });
+    return new Set<number>(lastByTurn.values());
+  }, [visibleMessages, turnByMsgIndex]);
+
+  // Extract user prompt turn nodes mapped to visibleMessage indices for the left minimap rail
   const turnNodes = useMemo<TurnNode[]>(() => {
-    return conversationTurns.map((t) => ({
-      turnNumber: t.turnNumber,
-      messageIndex: t.startIndex,
-      messageId: visibleMessages[t.startIndex]?.id ?? `turn-${t.turnNumber}`,
-      preview:
-        t.userPrompt.length > 200
-          ? `${t.userPrompt.slice(0, 200)}…`
-          : t.userPrompt,
-      timestamp: t.timestamp,
-    }));
-  }, [conversationTurns, visibleMessages]);
+    const firstVisIdxByTurn = new Map<number, number>();
+    visibleMessages.forEach((_m, visIdx) => {
+      const turn = turnByMsgIndex.get(visIdx);
+      if (turn && !firstVisIdxByTurn.has(turn.turnNumber)) {
+        firstVisIdxByTurn.set(turn.turnNumber, visIdx);
+      }
+    });
+    return conversationTurns
+      .map((t) => {
+        const visIdx = firstVisIdxByTurn.get(t.turnNumber);
+        if (visIdx === undefined) return null;
+        return {
+          turnNumber: t.turnNumber,
+          messageIndex: visIdx,
+          messageId: visibleMessages[visIdx]?.id ?? `turn-${t.turnNumber}`,
+          preview:
+            t.userPrompt.length > 200
+              ? `${t.userPrompt.slice(0, 200)}…`
+              : t.userPrompt,
+          timestamp: t.timestamp,
+        };
+      })
+      .filter((n): n is TurnNode => n !== null);
+  }, [conversationTurns, visibleMessages, turnByMsgIndex]);
 
-  // Compute message indices matching Cmd+F query
+  // Compute visible message indices matching Cmd+F query
   const matchedIndices = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
     if (!q) return [];
@@ -251,6 +343,7 @@ export function ConversationView({
         if (b.type === "text" || b.type === "thinking") {
           return b.text.toLowerCase().includes(q);
         }
+        if (!showTools) return false;
         if (b.type === "tool_call") {
           return (
             b.name.toLowerCase().includes(q) ||
@@ -262,7 +355,7 @@ export function ConversationView({
       if (hit) hits.push(idx);
     });
     return hits;
-  }, [visibleMessages, findQuery]);
+  }, [visibleMessages, findQuery, showTools]);
 
   const activeMatchIndex =
     matchedIndices.length > 0
@@ -278,12 +371,84 @@ export function ConversationView({
     overscan: 6,
   });
 
+  // Compute the actually visible top message index from scrollTop & item geometry
+  // (ignoring off-screen overscan items above the viewport, and handling bottom-of-scroll).
+  const computeActiveMessageIndex = useCallback(() => {
+    const el = scrollParentRef.current;
+    const maxMsgIdx = Math.max(0, visibleMessages.length - 1);
+    if (!el || visibleMessages.length === 0) return 0;
+
+    // If scrolled to the very bottom, highlight the last turn even if it's short
+    if (
+      el.scrollHeight > el.clientHeight + 8 &&
+      el.scrollTop + el.clientHeight >= el.scrollHeight - 24
+    ) {
+      return maxMsgIdx;
+    }
+
+    const items = virtualizer.getVirtualItems();
+    if (items.length === 0) return 0;
+
+    // Account for scroll container top padding (py-5 = 20px) + small reading anchor
+    const anchorY = el.scrollTop + 44;
+    const firstVisible = items.find((item) => item.end > anchorY);
+    const idx = firstVisible
+      ? firstVisible.index
+      : items[items.length - 1].index;
+    return Math.min(idx, maxMsgIdx);
+  }, [virtualizer, visibleMessages.length]);
+
+  const syncActiveMessageIndex = useCallback(
+    (force = false) => {
+      if (!force && Date.now() < jumpLockUntilRef.current) return;
+      const next = computeActiveMessageIndex();
+      setActiveMessageIndex((cur) => (cur === next ? cur : next));
+    },
+    [computeActiveMessageIndex]
+  );
+
   // Jump virtualizer to matched message when Cmd+F cursor changes
   useEffect(() => {
     if (activeMatchIndex !== null) {
       virtualizer.scrollToIndex(activeMatchIndex, { align: "center" });
+      requestAnimationFrame(() => syncActiveMessageIndex(true));
     }
-  }, [activeMatchIndex, findCursor, virtualizer]);
+  }, [activeMatchIndex, findCursor, virtualizer, syncActiveMessageIndex]);
+
+  // Track real scroll position for TurnMinimap highlight (independent of overscan range)
+  useEffect(() => {
+    const el = scrollParentRef.current;
+    if (!el) return;
+    let rafId = 0;
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncActiveMessageIndex(false);
+      });
+    };
+
+    const releaseJumpLock = () => {
+      jumpLockUntilRef.current = 0;
+    };
+
+    el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("wheel", releaseJumpLock, { passive: true });
+    el.addEventListener("pointerdown", releaseJumpLock, { passive: true });
+    // Initial sync after mount/layout
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      syncActiveMessageIndex(false);
+    });
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", releaseJumpLock);
+      el.removeEventListener("pointerdown", releaseJumpLock);
+    };
+  }, [detail?.summary.id, loading, showTools, totalCount, syncActiveMessageIndex]);
 
   // Auto-scroll to the latest conversation at the bottom whenever opening a session
   useEffect(() => {
@@ -298,6 +463,7 @@ export function ConversationView({
       virtualizer.scrollToIndex(totalCount - 1, { align: "end" });
       const el = scrollParentRef.current;
       if (el) el.scrollTop = el.scrollHeight;
+      syncActiveMessageIndex(true);
     };
 
     snapBottom();
@@ -311,21 +477,43 @@ export function ConversationView({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [detail?.summary.id, totalCount, virtualizer]);
+  }, [detail?.summary.id, totalCount, virtualizer, syncActiveMessageIndex]);
 
-  // Scroll to bottom while streaming
+  // Scroll to bottom when starting a follow-up turn or while streaming
   useEffect(() => {
     if (activeTurn && totalCount > 0) {
-      const el = scrollParentRef.current;
-      if (el) {
-        el.scrollTop = el.scrollHeight;
-      }
+      virtualizer.scrollToIndex(totalCount - 1, { align: "end" });
+      const raf = requestAnimationFrame(() => {
+        const el = scrollParentRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
+        syncActiveMessageIndex(true);
+      });
+      return () => cancelAnimationFrame(raf);
     }
-  }, [activeTurn?.text, activeTurn?.tools.length, activeTurn?.status, totalCount]);
+  }, [
+    activeTurn?.runId,
+    activeTurn?.text,
+    activeTurn?.thinking,
+    activeTurn?.tools.length,
+    activeTurn?.runtimeLogs.length,
+    activeTurn?.phase,
+    activeTurn?.status,
+    totalCount,
+    virtualizer,
+    syncActiveMessageIndex,
+  ]);
 
   const handleJumpToTurn = useCallback(
     (node: TurnNode) => {
+      // Lock minimap highlight briefly while virtualizer measures dynamic heights
+      jumpLockUntilRef.current = Date.now() + 450;
+      setActiveMessageIndex(node.messageIndex);
       virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
+      requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
+      });
       setSelectedTurnNumber(node.turnNumber);
       setJumpedIndex(node.messageIndex);
       if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
@@ -339,12 +527,17 @@ export function ConversationView({
   const handleSelectTurnFromDrawer = useCallback(
     (turnNumber: number) => {
       setSelectedTurnNumber(turnNumber);
-      const t = conversationTurns.find((x) => x.turnNumber === turnNumber);
-      if (t) {
-        virtualizer.scrollToIndex(t.startIndex, { align: "start" });
+      const node = turnNodes.find((x) => x.turnNumber === turnNumber);
+      if (node) {
+        jumpLockUntilRef.current = Date.now() + 450;
+        setActiveMessageIndex(node.messageIndex);
+        virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
+        requestAnimationFrame(() => {
+          virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
+        });
       }
     },
-    [conversationTurns, virtualizer]
+    [turnNodes, virtualizer]
   );
 
   const openTurnChangesInDrawer = useCallback((turnNumber: number) => {
@@ -371,23 +564,55 @@ export function ConversationView({
   );
 
   const virtualItems = virtualizer.getVirtualItems();
-  const currentTopIndex = virtualItems[0]?.index ?? 0;
 
   const scrollToTop = () => {
     if (totalCount > 0) {
+      jumpLockUntilRef.current = 0;
       virtualizer.scrollToIndex(0, { align: "start" });
+      setActiveMessageIndex(0);
     }
   };
 
   const scrollToBottom = () => {
     if (totalCount > 0) {
+      jumpLockUntilRef.current = 0;
       virtualizer.scrollToIndex(totalCount - 1, { align: "end" });
       setTimeout(() => {
         const el = scrollParentRef.current;
         if (el) el.scrollTop = el.scrollHeight;
+        syncActiveMessageIndex(true);
       }, 60);
     }
   };
+
+  const needsTrafficLightInset = sidebarCollapsed && sessionListCollapsed;
+  const paneExpandButtons =
+    (sidebarCollapsed && sessionListCollapsed) || sessionListCollapsed ? (
+      <div className="flex shrink-0 items-center gap-1">
+        {sidebarCollapsed && sessionListCollapsed && (
+          <Tooltip content={t("layout.expandSidebar")} shortcut="⌘B">
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+        {sessionListCollapsed && (
+          <Tooltip content={t("layout.expandSessionList")} shortcut="⌘⇧B">
+            <button
+              type="button"
+              onClick={onExpandSessionList}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <List className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    ) : null;
 
   if (loading && !activeTurn) {
     return (
@@ -395,8 +620,12 @@ export function ConversationView({
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className="h-12 shrink-0"
-        />
+          className={`flex h-12 shrink-0 items-center pr-5 ${
+            needsTrafficLightInset ? "pl-[84px]" : "pl-4"
+          }`}
+        >
+          {paneExpandButtons}
+        </div>
         <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
           {t("conv.loadingDetail")}
         </div>
@@ -413,9 +642,12 @@ export function ConversationView({
           <header
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
-            className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 px-5"
+            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
+              needsTrafficLightInset ? "pl-[84px]" : "pl-5"
+            }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
+              {paneExpandButtons}
               <span
                 className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
               >
@@ -503,9 +735,12 @@ export function ConversationView({
           <header
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
-            className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 px-5"
+            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
+              needsTrafficLightInset ? "pl-[84px]" : "pl-5"
+            }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
+              {paneExpandButtons}
               <span
                 className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
               >
@@ -620,8 +855,12 @@ export function ConversationView({
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className="h-12 shrink-0"
-        />
+          className={`flex h-12 shrink-0 items-center pr-5 ${
+            needsTrafficLightInset ? "pl-[84px]" : "pl-4"
+          }`}
+        >
+          {paneExpandButtons}
+        </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 text-center">
           <Terminal className="h-9 w-9 text-zinc-700" />
           <p className="text-sm text-zinc-400">{t("conv.emptyTitle")}</p>
@@ -698,15 +937,24 @@ export function ConversationView({
         >
           <div
             data-tauri-drag-region
-            className="flex items-start justify-between gap-3"
+            className={`flex items-start justify-between gap-3 ${
+              needsTrafficLightInset ? "pl-[68px]" : ""
+            }`}
           >
             <div data-tauri-drag-region className="min-w-0 flex-1">
               <div data-tauri-drag-region className="flex items-center gap-2">
+                {paneExpandButtons}
                 <span
                   className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
                 >
                   {meta.label}
                 </span>
+                {summary.archived && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                    <Archive className="h-2.5 w-2.5" />
+                    {t("conv.archivedBadge")}
+                  </span>
+                )}
                 <h1
                   data-tauri-drag-region
                   className="truncate text-sm font-semibold text-zinc-100"
@@ -752,6 +1000,40 @@ export function ConversationView({
                   />
                 </button>
               </Tooltip>
+
+              <Tooltip
+                content={
+                  summary.archived
+                    ? t("conv.btnUnarchive")
+                    : t("conv.btnArchive")
+                }
+              >
+                <button
+                  onClick={() => onToggleArchive(summary.id)}
+                  className={`rounded-lg border p-1.5 transition ${
+                    summary.archived
+                      ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25"
+                      : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  {summary.archived ? (
+                    <ArchiveRestore className="h-3.5 w-3.5" />
+                  ) : (
+                    <Archive className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </Tooltip>
+
+              {summary.archived && (
+                <Tooltip content={t("conv.btnDelete")}>
+                  <button
+                    onClick={() => onRequestDelete(summary)}
+                    className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+              )}
 
               <Tooltip content={t("conv.btnFilesTooltip")}>
                 <button
@@ -971,7 +1253,7 @@ export function ConversationView({
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <TurnMinimap
             nodes={turnNodes}
-            activeMessageIndex={currentTopIndex}
+            activeMessageIndex={activeMessageIndex}
             onJump={handleJumpToTurn}
           />
 
@@ -1015,6 +1297,9 @@ export function ConversationView({
                       (() => {
                         const turnForMsg = turnByMsgIndex.get(vRow.index);
                         const isSummary = summaryMsgIndices.has(vRow.index);
+                        const turnRuntime = turnForMsg
+                          ? turnRuntimeByTurn.get(turnForMsg.turnNumber)
+                          : undefined;
                         const isTurnActive =
                           selectedTurnNumber !== null &&
                           turnForMsg?.turnNumber === selectedTurnNumber &&
@@ -1028,6 +1313,17 @@ export function ConversationView({
                             isTurnSummary={isSummary}
                             turnChangeCount={turnForMsg?.changes.length ?? 0}
                             turnNumber={turnForMsg?.turnNumber ?? null}
+                            turnRuntimeBlocks={
+                              !showTools && isSummary
+                                ? turnRuntime?.blocks ?? []
+                                : []
+                            }
+                            turnRuntimeStepCount={
+                              !showTools && isSummary
+                                ? turnRuntime?.stepCount ?? 0
+                                : 0
+                            }
+                            showTools={showTools}
                             workspacePath={
                               inferredProjectRoot ?? summary.workspacePath
                             }
@@ -1067,20 +1363,27 @@ export function ConversationView({
           </div>
         )}
 
-        {/* Direct In-App Reply Composer */}
-        <ChatComposer
-          source={summary.source}
-          model={selectedModel}
-          executionMode={executionMode}
-          reasoningEffort={reasoningEffort}
-          promptTemplates={promptTemplates}
-          isRunning={activeTurn?.status === "running"}
-          onChangeModel={onChangeModel}
-          onChangeMode={onChangeMode}
-          onChangeEffort={onChangeEffort}
-          onSend={onSendFollowUp}
-          onCancel={() => activeTurn && onCancelTurn(activeTurn.runId)}
-        />
+        {/* Direct In-App Reply Composer (aligned with message area when TurnMinimap rail is visible) */}
+        <div className="flex shrink-0 bg-zinc-950/95">
+          {turnNodes.length > 0 && (
+            <div className="w-6 shrink-0" aria-hidden="true" />
+          )}
+          <div className="min-w-0 flex-1">
+            <ChatComposer
+              source={summary.source}
+              model={selectedModel}
+              executionMode={executionMode}
+              reasoningEffort={reasoningEffort}
+              promptTemplates={promptTemplates}
+              isRunning={activeTurn?.status === "running"}
+              onChangeModel={onChangeModel}
+              onChangeMode={onChangeMode}
+              onChangeEffort={onChangeEffort}
+              onSend={onSendFollowUp}
+              onCancel={() => activeTurn && onCancelTurn(activeTurn.runId)}
+            />
+          </div>
+        </div>
       </main>
 
       {/* Right Utility Drawer (Session Turn Changes + VS Code Tree + Preview + Git) */}
@@ -1122,6 +1425,9 @@ const MessageCard = memo(function MessageCard({
   isTurnSummary,
   turnChangeCount,
   turnNumber,
+  turnRuntimeBlocks,
+  turnRuntimeStepCount,
+  showTools,
   workspacePath,
   onOpenFile,
   onSelectMessage,
@@ -1134,15 +1440,29 @@ const MessageCard = memo(function MessageCard({
   isTurnSummary?: boolean;
   turnChangeCount: number;
   turnNumber: number | null;
+  turnRuntimeBlocks: ContentBlock[];
+  turnRuntimeStepCount: number;
+  showTools: boolean;
   workspacePath: string | null;
   onOpenFile: (target: FilePreviewTarget) => void;
   onSelectMessage: (idx: number, role: SessionMessage["role"]) => void;
   onOpenTurnChanges: (turnNumber: number) => void;
 }) {
   const { locale, t } = useI18n();
+  const [showTurnRuntime, setShowTurnRuntime] = useState(false);
   const isUser = message.role === "user";
   const isTool = message.role === "tool";
   const isAssistant = !isUser && !isTool;
+  const visibleBlocks = message.blocks.filter(
+    (block) =>
+      showTools ||
+      (block.type !== "tool_call" &&
+        block.type !== "tool_result" &&
+        !(turnRuntimeStepCount > 0 && block.type === "thinking"))
+  );
+  const hasVisibleText = visibleBlocks.some(
+    (block) => block.type === "text" && block.text.trim().length > 0
+  );
 
   return (
     <div
@@ -1186,6 +1506,27 @@ const MessageCard = memo(function MessageCard({
           )}
         </div>
         <div className="flex items-center gap-2 text-zinc-500">
+          {!showTools && isTurnSummary && turnRuntimeStepCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowTurnRuntime((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                showTurnRuntime
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
+                  : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-200"
+              }`}
+            >
+              <Activity className="h-3 w-3" />
+              <span>
+                {showTurnRuntime
+                  ? t("conv.turnRuntimeHide")
+                  : t("conv.turnRuntimeBadge", { count: turnRuntimeStepCount })}
+              </span>
+            </button>
+          )}
           {isTurnSummary && turnNumber !== null && turnChangeCount > 0 && (
             <Tooltip content={t("conv.turnChangesTooltip")} side="top">
               <button
@@ -1219,7 +1560,34 @@ const MessageCard = memo(function MessageCard({
       </div>
 
       <div className="space-y-2.5">
-        {message.blocks.map((block, idx) => (
+        {!showTools && showTurnRuntime && turnRuntimeBlocks.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-2.5">
+            {turnRuntimeBlocks.map((block, idx) => (
+              <BlockView
+                key={`rt-${idx}`}
+                block={block}
+                workspacePath={workspacePath}
+                onOpenFile={onOpenFile}
+              />
+            ))}
+          </div>
+        )}
+        {!hasVisibleText && !showTools && turnRuntimeStepCount > 0 && !showTurnRuntime && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowTurnRuntime(true);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3 py-2 text-left text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+          >
+            <Activity className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              {t("conv.turnRuntimeOnly", { count: turnRuntimeStepCount })}
+            </span>
+          </button>
+        )}
+        {visibleBlocks.map((block, idx) => (
           <BlockView
             key={idx}
             block={block}

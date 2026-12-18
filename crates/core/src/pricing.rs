@@ -21,20 +21,20 @@ pub fn lookup_pricing(model: Option<&str>) -> ModelPricing {
             output_per_m: 75.0,
         };
     }
-    if m.contains("sonnet") || m.contains("claude") {
-        return ModelPricing {
-            input_per_m: 3.0,
-            cache_read_per_m: 0.30,
-            cache_write_per_m: 3.75,
-            output_per_m: 15.0,
-        };
-    }
     if m.contains("haiku") {
         return ModelPricing {
             input_per_m: 0.80,
             cache_read_per_m: 0.08,
             cache_write_per_m: 1.0,
             output_per_m: 4.0,
+        };
+    }
+    if m.contains("sonnet") || m.contains("claude") {
+        return ModelPricing {
+            input_per_m: 3.0,
+            cache_read_per_m: 0.30,
+            cache_write_per_m: 3.75,
+            output_per_m: 15.0,
         };
     }
 
@@ -117,6 +117,20 @@ mod tests {
         };
         let cost = estimate_cost_usd(Some("claude-sonnet-4-6"), &usage);
         // 3.0 + 1.5 + 0.3 = 4.8
+        assert!((cost - 4.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn estimates_claude_haiku_cost_before_generic_claude_fallback() {
+        let usage = TokenUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+        };
+        let cost = estimate_cost_usd(Some("claude-haiku-4-5"), &usage);
+        // 0.80 + 4.00 = 4.80 (not Sonnet's 3.0 + 15.0 = 18.0)
         assert!((cost - 4.8).abs() < 1e-6);
     }
 }

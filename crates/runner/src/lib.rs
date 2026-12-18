@@ -1,0 +1,916 @@
+pub mod handoff;
+pub mod parser;
+
+use anyhow::{anyhow, Result};
+use parser::{parse_stream_line, StreamParseState};
+use serde::{Deserialize, Serialize};
+use session_hub_core::{resolve_login_path, CliSource};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{oneshot, RwLock};
+
+pub use handoff::{build_handoff_draft, extract_touched_files, HandoffDraft};
+
+/// Returns true if `agy` CLI's own store (`~/.gemini/antigravity-cli`) contains
+/// a resumable trajectory for `native_id`. Conversations created in the
+/// Antigravity Desktop App live under `~/.gemini/antigravity` instead and
+/// cannot be passed to `agy --resume <id>` (which returns `trajectory not found`).
+pub fn agy_cli_has_trajectory(native_id: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    agy_cli_has_trajectory_in(&home.join(".gemini/antigravity-cli"), native_id)
+}
+
+pub fn agy_cli_has_trajectory_in(cli_root: &Path, native_id: &str) -> bool {
+    let id = native_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    if cli_root
+        .join("conversations")
+        .join(format!("{id}.db"))
+        .is_file()
+    {
+        return true;
+    }
+    if cli_root
+        .join("conversations")
+        .join(format!("{id}.pb"))
+        .is_file()
+    {
+        return true;
+    }
+    if cli_root.join("brain").join(id).is_dir() {
+        return true;
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionMode {
+    #[default]
+    Default,
+    Plan,
+    AcceptEdits,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliModelOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRequest {
+    pub run_id: String,
+    pub source: CliSource,
+    pub native_session_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub execution_mode: ExecutionMode,
+    #[serde(default)]
+    pub reasoning_effort: ReasoningEffort,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatStreamEvent {
+    Started {
+        #[serde(rename = "runId")]
+        run_id: String,
+        source: CliSource,
+        #[serde(rename = "nativeSessionId")]
+        native_session_id: Option<String>,
+        #[serde(rename = "commandPreview")]
+        command_preview: String,
+    },
+    SessionResolved {
+        #[serde(rename = "runId")]
+        run_id: String,
+        source: CliSource,
+        #[serde(rename = "nativeSessionId")]
+        native_session_id: String,
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    TextDelta {
+        #[serde(rename = "runId")]
+        run_id: String,
+        text: String,
+    },
+    TextReplace {
+        #[serde(rename = "runId")]
+        run_id: String,
+        text: String,
+    },
+    ThinkingDelta {
+        #[serde(rename = "runId")]
+        run_id: String,
+        text: String,
+    },
+    ToolActivity {
+        #[serde(rename = "runId")]
+        run_id: String,
+        name: String,
+        detail: String,
+    },
+    StderrLine {
+        #[serde(rename = "runId")]
+        run_id: String,
+        line: String,
+    },
+    Completed {
+        #[serde(rename = "runId")]
+        run_id: String,
+        #[serde(rename = "exitCode")]
+        exit_code: i32,
+        #[serde(rename = "nativeSessionId")]
+        native_session_id: Option<String>,
+        #[serde(rename = "sessionId")]
+        session_id: Option<String>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct BuiltCommand {
+    pub binary_name: &'static str,
+    pub args: Vec<String>,
+    pub env_overrides: Vec<(String, String)>,
+    pub cwd: PathBuf,
+    pub preview: String,
+}
+
+pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
+    let cwd = req
+        .workspace_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let native_id = req
+        .native_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut env_overrides: Vec<(String, String)> = Vec::new();
+
+    match req.source {
+        CliSource::Claude => {
+            let mut args = vec![
+                "-p".to_string(),
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+                "--verbose".to_string(),
+                "--include-partial-messages".to_string(),
+            ];
+            match req.execution_mode {
+                ExecutionMode::Default => {}
+                ExecutionMode::Plan => {
+                    args.push("--permission-mode".to_string());
+                    args.push("plan".to_string());
+                }
+                ExecutionMode::AcceptEdits => {
+                    args.push("--permission-mode".to_string());
+                    args.push("acceptEdits".to_string());
+                }
+                ExecutionMode::Auto => {
+                    args.push("--permission-mode".to_string());
+                    args.push("bypassPermissions".to_string());
+                }
+            }
+            if let Some(id) = native_id {
+                args.push("--resume".to_string());
+                args.push(id.to_string());
+            }
+            if let Some(m) = model {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            // Claude Code controls thinking budget via MAX_THINKING_TOKENS env var
+            match req.reasoning_effort {
+                ReasoningEffort::Default => {}
+                ReasoningEffort::Low => {
+                    env_overrides.push(("MAX_THINKING_TOKENS".into(), "4000".into()));
+                }
+                ReasoningEffort::Medium => {
+                    env_overrides.push(("MAX_THINKING_TOKENS".into(), "10000".into()));
+                }
+                ReasoningEffort::High => {
+                    env_overrides.push(("MAX_THINKING_TOKENS".into(), "20000".into()));
+                }
+                ReasoningEffort::Xhigh => {
+                    env_overrides.push(("MAX_THINKING_TOKENS".into(), "32000".into()));
+                }
+            }
+            args.push("--".to_string());
+            args.push(req.prompt.clone());
+            let preview = format_preview("claude", &args);
+            BuiltCommand {
+                binary_name: "claude",
+                args,
+                env_overrides,
+                cwd,
+                preview,
+            }
+        }
+        CliSource::Codex => {
+            let mut args = vec!["exec".to_string()];
+            let effort_val = match req.reasoning_effort {
+                ReasoningEffort::Default => None,
+                ReasoningEffort::Low => Some("low"),
+                ReasoningEffort::Medium => Some("medium"),
+                ReasoningEffort::High => Some("high"),
+                ReasoningEffort::Xhigh => Some("xhigh"),
+            };
+
+            if let Some(id) = native_id {
+                args.push("resume".to_string());
+                args.push("--json".to_string());
+                args.push("--skip-git-repo-check".to_string());
+                if req.execution_mode == ExecutionMode::Auto {
+                    args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
+                }
+                if let Some(m) = model {
+                    args.push("-m".to_string());
+                    args.push(m.to_string());
+                }
+                if let Some(eff) = effort_val {
+                    args.push("-c".to_string());
+                    args.push(format!("model_reasoning_effort={eff}"));
+                }
+                args.push(id.to_string());
+                args.push(req.prompt.clone());
+            } else {
+                args.push("--json".to_string());
+                args.push("--skip-git-repo-check".to_string());
+                match req.execution_mode {
+                    ExecutionMode::Default => {}
+                    ExecutionMode::Plan => {
+                        args.push("-s".to_string());
+                        args.push("read-only".to_string());
+                    }
+                    ExecutionMode::AcceptEdits => {
+                        args.push("-s".to_string());
+                        args.push("workspace-write".to_string());
+                    }
+                    ExecutionMode::Auto => {
+                        args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
+                    }
+                }
+                args.push("-C".to_string());
+                args.push(cwd.to_string_lossy().to_string());
+                if let Some(m) = model {
+                    args.push("-m".to_string());
+                    args.push(m.to_string());
+                }
+                if let Some(eff) = effort_val {
+                    args.push("-c".to_string());
+                    args.push(format!("model_reasoning_effort={eff}"));
+                }
+                args.push(req.prompt.clone());
+            }
+            let preview = format_preview("codex", &args);
+            BuiltCommand {
+                binary_name: "codex",
+                args,
+                env_overrides,
+                cwd,
+                preview,
+            }
+        }
+        CliSource::Agy => {
+            // IMPORTANT: agy uses Go flag parsing where `-p` takes the prompt value (`-p=<prompt>`),
+            // so `--output-format` and other options MUST NOT appear as `-p`'s value!
+            let mut args = vec![
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+            ];
+            match req.execution_mode {
+                ExecutionMode::Default => {}
+                ExecutionMode::Plan => {
+                    args.push("--mode".to_string());
+                    args.push("plan".to_string());
+                }
+                ExecutionMode::AcceptEdits => {
+                    args.push("--mode".to_string());
+                    args.push("accept-edits".to_string());
+                }
+                ExecutionMode::Auto => {
+                    args.push("--mode".to_string());
+                    args.push("auto".to_string());
+                    args.push("--dangerously-skip-permissions".to_string());
+                }
+            }
+            if let Some(id) = native_id {
+                args.push("--resume".to_string());
+                args.push(id.to_string());
+            }
+            let effort_val = match req.reasoning_effort {
+                ReasoningEffort::Default => None,
+                ReasoningEffort::Low => Some("low"),
+                ReasoningEffort::Medium => Some("medium"),
+                ReasoningEffort::High => Some("high"),
+                ReasoningEffort::Xhigh => Some("xhigh"),
+            };
+            if let Some(m) = model {
+                let resolved_model = resolve_agy_model_with_effort(m, effort_val);
+                args.push("--model".to_string());
+                args.push(resolved_model);
+                // Only pass --effort separately when model doesn't already encode effort in its ID
+                if !has_effort_suffix(m) && !is_agy_effort_family(m) {
+                    if let Some(eff) = effort_val {
+                        args.push("--effort".to_string());
+                        args.push(eff.to_string());
+                    }
+                }
+            } else if let Some(eff) = effort_val {
+                args.push("--effort".to_string());
+                args.push(eff.to_string());
+            }
+            args.push(format!("-p={}", req.prompt));
+            let preview = format_preview("agy", &args);
+            BuiltCommand {
+                binary_name: "agy",
+                args,
+                env_overrides,
+                cwd,
+                preview,
+            }
+        }
+    }
+}
+
+fn format_preview(bin: &str, args: &[String]) -> String {
+    let shown: Vec<String> = args
+        .iter()
+        .map(|a| {
+            if a.starts_with("-p=") {
+                "-p=<prompt>".to_string()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    if shown.last().map(|s| s == "-p=<prompt>").unwrap_or(false) {
+        format!("{bin} {}", shown.join(" "))
+    } else {
+        let head: Vec<String> = shown.into_iter().take(args.len().saturating_sub(1)).collect();
+        format!("{bin} {} <prompt>", head.join(" "))
+    }
+}
+
+type AgyModelsCacheEntry = Option<(Instant, Vec<CliModelOption>)>;
+static AGY_MODELS_CACHE: OnceLock<RwLock<AgyModelsCacheEntry>> = OnceLock::new();
+
+const EFFORT_SUFFIXES: &[&str] = &["-xhigh", "-high", "-medium", "-low"];
+
+fn has_effort_suffix(id: &str) -> bool {
+    EFFORT_SUFFIXES.iter().any(|s| id.ends_with(s))
+}
+
+fn strip_effort_suffix(id: &str) -> (&str, Option<&'static str>) {
+    for &suf in EFFORT_SUFFIXES {
+        if let Some(base) = id.strip_suffix(suf) {
+            return (base, Some(&suf[1..]));
+        }
+    }
+    (id, None)
+}
+
+fn strip_effort_label(label: &str) -> String {
+    let mut out = label.trim().to_string();
+    for tag in ["(XHigh)", "(High)", "(Medium)", "(Low)"] {
+        if let Some(stripped) = out.strip_suffix(tag) {
+            out = stripped.trim().to_string();
+            break;
+        }
+    }
+    out
+}
+
+fn is_agy_effort_family(id: &str) -> bool {
+    matches!(
+        id,
+        "gemini-4-neon"
+            | "gemini-4-carbon"
+            | "gemini-helium"
+            | "gemini-4-hydrogen"
+            | "claude-opus-5-5"
+            | "claude-sonnet-5-5"
+    )
+}
+
+fn resolve_agy_model_with_effort(model: &str, effort: Option<&str>) -> String {
+    let (base, existing_eff) = strip_effort_suffix(model);
+    if existing_eff.is_some() || is_agy_effort_family(base) {
+        let mut chosen = effort.or(existing_eff).unwrap_or("high");
+        // Models without an xhigh variant clamp cleanly to high
+        if chosen == "xhigh"
+            && matches!(
+                base,
+                "gemini-4-carbon" | "claude-opus-5-5" | "claude-sonnet-5-5"
+            )
+        {
+            chosen = "high";
+        }
+        return format!("{base}-{chosen}");
+    }
+    model.to_string()
+}
+
+fn group_agy_models(raw: Vec<(String, String)>) -> Vec<CliModelOption> {
+    let mut order: Vec<String> = Vec::new();
+    let mut labels: HashMap<String, String> = HashMap::new();
+    let mut efforts: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (id, label) in raw {
+        let (base, eff) = strip_effort_suffix(&id);
+        let base_key = base.to_string();
+        if !labels.contains_key(&base_key) {
+            order.push(base_key.clone());
+            labels.insert(base_key.clone(), strip_effort_label(&label));
+        }
+        if let Some(e) = eff {
+            let entry = efforts.entry(base_key).or_default();
+            if !entry.iter().any(|x| x == e) {
+                entry.push(e.to_string());
+            }
+        }
+    }
+
+    let eff_rank = |s: &str| match s {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        _ => 4,
+    };
+
+    order
+        .into_iter()
+        .map(|id| {
+            let mut sup = efforts.remove(&id).unwrap_or_default();
+            sup.sort_by_key(|e| eff_rank(e));
+            CliModelOption {
+                label: labels.remove(&id).unwrap_or_else(|| id.clone()),
+                id,
+                supported_efforts: sup,
+            }
+        })
+        .collect()
+}
+
+/// Fetch live + curated available models for the requested CLI source (deduplicated by base model).
+pub async fn discover_models_for_source(
+    source: CliSource,
+    observed_models: Vec<String>,
+) -> Vec<CliModelOption> {
+    let mut options: Vec<CliModelOption> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    let mut push_opt = |id: String, label: String, supported_efforts: Vec<String>| {
+        if !id.is_empty() && seen.insert(id.clone()) {
+            options.push(CliModelOption {
+                id,
+                label,
+                supported_efforts,
+            });
+        }
+    };
+
+    let all_four = || {
+        vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "xhigh".to_string(),
+        ]
+    };
+    let three = || vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+
+    match source {
+        CliSource::Agy => {
+            let live = fetch_agy_models_cached().await;
+            let had_live = !live.is_empty();
+            for item in live {
+                push_opt(item.id, item.label, item.supported_efforts);
+            }
+            if !had_live {
+                push_opt("gemini-4-neon".into(), "Gemini 4 Neon".into(), all_four());
+                push_opt("gemini-4-carbon".into(), "Gemini 4 Carbon".into(), three());
+                push_opt("gemini-helium".into(), "Gemini Helium".into(), all_four());
+                push_opt("gemini-4-hydrogen".into(), "Gemini 4 Hydrogen".into(), all_four());
+                push_opt("claude-sonnet-5-5".into(), "Claude Sonnet 5.5".into(), three());
+                push_opt("claude-opus-5-5".into(), "Claude Opus 5.5".into(), three());
+            }
+            // Merge any observed agy models by base family so duplicates never reappear
+            for m in observed_models {
+                let (base, _) = strip_effort_suffix(&m);
+                push_opt(base.to_string(), base.to_string(), three());
+            }
+        }
+        CliSource::Claude => {
+            for m in &observed_models {
+                push_opt(m.clone(), format!("{m} (已用)"), all_four());
+            }
+            for (id, label) in [
+                ("sonnet", "Claude Sonnet (最新别名)"),
+                ("opus", "Claude Opus (最新别名)"),
+                ("haiku", "Claude Haiku (最新别名)"),
+            ] {
+                push_opt(id.into(), label.into(), all_four());
+            }
+        }
+        CliSource::Codex => {
+            for m in &observed_models {
+                push_opt(m.clone(), format!("{m} (已用)"), all_four());
+            }
+            for (id, label) in [
+                ("gpt-5.4", "GPT-5.4"),
+                ("gpt-5.3-codex", "GPT-5.3 Codex"),
+                ("o4-mini", "o4-mini"),
+                ("o3", "o3"),
+            ] {
+                push_opt(id.into(), label.into(), all_four());
+            }
+        }
+    }
+
+    options
+}
+
+async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
+    let lock = AGY_MODELS_CACHE.get_or_init(|| RwLock::new(None));
+    {
+        let guard = lock.read().await;
+        if let Some((ts, ref list)) = *guard {
+            if ts.elapsed() < Duration::from_secs(600) && !list.is_empty() {
+                return list.clone();
+            }
+        }
+    }
+
+    let paths = resolve_login_path().await;
+    let Some(bin) = find_executable("agy", &paths) else {
+        return Vec::new();
+    };
+
+    let mut cmd = Command::new(bin);
+    cmd.arg("models").stdin(Stdio::null());
+    if let Ok(p) = std::env::join_paths(&paths) {
+        cmd.env("PATH", p);
+    }
+
+    let mut raw_pairs = Vec::new();
+    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for raw_line in text.lines() {
+                let line = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+                if line.is_empty() || line.starts_with("Fetching") {
+                    continue;
+                }
+                if let Some((id_part, label_part)) = line.split_once(char::is_whitespace) {
+                    let id = id_part.trim();
+                    let label = label_part.trim();
+                    if !id.is_empty() && !id.contains(' ') {
+                        raw_pairs.push((
+                            id.to_string(),
+                            if label.is_empty() {
+                                id.to_string()
+                            } else {
+                                label.to_string()
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let parsed = group_agy_models(raw_pairs);
+    if !parsed.is_empty() {
+        *lock.write().await = Some((Instant::now(), parsed.clone()));
+    }
+    parsed
+}
+
+fn find_executable(binary_name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
+    search_paths
+        .iter()
+        .map(|d| d.join(binary_name))
+        .find(|p| is_exec(p))
+}
+
+fn is_exec(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(path) {
+            return m.permissions().mode() & 0o111 != 0;
+        }
+    }
+    true
+}
+
+#[derive(Default)]
+pub struct ChatManager {
+    active_cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
+}
+
+impl ChatManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active_cancels
+            .lock()
+            .map(|g| g.len())
+            .unwrap_or(0)
+    }
+
+    pub fn cancel(&self, run_id: &str) -> bool {
+        let mut guard = self.active_cancels.lock().expect("cancel mutex poisoned");
+        if let Some(tx) = guard.remove(run_id) {
+            let _ = tx.send(());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        let mut guard = self.active_cancels.lock().expect("cancel mutex poisoned");
+        for (_, tx) in guard.drain() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Execute a CLI chat turn asynchronously, streaming parsed events to `emit`.
+    pub async fn run_turn<F>(
+        self: &Arc<Self>,
+        req: ChatRequest,
+        emit: F,
+    ) -> Result<Option<String>>
+    where
+        F: Fn(ChatStreamEvent) + Send + Sync + 'static,
+    {
+        let emit = Arc::new(emit);
+        let built = build_cli_command(&req);
+        let search_paths = resolve_login_path().await;
+
+        let bin_path = find_executable(built.binary_name, &search_paths)
+            .ok_or_else(|| anyhow!("未找到可执行文件 `{}`，请确认已安装该 CLI", built.binary_name))?;
+
+        let joined_path = std::env::join_paths(&search_paths).ok();
+
+        let mut cmd = Command::new(&bin_path);
+        cmd.args(&built.args)
+            .current_dir(&built.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(p) = joined_path {
+            cmd.env("PATH", p);
+        }
+        for (k, v) in &built.env_overrides {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow!("启动 `{}` 失败: {e}", built.binary_name))?;
+
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut guard = self.active_cancels.lock().expect("cancel mutex poisoned");
+            guard.insert(req.run_id.clone(), cancel_tx);
+        }
+
+        emit(ChatStreamEvent::Started {
+            run_id: req.run_id.clone(),
+            source: req.source,
+            native_session_id: req.native_session_id.clone(),
+            command_preview: built.preview,
+        });
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stderr_task = stderr.map(|err_pipe| {
+            let emit_err = emit.clone();
+            let run_id = req.run_id.clone();
+            let buf = stderr_lines.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(err_pipe).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim().to_string();
+                    if !trimmed.is_empty() {
+                        if let Ok(mut g) = buf.lock() {
+                            if g.len() < 40 {
+                                g.push(trimmed.clone());
+                            }
+                        }
+                        emit_err(ChatStreamEvent::StderrLine {
+                            run_id: run_id.clone(),
+                            line: trimmed,
+                        });
+                    }
+                }
+            })
+        });
+
+        let mut parse_state = StreamParseState::new(req.source, req.native_session_id.clone());
+        let mut cancelled = false;
+
+        if let Some(out_pipe) = stdout {
+            let mut reader = BufReader::new(out_pipe).lines();
+            loop {
+                tokio::select! {
+                    _ = &mut cancel_rx => {
+                        cancelled = true;
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    line_res = reader.next_line() => {
+                        match line_res {
+                            Ok(Some(line)) => {
+                                let events = parse_stream_line(&req.run_id, &line, &mut parse_state);
+                                for ev in events {
+                                    emit(ev);
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await.ok();
+        if let Some(t) = stderr_task {
+            let _ = t.await;
+        }
+
+        {
+            let mut guard = self.active_cancels.lock().expect("cancel mutex poisoned");
+            guard.remove(&req.run_id);
+        }
+
+        let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+        let native_sid = parse_state.resolved_native_id.clone();
+        let full_sid = native_sid
+            .as_ref()
+            .map(|id| format!("{}:{id}", req.source.as_str()));
+
+        let error = if cancelled {
+            Some("已手动停止生成".to_string())
+        } else if exit_code != 0 {
+            let tail = stderr_lines
+                .lock()
+                .ok()
+                .map(|v| v.join("\n"))
+                .unwrap_or_default();
+            if tail.is_empty() {
+                Some(format!("进程异常退出 (exit code {exit_code})"))
+            } else {
+                Some(tail)
+            }
+        } else {
+            None
+        };
+
+        emit(ChatStreamEvent::Completed {
+            run_id: req.run_id,
+            exit_code,
+            native_session_id: native_sid,
+            session_id: full_sid.clone(),
+            error,
+        });
+
+        Ok(full_sid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_commands_with_modes_and_reasoning_effort() {
+        let req_claude = ChatRequest {
+            run_id: "r1".into(),
+            source: CliSource::Claude,
+            native_session_id: Some("abc-123".into()),
+            workspace_path: None,
+            model: Some("sonnet".into()),
+            execution_mode: ExecutionMode::AcceptEdits,
+            reasoning_effort: ReasoningEffort::High,
+            prompt: "hello".into(),
+        };
+        let c = build_cli_command(&req_claude);
+        assert_eq!(c.binary_name, "claude");
+        assert!(c.args.contains(&"--permission-mode".to_string()));
+        assert!(c.args.contains(&"acceptEdits".to_string()));
+        assert!(c
+            .env_overrides
+            .contains(&("MAX_THINKING_TOKENS".into(), "20000".into())));
+
+        let req_codex = ChatRequest {
+            run_id: "r2".into(),
+            source: CliSource::Codex,
+            native_session_id: None,
+            workspace_path: None,
+            model: Some("gpt-5.4".into()),
+            execution_mode: ExecutionMode::Plan,
+            reasoning_effort: ReasoningEffort::Xhigh,
+            prompt: "hi".into(),
+        };
+        let cx = build_cli_command(&req_codex);
+        assert!(cx.args.contains(&"-s".to_string()));
+        assert!(cx.args.contains(&"read-only".to_string()));
+        assert!(cx.args.contains(&"model_reasoning_effort=xhigh".to_string()));
+
+        let req_agy = ChatRequest {
+            run_id: "r3".into(),
+            source: CliSource::Agy,
+            native_session_id: Some("conv-1".into()),
+            workspace_path: None,
+            model: Some("gemini-4-neon".into()),
+            execution_mode: ExecutionMode::Auto,
+            reasoning_effort: ReasoningEffort::Medium,
+            prompt: "你好".into(),
+        };
+        let ag = build_cli_command(&req_agy);
+        assert_eq!(ag.binary_name, "agy");
+        assert_eq!(ag.args[0], "--output-format");
+        assert_eq!(ag.args[1], "stream-json");
+        assert!(ag.args.contains(&"gemini-4-neon-medium".to_string()));
+        assert!(!ag.args.contains(&"--effort".to_string()));
+        assert_eq!(ag.args.last().map(String::as_str), Some("-p=你好"));
+
+        let grouped = group_agy_models(vec![
+            ("gemini-4-neon-high".into(), "Gemini 4 Neon (High)".into()),
+            ("gemini-4-neon-low".into(), "Gemini 4 Neon (Low)".into()),
+            ("gemini-4-neon-xhigh".into(), "Gemini 4 Neon (XHigh)".into()),
+        ]);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].id, "gemini-4-neon");
+        assert_eq!(grouped[0].label, "Gemini 4 Neon");
+        assert_eq!(grouped[0].supported_efforts, vec!["low", "high", "xhigh"]);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "cli-orbit-agy-traj-test-{}",
+            std::process::id()
+        ));
+        let conv_dir = tmp.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::write(conv_dir.join("cli-conv-1.db"), b"").unwrap();
+        assert!(agy_cli_has_trajectory_in(&tmp, "cli-conv-1"));
+        assert!(!agy_cli_has_trajectory_in(&tmp, "desktop-only-conv"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

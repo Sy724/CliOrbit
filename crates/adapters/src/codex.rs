@@ -1,0 +1,585 @@
+use crate::shell_escape;
+use anyhow::Result;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use session_hub_core::adapter::{file_stat, parse_timestamp_ms, truncate_text, ParsedSession};
+use session_hub_core::{
+    CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
+    TurnUsageRecord,
+};
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone)]
+pub struct CodexAdapter {
+    root_dir: PathBuf,
+}
+
+impl Default for CodexAdapter {
+    fn default() -> Self {
+        let root_dir = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".codex");
+        Self { root_dir }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct CodexThreadMeta {
+    title: Option<String>,
+    cwd: Option<String>,
+    model: Option<String>,
+    git_branch: Option<String>,
+}
+
+impl CodexAdapter {
+    pub fn with_root(root_dir: PathBuf) -> Self {
+        Self { root_dir }
+    }
+
+    fn sessions_dir(&self) -> PathBuf {
+        self.root_dir.join("sessions")
+    }
+
+    fn load_thread_meta(&self, native_id: &str) -> CodexThreadMeta {
+        let mut meta = CodexThreadMeta::default();
+
+        // 1. Try state_5.sqlite (read-only, non-blocking)
+        let db_path = self.root_dir.join("state_5.sqlite");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open_with_flags(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                let mut stmt = conn.prepare(
+                    "SELECT title, cwd, model, git_branch FROM threads WHERE id = ?1 LIMIT 1",
+                );
+                if let Ok(ref mut st) = stmt {
+                    if let Ok((title, cwd, model, branch)) = st.query_row([native_id], |row| {
+                        Ok((
+                            row.get::<_, Option<String>>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                        ))
+                    }) {
+                        meta.title = title.filter(|s| !s.trim().is_empty());
+                        meta.cwd = cwd.filter(|s| !s.trim().is_empty());
+                        meta.model = model.filter(|s| !s.trim().is_empty());
+                        meta.git_branch = branch.filter(|s| !s.trim().is_empty());
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback title from session_index.jsonl
+        if meta.title.is_none() {
+            let index_path = self.root_dir.join("session_index.jsonl");
+            if let Ok(file) = File::open(index_path) {
+                let reader = BufReader::new(file);
+                let mut map: HashMap<String, String> = HashMap::new();
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if let (Some(id), Some(name)) = (
+                            v.get("id").and_then(Value::as_str),
+                            v.get("thread_name").and_then(Value::as_str),
+                        ) {
+                            if !name.trim().is_empty() {
+                                map.insert(id.to_string(), name.trim().to_string());
+                            }
+                        }
+                    }
+                }
+                meta.title = map.remove(native_id);
+            }
+        }
+
+        meta
+    }
+
+    fn parse_internal(
+        &self,
+        file_path: &Path,
+        include_messages: bool,
+    ) -> Result<Option<(ParsedSession, Vec<SessionMessage>)>> {
+        let (file_mtime, file_size) = file_stat(file_path)?;
+        let file = File::open(file_path)?;
+        let reader = BufReader::new(file);
+
+        let fallback_native_id = file_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let mut native_id: Option<String> = None;
+        let mut workspace_path: Option<String> = None;
+        let mut models = BTreeSet::new();
+        let mut current_model: Option<String> = None;
+        let mut created_at: Option<i64> = None;
+        let mut updated_at: Option<i64> = None;
+        let mut first_user_text: Option<String> = None;
+        let mut searchable_chunks: Vec<String> = Vec::new();
+        let mut max_total_usage = TokenUsage::default();
+        let mut turn_usages: Vec<TurnUsageRecord> = Vec::new();
+        let mut last_seen_total_tokens: u64 = 0;
+
+        let mut messages: Vec<SessionMessage> = Vec::new();
+        let mut message_count: usize = 0;
+        let mut last_agent_text: Option<String> = None;
+
+        for (line_idx, line_res) in reader.lines().enumerate() {
+            let Ok(line) = line_res else { continue };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+
+            let ts = val
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp_ms);
+            if let Some(t) = ts {
+                created_at = Some(created_at.map_or(t, |cur| cur.min(t)));
+                updated_at = Some(updated_at.map_or(t, |cur| cur.max(t)));
+            }
+
+            let top_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+            let Some(payload) = val.get("payload") else {
+                continue;
+            };
+
+            match top_type {
+                "session_meta" => {
+                    if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                        if !id.is_empty() {
+                            native_id = Some(id.to_string());
+                        }
+                    }
+                    if let Some(cwd) = payload.get("cwd").and_then(Value::as_str) {
+                        if workspace_path.is_none() && !cwd.is_empty() {
+                            workspace_path = Some(cwd.to_string());
+                        }
+                    }
+                }
+                "turn_context" => {
+                    if let Some(cwd) = payload.get("cwd").and_then(Value::as_str) {
+                        if workspace_path.is_none() && !cwd.is_empty() {
+                            workspace_path = Some(cwd.to_string());
+                        }
+                    }
+                    if let Some(model) = payload.get("model").and_then(Value::as_str) {
+                        if !model.is_empty() {
+                            current_model = Some(model.to_string());
+                            models.insert(model.to_string());
+                        }
+                    }
+                }
+                "event_msg" => {
+                    let sub_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                    match sub_type {
+                        "user_message" => {
+                            if let Some(msg) = payload.get("message").and_then(Value::as_str) {
+                                if !msg.trim().is_empty() {
+                                    if first_user_text.is_none() {
+                                        first_user_text = Some(msg.to_string());
+                                    }
+                                    searchable_chunks.push(msg.to_string());
+                                    message_count += 1;
+                                    last_agent_text = None;
+                                    if include_messages {
+                                        messages.push(SessionMessage {
+                                            id: format!("user-{line_idx}"),
+                                            role: MessageRole::User,
+                                            timestamp: ts,
+                                            model: None,
+                                            usage: None,
+                                            blocks: vec![ContentBlock::Text {
+                                                text: msg.to_string(),
+                                            }],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "agent_message" => {
+                            if let Some(msg) = payload.get("message").and_then(Value::as_str) {
+                                if !msg.trim().is_empty()
+                                    && last_agent_text.as_deref() != Some(msg)
+                                {
+                                    searchable_chunks.push(msg.to_string());
+                                    message_count += 1;
+                                    last_agent_text = Some(msg.to_string());
+                                    if include_messages {
+                                        messages.push(SessionMessage {
+                                            id: format!("agent-{line_idx}"),
+                                            role: MessageRole::Assistant,
+                                            timestamp: ts,
+                                            model: current_model.clone(),
+                                            usage: None,
+                                            blocks: vec![ContentBlock::Text {
+                                                text: msg.to_string(),
+                                            }],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "token_count" => {
+                            if let Some(tot) = payload.pointer("/info/total_token_usage") {
+                                let input = tot
+                                    .get("input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let cached = tot
+                                    .get("cached_input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let output = tot
+                                    .get("output_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let reasoning = tot
+                                    .get("reasoning_output_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let total_tok = tot
+                                    .get("total_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(input + output);
+
+                                // Codex `input_tokens` often includes cached_input_tokens; track non-cached input cleanly.
+                                let net_input = input.saturating_sub(cached);
+                                max_total_usage.input_tokens =
+                                    max_total_usage.input_tokens.max(net_input);
+                                max_total_usage.cache_read_tokens =
+                                    max_total_usage.cache_read_tokens.max(cached);
+                                max_total_usage.output_tokens =
+                                    max_total_usage.output_tokens.max(output);
+                                max_total_usage.reasoning_tokens =
+                                    max_total_usage.reasoning_tokens.max(reasoning);
+
+                                // Record per-turn usage when total_tokens advances
+                                if total_tok > last_seen_total_tokens {
+                                    last_seen_total_tokens = total_tok;
+                                    if let Some(last) = payload.pointer("/info/last_token_usage") {
+                                        let l_in = last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                        let l_cache = last.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                        let l_out = last.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                        let l_reason = last.get("reasoning_output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                        let tu = TokenUsage {
+                                            input_tokens: l_in.saturating_sub(l_cache),
+                                            output_tokens: l_out,
+                                            cache_read_tokens: l_cache,
+                                            cache_write_tokens: 0,
+                                            reasoning_tokens: l_reason,
+                                        };
+                                        if !tu.is_zero() {
+                                            turn_usages.push(TurnUsageRecord {
+                                                turn_key: format!("codex-t-{line_idx}"),
+                                                timestamp: ts.unwrap_or(file_mtime),
+                                                model: current_model.clone(),
+                                                usage: tu,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "response_item" => {
+                    let sub_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                    match sub_type {
+                        "message" => {
+                            let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
+                            if role == "assistant" {
+                                let text = extract_codex_message_text(payload.get("content"));
+                                if !text.trim().is_empty()
+                                    && last_agent_text.as_deref() != Some(text.as_str())
+                                {
+                                    searchable_chunks.push(text.clone());
+                                    message_count += 1;
+                                    last_agent_text = Some(text.clone());
+                                    if include_messages {
+                                        messages.push(SessionMessage {
+                                            id: format!("resp-{line_idx}"),
+                                            role: MessageRole::Assistant,
+                                            timestamp: ts,
+                                            model: current_model.clone(),
+                                            usage: None,
+                                            blocks: vec![ContentBlock::Text { text }],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "reasoning" => {
+                            if include_messages {
+                                let summary_text = extract_codex_reasoning(payload);
+                                if !summary_text.trim().is_empty() {
+                                    messages.push(SessionMessage {
+                                        id: format!("reason-{line_idx}"),
+                                        role: MessageRole::Assistant,
+                                        timestamp: ts,
+                                        model: current_model.clone(),
+                                        usage: None,
+                                        blocks: vec![ContentBlock::Thinking {
+                                            text: summary_text,
+                                        }],
+                                    });
+                                }
+                            }
+                        }
+                        "function_call" | "custom_tool_call" => {
+                            if include_messages {
+                                let name = payload
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let call_id = payload
+                                    .get("call_id")
+                                    .and_then(Value::as_str)
+                                    .map(|s| s.to_string());
+                                let arguments = payload
+                                    .get("arguments")
+                                    .or_else(|| payload.get("input"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                messages.push(SessionMessage {
+                                    id: format!("call-{line_idx}"),
+                                    role: MessageRole::Assistant,
+                                    timestamp: ts,
+                                    model: current_model.clone(),
+                                    usage: None,
+                                    blocks: vec![ContentBlock::ToolCall {
+                                        name,
+                                        call_id,
+                                        arguments,
+                                    }],
+                                });
+                            }
+                        }
+                        "function_call_output" | "custom_tool_call_output"
+                            if include_messages =>
+                        {
+                            let call_id = payload
+                                .get("call_id")
+                                .and_then(Value::as_str)
+                                .map(|s| s.to_string());
+                            let output = payload
+                                .get("output")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            messages.push(SessionMessage {
+                                id: format!("out-{line_idx}"),
+                                role: MessageRole::Tool,
+                                timestamp: ts,
+                                model: None,
+                                usage: None,
+                                blocks: vec![ContentBlock::ToolResult {
+                                    call_id,
+                                    output,
+                                    is_error: false,
+                                }],
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if message_count == 0 {
+            return Ok(None);
+        }
+
+        let native_id = native_id.unwrap_or(fallback_native_id);
+        let meta = self.load_thread_meta(&native_id);
+
+        if workspace_path.is_none() {
+            workspace_path = meta.cwd;
+        }
+        if let Some(m) = meta.model {
+            models.insert(m);
+        }
+
+        let title = meta
+            .title
+            .map(|t| truncate_text(&t, 72))
+            .or_else(|| first_user_text.as_deref().map(|t| truncate_text(t, 72)))
+            .unwrap_or_else(|| format!("Codex Session {}", &native_id[..native_id.len().min(8)]));
+        let preview = first_user_text
+            .as_deref()
+            .map(|t| truncate_text(t, 160))
+            .unwrap_or_default();
+
+        if turn_usages.is_empty() && !max_total_usage.is_zero() {
+            turn_usages.push(TurnUsageRecord {
+                turn_key: "codex-summary".to_string(),
+                timestamp: updated_at.unwrap_or(file_mtime),
+                model: models.iter().next().cloned(),
+                usage: max_total_usage.clone(),
+            });
+        }
+
+        let summary = SessionSummary {
+            id: format!("codex:{native_id}"),
+            source: CliSource::Codex,
+            native_id,
+            title,
+            preview,
+            workspace_path,
+            git_branch: meta.git_branch,
+            models: models.into_iter().collect(),
+            created_at: created_at.unwrap_or(file_mtime),
+            updated_at: updated_at.unwrap_or(file_mtime),
+            message_count,
+            usage: max_total_usage,
+            file_path: file_path.to_string_lossy().to_string(),
+            file_mtime,
+            file_size,
+            pinned: false,
+        };
+
+        Ok(Some((
+            ParsedSession {
+                summary,
+                searchable_text: searchable_chunks.join("\n"),
+                turn_usages,
+            },
+            messages,
+        )))
+    }
+}
+
+fn extract_codex_message_text(content: Option<&Value>) -> String {
+    let Some(arr) = content.and_then(Value::as_array) else {
+        return String::new();
+    };
+    arr.iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_codex_reasoning(payload: &Value) -> String {
+    if let Some(arr) = payload.get("summary").and_then(Value::as_array) {
+        let parts: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| {
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.as_str())
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    payload
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+impl CliAdapter for CodexAdapter {
+    fn source(&self) -> CliSource {
+        CliSource::Codex
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Codex CLI"
+    }
+
+    fn binary_name(&self) -> &'static str {
+        "codex"
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.root_dir.clone()
+    }
+
+    fn discover_session_files(&self) -> Result<Vec<PathBuf>> {
+        let sessions = self.sessions_dir();
+        if !sessions.exists() {
+            return Ok(Vec::new());
+        }
+        let mut files = Vec::new();
+        for entry in WalkDir::new(sessions).into_iter().flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                files.push(path.to_path_buf());
+            }
+        }
+        Ok(files)
+    }
+
+    fn parse_summary_and_text(&self, file_path: &Path) -> Result<Option<ParsedSession>> {
+        Ok(self.parse_internal(file_path, false)?.map(|(parsed, _)| parsed))
+    }
+
+    fn parse_messages(&self, file_path: &Path) -> Result<Vec<SessionMessage>> {
+        Ok(self
+            .parse_internal(file_path, true)?
+            .map(|(_, msgs)| msgs)
+            .unwrap_or_default())
+    }
+
+    fn resume_command(&self, native_id: &str, workspace_path: Option<&str>) -> Option<String> {
+        let cmd = format!("codex resume {}", shell_escape(native_id));
+        match workspace_path {
+            Some(dir) if !dir.is_empty() => Some(format!("cd {} && {}", shell_escape(dir), cmd)),
+            _ => Some(cmd),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parses_codex_rollout_jsonl_and_tokens() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/03/26");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let file = sess_dir.join("rollout-2026-03-26-abc.jsonl");
+        let mut f = File::create(&file).unwrap();
+
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:15Z","type":"session_meta","payload":{{"id":"019d2a7a","cwd":"/Users/sy/Code/demo","model_provider":"openai"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:16Z","type":"turn_context","payload":{{"model":"gpt-5.4","cwd":"/Users/sy/Code/demo"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:16Z","type":"event_msg","payload":{{"type":"user_message","message":"Fix the build error"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:20Z","type":"event_msg","payload":{{"type":"agent_message","message":"I fixed the missing import."}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:20Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"I fixed the missing import."}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-03-26T22:09:21Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":300,"reasoning_output_tokens":120,"total_tokens":1500}}}}}}}}"#).unwrap();
+
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&file).unwrap().unwrap();
+        assert_eq!(parsed.summary.id, "codex:019d2a7a");
+        assert_eq!(parsed.summary.workspace_path.as_deref(), Some("/Users/sy/Code/demo"));
+        assert_eq!(parsed.summary.models, vec!["gpt-5.4"]);
+        assert_eq!(parsed.summary.usage.input_tokens, 400);
+        assert_eq!(parsed.summary.usage.cache_read_tokens, 800);
+        assert_eq!(parsed.summary.usage.output_tokens, 300);
+        assert_eq!(parsed.summary.usage.reasoning_tokens, 120);
+        assert_eq!(parsed.summary.message_count, 2); // deduplicated identical agent_message & response_item
+
+        let msgs = adapter.parse_messages(&file).unwrap();
+        assert_eq!(msgs.len(), 2);
+    }
+}

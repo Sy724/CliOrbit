@@ -1,0 +1,78 @@
+use crate::models::{CliSource, SessionMessage, SessionSummary, TurnUsageRecord};
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct ParsedSession {
+    pub summary: SessionSummary,
+    pub searchable_text: String,
+    pub turn_usages: Vec<TurnUsageRecord>,
+}
+
+pub trait CliAdapter: Send + Sync {
+    fn source(&self) -> CliSource;
+    fn display_name(&self) -> &'static str;
+    fn binary_name(&self) -> &'static str;
+    fn data_dir(&self) -> PathBuf;
+
+    /// Optional extra data directories (e.g. `~/.gemini/antigravity-cli` alongside `~/.gemini/antigravity`).
+    fn extra_data_dirs(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Discover all candidate local session files on disk.
+    fn discover_session_files(&self) -> Result<Vec<PathBuf>>;
+
+    /// Parse session summary metadata and full searchable text for indexing.
+    /// Returning `Ok(None)` skips empty or non-conversation files.
+    fn parse_summary_and_text(&self, file_path: &Path) -> Result<Option<ParsedSession>>;
+
+    /// Parse full ordered conversation messages when a user opens a session.
+    fn parse_messages(&self, file_path: &Path) -> Result<Vec<SessionMessage>>;
+
+    /// Build a shell command to resume this session in the user's terminal.
+    fn resume_command(&self, native_id: &str, workspace_path: Option<&str>) -> Option<String>;
+}
+
+/// Truncate a string cleanly on UTF-8 character boundaries for titles/previews.
+pub fn truncate_text(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    let single_line: String = trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = single_line.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+/// Parse RFC3339 or common timestamp strings into epoch milliseconds.
+pub fn parse_timestamp_ms(s: &str) -> Option<i64> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_millis());
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Some(naive.and_utc().timestamp_millis());
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f") {
+        return Some(naive.and_utc().timestamp_millis());
+    }
+    None
+}
+
+/// Return file (mtime_ms, size_bytes).
+pub fn file_stat(path: &Path) -> Result<(i64, u64)> {
+    let meta = std::fs::metadata(path)?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok((mtime, size))
+}

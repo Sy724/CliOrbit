@@ -1,0 +1,852 @@
+use anyhow::{Context, Result};
+use chrono::{Local, TimeZone};
+use rusqlite::{params, Connection};
+use session_hub_core::adapter::file_stat;
+use session_hub_core::{
+    estimate_cost_usd, CliAdapter, CliSource, DailyTokenStat, ModelTokenStat, SessionQuery,
+    SessionSummary, SourceTokenStat, SyncReport, TokenStatsReport, TokenUsage, WorkspaceStat,
+    WorkspaceTokenStat,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub struct SessionIndex {
+    conn: Mutex<Connection>,
+}
+
+impl SessionIndex {
+    pub fn open_default() -> Result<Self> {
+        let data_root = dirs::data_local_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = data_root.join("com.local.cli-orbit");
+        std::fs::create_dir_all(&base)?;
+        let db_path = base.join("index.sqlite");
+        // Seamless one-time migration from legacy com.local.cli-hub index (preserves pinned sessions)
+        if !db_path.exists() {
+            let legacy = data_root.join("com.local.cli-hub").join("index.sqlite");
+            if legacy.is_file() {
+                let _ = std::fs::copy(&legacy, &db_path);
+            }
+        }
+        Self::open(&db_path)
+    }
+
+    pub fn open(db_path: &Path) -> Result<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(db_path)
+            .with_context(|| format!("failed to open sqlite index at {}", db_path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+
+        let index = Self {
+            conn: Mutex::new(conn),
+        };
+        index.init_schema()?;
+        Ok(index)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                native_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                workspace_path TEXT,
+                git_branch TEXT,
+                models_json TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                file_path TEXT NOT NULL UNIQUE,
+                file_mtime INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                searchable_body TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_path, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS turn_usages (
+                session_id TEXT NOT NULL,
+                turn_key TEXT NOT NULL,
+                source TEXT NOT NULL,
+                model TEXT NOT NULL,
+                workspace_path TEXT,
+                timestamp INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, turn_key)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_turn_usages_ts ON turn_usages(timestamp DESC);
+
+            CREATE TABLE IF NOT EXISTS session_pins (
+                session_id TEXT PRIMARY KEY,
+                pinned_at INTEGER NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+                session_id UNINDEXED,
+                title,
+                workspace_path,
+                body,
+                tokenize = 'unicode61'
+            );
+            ",
+        )?;
+
+        // One-time migration: if sessions already existed before turn_usages was added, force re-index once
+        let has_sessions: i64 =
+            conn.query_row("SELECT COUNT(*) FROM sessions WHERE (input_tokens + output_tokens + cache_read_tokens) > 0", [], |r| r.get(0))
+                .unwrap_or(0);
+        let has_turns: i64 = conn
+            .query_row("SELECT COUNT(*) FROM turn_usages", [], |r| r.get(0))
+            .unwrap_or(0);
+        if has_sessions > 0 && has_turns == 0 {
+            let _ = conn.execute("UPDATE sessions SET file_mtime = 0", []);
+        }
+
+        // One-time cleanup: re-parse agy sessions whose cached title/preview still contains raw <USER_REQUEST> tags
+        let _ = conn.execute(
+            "UPDATE sessions SET file_mtime = 0 WHERE source = 'agy' AND (title LIKE '%<USER_REQUEST>%' OR preview LIKE '%<USER_REQUEST>%' OR searchable_body LIKE '%<USER_REQUEST>%')",
+            [],
+        );
+
+        Ok(())
+    }
+
+    /// Incrementally scan all adapters, skip unchanged files, upsert updated sessions + per-turn usages, and prune deleted files.
+    pub fn sync_all(&self, adapters: &[Arc<dyn CliAdapter>]) -> Result<SyncReport> {
+        let existing_stats: HashMap<String, (String, i64, u64)> = {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let mut stmt =
+                conn.prepare("SELECT file_path, id, file_mtime, file_size FROM sessions")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)? as u64,
+                ))
+            })?;
+            let mut map = HashMap::new();
+            for row in rows.flatten() {
+                map.insert(row.0, (row.1, row.2, row.3));
+            }
+            map
+        };
+
+        let mut report = SyncReport {
+            scanned_files: 0,
+            indexed_sessions: 0,
+            skipped_unchanged: 0,
+            removed_sessions: 0,
+            updated_session_ids: Vec::new(),
+            errors: Vec::new(),
+        };
+
+        let mut discovered_paths: HashSet<String> = HashSet::new();
+        let mut to_upsert = Vec::new();
+
+        for adapter in adapters {
+            let files = match adapter.discover_session_files() {
+                Ok(f) => f,
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("{}: discover failed: {e}", adapter.display_name()));
+                    continue;
+                }
+            };
+
+            for path in files {
+                report.scanned_files += 1;
+                let path_str = path.to_string_lossy().to_string();
+                discovered_paths.insert(path_str.clone());
+
+                let (mtime, size) = match file_stat(&path) {
+                    Ok(stat) => stat,
+                    Err(e) => {
+                        report.errors.push(format!("{path_str}: stat failed: {e}"));
+                        continue;
+                    }
+                };
+
+                if let Some((_, old_mtime, old_size)) = existing_stats.get(&path_str) {
+                    if *old_mtime == mtime && *old_size == size {
+                        report.skipped_unchanged += 1;
+                        continue;
+                    }
+                }
+
+                match adapter.parse_summary_and_text(&path) {
+                    Ok(Some(parsed)) => {
+                        to_upsert.push(parsed);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        report.errors.push(format!("{path_str}: parse failed: {e}"));
+                    }
+                }
+            }
+        }
+
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction()?;
+
+        for parsed in to_upsert {
+            let s = &parsed.summary;
+            let models_json = serde_json::to_string(&s.models).unwrap_or_else(|_| "[]".into());
+            let body_bounded: String = parsed.searchable_text.chars().take(120_000).collect();
+
+            tx.execute(
+                "INSERT INTO sessions (
+                    id, source, native_id, title, preview, workspace_path, git_branch,
+                    models_json, created_at, updated_at, message_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    file_path, file_mtime, file_size, searchable_body
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                    ?8, ?9, ?10, ?11,
+                    ?12, ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    preview = excluded.preview,
+                    workspace_path = excluded.workspace_path,
+                    git_branch = excluded.git_branch,
+                    models_json = excluded.models_json,
+                    created_at = excluded.created_at,
+                    updated_at = excluded.updated_at,
+                    message_count = excluded.message_count,
+                    input_tokens = excluded.input_tokens,
+                    output_tokens = excluded.output_tokens,
+                    cache_read_tokens = excluded.cache_read_tokens,
+                    cache_write_tokens = excluded.cache_write_tokens,
+                    reasoning_tokens = excluded.reasoning_tokens,
+                    file_path = excluded.file_path,
+                    file_mtime = excluded.file_mtime,
+                    file_size = excluded.file_size,
+                    searchable_body = excluded.searchable_body",
+                params![
+                    s.id,
+                    s.source.as_str(),
+                    s.native_id,
+                    s.title,
+                    s.preview,
+                    s.workspace_path,
+                    s.git_branch,
+                    models_json,
+                    s.created_at,
+                    s.updated_at,
+                    s.message_count as i64,
+                    s.usage.input_tokens as i64,
+                    s.usage.output_tokens as i64,
+                    s.usage.cache_read_tokens as i64,
+                    s.usage.cache_write_tokens as i64,
+                    s.usage.reasoning_tokens as i64,
+                    s.file_path,
+                    s.file_mtime,
+                    s.file_size as i64,
+                    body_bounded,
+                ],
+            )?;
+
+            tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [&s.id])?;
+            for tu in &parsed.turn_usages {
+                let model_name = tu
+                    .model
+                    .as_deref()
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| s.models.first().map(|m| m.as_str()))
+                    .unwrap_or("unknown");
+                tx.execute(
+                    "INSERT OR REPLACE INTO turn_usages (
+                        session_id, turn_key, source, model, workspace_path, timestamp,
+                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        s.id,
+                        tu.turn_key,
+                        s.source.as_str(),
+                        model_name,
+                        s.workspace_path,
+                        tu.timestamp,
+                        tu.usage.input_tokens as i64,
+                        tu.usage.output_tokens as i64,
+                        tu.usage.cache_read_tokens as i64,
+                        tu.usage.cache_write_tokens as i64,
+                        tu.usage.reasoning_tokens as i64,
+                    ],
+                )?;
+            }
+
+            tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [&s.id])?;
+            tx.execute(
+                "INSERT INTO sessions_fts (session_id, title, workspace_path, body) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    s.id,
+                    s.title,
+                    s.workspace_path.as_deref().unwrap_or(""),
+                    body_bounded,
+                ],
+            )?;
+
+            report.updated_session_ids.push(s.id.clone());
+            report.indexed_sessions += 1;
+        }
+
+        // Remove stale entries whose backing files disappeared
+        for (old_path, (old_id, _, _)) in &existing_stats {
+            if !discovered_paths.contains(old_path) {
+                tx.execute("DELETE FROM sessions WHERE id = ?1", [old_id])?;
+                tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [old_id])?;
+                tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [old_id])?;
+                tx.execute("DELETE FROM session_pins WHERE session_id = ?1", [old_id])?;
+                report.removed_sessions += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(report)
+    }
+
+    pub fn toggle_pin(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM session_pins WHERE session_id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            conn.execute("DELETE FROM session_pins WHERE session_id = ?1", [session_id])?;
+            Ok(false)
+        } else {
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT OR REPLACE INTO session_pins (session_id, pinned_at) VALUES (?1, ?2)",
+                params![session_id, now],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn query_sessions(&self, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let limit = query.limit.unwrap_or(200) as i64;
+        let offset = query.offset.unwrap_or(0) as i64;
+
+        let search_trimmed = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut conditions: Vec<String> = Vec::new();
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(source) = query.source {
+            bind_values.push(rusqlite::types::Value::Text(source.as_str().to_string()));
+            conditions.push(format!("s.source = ?{}", bind_values.len()));
+        }
+
+        if let Some(ref ws) = query.workspace_path {
+            if !ws.is_empty() {
+                bind_values.push(rusqlite::types::Value::Text(ws.clone()));
+                conditions.push(format!("s.workspace_path = ?{}", bind_values.len()));
+            }
+        }
+
+        if query.pinned_only == Some(true) {
+            conditions.push("p.session_id IS NOT NULL".to_string());
+        }
+
+        if let Some(term) = search_trimmed {
+            let fts_query = build_fts_query(term);
+            let like_pattern = format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"));
+
+            bind_values.push(rusqlite::types::Value::Text(like_pattern));
+            let like_idx = bind_values.len();
+
+            if let Some(fts) = fts_query {
+                bind_values.push(rusqlite::types::Value::Text(fts));
+                let fts_idx = bind_values.len();
+                conditions.push(format!(
+                    "(s.id IN (SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH ?{fts_idx}) \
+                     OR s.title LIKE ?{like_idx} ESCAPE '\\' \
+                     OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
+                     OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
+                ));
+            } else {
+                conditions.push(format!(
+                    "(s.title LIKE ?{like_idx} ESCAPE '\\' \
+                     OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
+                     OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
+                ));
+            }
+        }
+
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+
+        bind_values.push(rusqlite::types::Value::Integer(limit));
+        let limit_idx = bind_values.len();
+        bind_values.push(rusqlite::types::Value::Integer(offset));
+        let offset_idx = bind_values.len();
+
+        let sql = format!(
+            "SELECT
+                s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
+                s.models_json, s.created_at, s.updated_at, s.message_count,
+                s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens,
+                s.file_path, s.file_mtime, s.file_size,
+                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
+            FROM sessions s
+            LEFT JOIN session_pins p ON p.session_id = s.id
+            {where_clause}
+            ORDER BY is_pinned DESC, COALESCE(p.pinned_at, 0) DESC, s.updated_at DESC
+            LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        );
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values.iter()), row_to_summary)?;
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT
+                s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
+                s.models_json, s.created_at, s.updated_at, s.message_count,
+                s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens,
+                s.file_path, s.file_mtime, s.file_size,
+                CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
+            FROM sessions s
+            LEFT JOIN session_pins p ON p.session_id = s.id
+            WHERE s.id = ?1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([id], row_to_summary)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_workspaces(&self, source: Option<CliSource>) -> Result<Vec<WorkspaceStat>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut results = Vec::new();
+
+        if let Some(src) = source {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_path, COUNT(*) as cnt
+                 FROM sessions
+                 WHERE workspace_path IS NOT NULL AND workspace_path != '' AND source = ?1
+                 GROUP BY workspace_path
+                 ORDER BY cnt DESC, workspace_path ASC",
+            )?;
+            let rows = stmt.query_map([src.as_str()], |row| {
+                let ws: String = row.get(0)?;
+                let cnt: i64 = row.get(1)?;
+                Ok(build_workspace_stat(ws, cnt as usize))
+            })?;
+            for r in rows {
+                results.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_path, COUNT(*) as cnt
+                 FROM sessions
+                 WHERE workspace_path IS NOT NULL AND workspace_path != ''
+                 GROUP BY workspace_path
+                 ORDER BY cnt DESC, workspace_path ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let ws: String = row.get(0)?;
+                let cnt: i64 = row.get(1)?;
+                Ok(build_workspace_stat(ws, cnt as usize))
+            })?;
+            for r in rows {
+                results.push(r?);
+            }
+        }
+        Ok(results)
+    }
+
+    pub fn counts_by_source(&self) -> Result<HashMap<CliSource, usize>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare("SELECT source, COUNT(*) FROM sessions GROUP BY source")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            if let Some(src) = CliSource::from_str(&row.0) {
+                map.insert(src, row.1);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn distinct_models_for_source(&self, source: CliSource) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT model FROM turn_usages
+             WHERE source = ?1 AND model != '' AND model != 'unknown'
+             ORDER BY model ASC",
+        )?;
+        let rows = stmt.query_map([source.as_str()], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// Aggregate exact per-turn Token usage and estimated API-equivalent cost.
+    /// `days == Some(1)` represents "Today" starting from local midnight (00:00:00).
+    pub fn compute_token_stats(&self, days: Option<u32>) -> Result<TokenStatsReport> {
+        let cutoff_ms: i64 = match days {
+            Some(d) => {
+                let today_midnight_ms = Local::now()
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|naive| Local.from_local_datetime(&naive).earliest())
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() - 86_400_000);
+                let extra_days = d.saturating_sub(1) as i64;
+                today_midnight_ms - extra_days * 86_400_000
+            }
+            None => 0,
+        };
+
+        struct TurnRow {
+            session_id: String,
+            source: CliSource,
+            model: String,
+            workspace_path: Option<String>,
+            timestamp: i64,
+            usage: TokenUsage,
+        }
+
+        let (turn_rows, active_msg_count) = {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let mut stmt = conn.prepare(
+                "SELECT
+                    session_id, source, model, workspace_path, timestamp,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+                FROM turn_usages
+                WHERE timestamp >= ?1
+                ORDER BY timestamp ASC",
+            )?;
+            let rows = stmt.query_map([cutoff_ms], |r| {
+                let src_str: String = r.get(1)?;
+                Ok(TurnRow {
+                    session_id: r.get(0)?,
+                    source: CliSource::from_str(&src_str).unwrap_or(CliSource::Claude),
+                    model: r.get(2)?,
+                    workspace_path: r.get(3)?,
+                    timestamp: r.get(4)?,
+                    usage: TokenUsage {
+                        input_tokens: r.get::<_, i64>(5)? as u64,
+                        output_tokens: r.get::<_, i64>(6)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(7)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(8)? as u64,
+                        reasoning_tokens: r.get::<_, i64>(9)? as u64,
+                    },
+                })
+            })?;
+            let mut list = Vec::new();
+            for row in rows {
+                list.push(row?);
+            }
+
+            let msg_sum: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(message_count), 0) FROM sessions WHERE updated_at >= ?1",
+                    [cutoff_ms],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (list, msg_sum as usize)
+        };
+
+        let mut total_usage = TokenUsage::default();
+        let mut total_cost: f64 = 0.0;
+        let mut distinct_sessions: HashSet<String> = HashSet::new();
+
+        let mut daily_map: BTreeMap<String, (TokenUsage, HashSet<String>, f64)> = BTreeMap::new();
+        let mut source_map: HashMap<CliSource, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
+        let mut model_map: HashMap<String, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
+        let mut ws_map: HashMap<String, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
+
+        for t in &turn_rows {
+            distinct_sessions.insert(t.session_id.clone());
+            total_usage.add_assign(&t.usage);
+
+            let cost = estimate_cost_usd(Some(&t.model), &t.usage);
+            total_cost += cost;
+
+            let date_str = Local
+                .timestamp_millis_opt(t.timestamp)
+                .single()
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "Unknown".to_string());
+            let d_entry = daily_map
+                .entry(date_str)
+                .or_insert_with(|| (TokenUsage::default(), HashSet::new(), 0.0));
+            d_entry.0.add_assign(&t.usage);
+            d_entry.1.insert(t.session_id.clone());
+            d_entry.2 += cost;
+
+            let s_entry = source_map
+                .entry(t.source)
+                .or_insert_with(|| (TokenUsage::default(), HashSet::new(), 0.0));
+            s_entry.0.add_assign(&t.usage);
+            s_entry.1.insert(t.session_id.clone());
+            s_entry.2 += cost;
+
+            let m_entry = model_map
+                .entry(t.model.clone())
+                .or_insert_with(|| (TokenUsage::default(), HashSet::new(), 0.0));
+            m_entry.0.add_assign(&t.usage);
+            m_entry.1.insert(t.session_id.clone());
+            m_entry.2 += cost;
+
+            if let Some(ref ws) = t.workspace_path {
+                if !ws.is_empty() {
+                    let w_entry = ws_map
+                        .entry(ws.clone())
+                        .or_insert_with(|| (TokenUsage::default(), HashSet::new(), 0.0));
+                    w_entry.0.add_assign(&t.usage);
+                    w_entry.1.insert(t.session_id.clone());
+                    w_entry.2 += cost;
+                }
+            }
+        }
+
+        let daily: Vec<DailyTokenStat> = daily_map
+            .into_iter()
+            .map(|(date, (u, sids, cost))| DailyTokenStat {
+                date,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cache_read_tokens: u.cache_read_tokens,
+                cache_write_tokens: u.cache_write_tokens,
+                reasoning_tokens: u.reasoning_tokens,
+                total_tokens: u.total_tokens(),
+                session_count: sids.len(),
+                estimated_cost_usd: round_cost(cost),
+            })
+            .collect();
+
+        let mut by_source: Vec<SourceTokenStat> = source_map
+            .into_iter()
+            .map(|(source, (usage, sids, cost))| {
+                let total = usage.total_tokens();
+                SourceTokenStat {
+                    source,
+                    display_name: source.display_name().to_string(),
+                    session_count: sids.len(),
+                    usage,
+                    total_tokens: total,
+                    estimated_cost_usd: round_cost(cost),
+                }
+            })
+            .collect();
+        by_source.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
+
+        let mut by_model: Vec<ModelTokenStat> = model_map
+            .into_iter()
+            .map(|(model, (usage, sids, cost))| {
+                let total = usage.total_tokens();
+                ModelTokenStat {
+                    model,
+                    session_count: sids.len(),
+                    usage,
+                    total_tokens: total,
+                    estimated_cost_usd: round_cost(cost),
+                }
+            })
+            .collect();
+        by_model.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
+
+        let mut by_workspace: Vec<WorkspaceTokenStat> = ws_map
+            .into_iter()
+            .map(|(ws_path, (usage, sids, cost))| {
+                let total = usage.total_tokens();
+                let display_name = Path::new(&ws_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&ws_path)
+                    .to_string();
+                WorkspaceTokenStat {
+                    workspace_path: ws_path,
+                    display_name,
+                    session_count: sids.len(),
+                    usage,
+                    total_tokens: total,
+                    estimated_cost_usd: round_cost(cost),
+                }
+            })
+            .collect();
+        by_workspace.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
+        by_workspace.truncate(15);
+
+        let prompt_denom = total_usage
+            .input_tokens
+            .saturating_add(total_usage.cache_read_tokens);
+        let cache_hit_rate = if prompt_denom > 0 {
+            ((total_usage.cache_read_tokens as f64 / prompt_denom as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(TokenStatsReport {
+            days,
+            total_sessions: distinct_sessions.len(),
+            total_messages: active_msg_count,
+            total_tokens: total_usage.total_tokens(),
+            total_usage,
+            cache_hit_rate,
+            estimated_cost_usd: round_cost(total_cost),
+            daily,
+            by_source,
+            by_model,
+            by_workspace,
+        })
+    }
+}
+
+fn round_cost(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+fn build_workspace_stat(workspace_path: String, session_count: usize) -> WorkspaceStat {
+    let display_name = Path::new(&workspace_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&workspace_path)
+        .to_string();
+    WorkspaceStat {
+        workspace_path,
+        display_name,
+        session_count,
+    }
+}
+
+fn build_fts_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split_whitespace()
+        .map(|tok| tok.replace('"', ""))
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| format!("\"{tok}\"*"))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" AND "))
+    }
+}
+
+fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let source_str: String = row.get(1)?;
+    let source = CliSource::from_str(&source_str).unwrap_or(CliSource::Claude);
+    let models_json: String = row.get(7)?;
+    let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
+
+    Ok(SessionSummary {
+        id: row.get(0)?,
+        source,
+        native_id: row.get(2)?,
+        title: row.get(3)?,
+        preview: row.get(4)?,
+        workspace_path: row.get(5)?,
+        git_branch: row.get(6)?,
+        models,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        message_count: row.get::<_, i64>(10)? as usize,
+        usage: TokenUsage {
+            input_tokens: row.get::<_, i64>(11)? as u64,
+            output_tokens: row.get::<_, i64>(12)? as u64,
+            cache_read_tokens: row.get::<_, i64>(13)? as u64,
+            cache_write_tokens: row.get::<_, i64>(14)? as u64,
+            reasoning_tokens: row.get::<_, i64>(15)? as u64,
+        },
+        file_path: row.get(16)?,
+        file_mtime: row.get(17)?,
+        file_size: row.get::<_, i64>(18)? as u64,
+        pinned: row.get::<_, i64>(19).unwrap_or(0) != 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use session_hub_adapters::ClaudeAdapter;
+    use std::fs::File;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    #[test]
+    fn incremental_sync_pin_and_per_turn_stats_work() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("claude/projects/-Users-sy-demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("s1.jsonl");
+        let mut f = File::create(&file).unwrap();
+        writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"s1","cwd":"/Users/sy/demo","timestamp":"2026-12-10T10:00:00Z","message":{{"role":"user","content":"如何用 Rust 实现 SQLite 全文检索？"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-12-10T10:00:05Z","message":{{"id":"m1","model":"claude-opus-4-6","content":[{{"type":"text","text":"可以使用 rusqlite 搭配 FTS5 虚拟表。"}}],"usage":{{"input_tokens":500,"output_tokens":300,"cache_read_input_tokens":1500}}}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","uuid":"a2","sessionId":"s1","timestamp":"2026-12-18T10:00:05Z","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"今天补充了一个索引。"}}],"usage":{{"input_tokens":100,"output_tokens":50}}}}}}"#).unwrap();
+
+        let adapter: Arc<dyn CliAdapter> =
+            Arc::new(ClaudeAdapter::with_root(tmp.path().join("claude")));
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+
+        let r1 = index.sync_all(std::slice::from_ref(&adapter)).unwrap();
+        assert_eq!(r1.indexed_sessions, 1);
+
+        // Pin toggle
+        assert!(index.toggle_pin("claude:s1").unwrap());
+        let pinned = index
+            .query_sessions(&SessionQuery {
+                pinned_only: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert!(pinned[0].pinned);
+
+        // Per-turn analytics splits two models inside the same session!
+        let stats = index.compute_token_stats(None).unwrap();
+        assert_eq!(stats.total_tokens, 2450);
+        assert_eq!(stats.by_model.len(), 2);
+        assert_eq!(stats.daily.len(), 2);
+    }
+}

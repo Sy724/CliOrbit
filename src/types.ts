@@ -1,0 +1,287 @@
+export type CliSource = "agy" | "claude" | "codex";
+
+export type ExecutionMode = "default" | "plan" | "acceptEdits" | "auto";
+
+export type ReasoningEffort =
+  | "default"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh";
+
+export interface CliModelOption {
+  id: string;
+  label: string;
+  supportedEfforts?: string[];
+}
+
+export type TerminalApp = "Terminal" | "iTerm" | "Ghostty" | "Warp" | "WezTerm";
+
+export interface PromptTemplate {
+  id: string;
+  trigger: string; // without leading slash, e.g. "review"
+  title: string;
+  content: string;
+}
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+}
+
+export interface DetectedCli {
+  id: string;
+  source: CliSource | null;
+  displayName: string;
+  vendor: string;
+  binaryName: string;
+  binaryPath: string | null;
+  version: string | null;
+  installed: boolean;
+  sessionSupported: boolean;
+  dataDir: string;
+  dataDirExists: boolean;
+  sessionCount: number;
+}
+
+export interface CliScanResult {
+  clis: DetectedCli[];
+  scannedAt: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  source: CliSource;
+  nativeId: string;
+  title: string;
+  preview: string;
+  workspacePath: string | null;
+  gitBranch: string | null;
+  models: string[];
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  usage: TokenUsage;
+  filePath: string;
+  fileMtime: number;
+  fileSize: number;
+  pinned: boolean;
+}
+
+export type MessageRole = "user" | "assistant" | "system" | "tool";
+
+export type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_call"; name: string; call_id: string | null; arguments: string }
+  | { type: "tool_result"; call_id: string | null; output: string; is_error: boolean };
+
+export interface SessionMessage {
+  id: string;
+  role: MessageRole;
+  timestamp: number | null;
+  model: string | null;
+  usage: TokenUsage | null;
+  blocks: ContentBlock[];
+}
+
+export interface TouchedFile {
+  path: string;
+  displayName: string;
+  exists: boolean;
+}
+
+export interface FilePreview {
+  path: string;
+  fileName: string;
+  extension: string;
+  content: string;
+  truncated: boolean;
+  totalBytes: number;
+  isBinary: boolean;
+}
+
+export interface DirEntryItem {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface SessionDetail {
+  summary: SessionSummary;
+  messages: SessionMessage[];
+  resumeCommand: string | null;
+  touchedFiles: TouchedFile[];
+}
+
+export interface HandoffDraft {
+  source: CliSource;
+  title: string;
+  workspacePath: string | null;
+  touchedFiles: string[];
+  prompt: string;
+}
+
+export interface WorkspaceStat {
+  workspacePath: string;
+  displayName: string;
+  sessionCount: number;
+}
+
+export interface SyncReport {
+  scannedFiles: number;
+  indexedSessions: number;
+  skippedUnchanged: number;
+  removedSessions: number;
+  updatedSessionIds: string[];
+  errors: string[];
+}
+
+export interface SessionQuery {
+  source?: CliSource | null;
+  workspacePath?: string | null;
+  search?: string | null;
+  pinnedOnly?: boolean | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface DailyTokenStat {
+  date: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  sessionCount: number;
+  estimatedCostUsd: number;
+}
+
+export interface SourceTokenStat {
+  source: CliSource;
+  displayName: string;
+  sessionCount: number;
+  usage: TokenUsage;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface ModelTokenStat {
+  model: string;
+  sessionCount: number;
+  usage: TokenUsage;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface WorkspaceTokenStat {
+  workspacePath: string;
+  displayName: string;
+  sessionCount: number;
+  usage: TokenUsage;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface TokenStatsReport {
+  days: number | null;
+  totalSessions: number;
+  totalMessages: number;
+  totalUsage: TokenUsage;
+  totalTokens: number;
+  cacheHitRate: number;
+  estimatedCostUsd: number;
+  daily: DailyTokenStat[];
+  bySource: SourceTokenStat[];
+  byModel: ModelTokenStat[];
+  byWorkspace: WorkspaceTokenStat[];
+}
+
+export interface ChatRequest {
+  runId: string;
+  source: CliSource;
+  nativeSessionId: string | null;
+  workspacePath: string | null;
+  model: string | null;
+  executionMode: ExecutionMode;
+  reasoningEffort: ReasoningEffort;
+  prompt: string;
+}
+
+export type ChatStreamEvent =
+  | {
+      type: "started";
+      runId: string;
+      source: CliSource;
+      nativeSessionId: string | null;
+      commandPreview: string;
+    }
+  | {
+      type: "session_resolved";
+      runId: string;
+      source: CliSource;
+      nativeSessionId: string;
+      sessionId: string;
+    }
+  | { type: "text_delta"; runId: string; text: string }
+  | { type: "text_replace"; runId: string; text: string }
+  | { type: "thinking_delta"; runId: string; text: string }
+  | { type: "tool_activity"; runId: string; name: string; detail: string }
+  | { type: "stderr_line"; runId: string; line: string }
+  | {
+      type: "completed";
+      runId: string;
+      exitCode: number;
+      nativeSessionId: string | null;
+      sessionId: string | null;
+      error: string | null;
+    };
+
+export interface ActiveChatTurn {
+  key: string;
+  runId: string;
+  source: CliSource;
+  targetSessionId: string | null;
+  workspacePath: string | null;
+  model: string | null;
+  executionMode: ExecutionMode;
+  reasoningEffort: ReasoningEffort;
+  prompt: string;
+  startedAt: number;
+  commandPreview: string;
+  text: string;
+  thinking: string;
+  tools: { name: string; detail: string }[];
+  stderr: string[];
+  status: "running" | "done" | "error";
+  error: string | null;
+  resolvedSessionId: string | null;
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: string;
+  staged: boolean;
+}
+
+export interface GitCommitEntry {
+  hash: string;
+  subject: string;
+  relativeTime: string;
+  author: string;
+}
+
+export interface GitStatusReport {
+  isRepo: boolean;
+  repoRoot: string | null;
+  branch: string;
+  branches: string[];
+  ahead: number;
+  behind: number;
+  files: GitChangedFile[];
+  recentCommits: GitCommitEntry[];
+}

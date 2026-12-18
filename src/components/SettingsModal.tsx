@@ -1,0 +1,437 @@
+import { useEffect, useState } from "react";
+import {
+  Bell,
+  Languages,
+  Monitor,
+  Moon,
+  Plus,
+  Settings2,
+  Shield,
+  Slash,
+  Sun,
+  Terminal,
+  Trash2,
+  Type,
+  X,
+} from "lucide-react";
+import { api, getExecutionModeOptions } from "../api";
+import { useI18n, type Locale } from "../i18n";
+import { SelectField } from "./SelectField";
+import type {
+  AppSettings,
+  FontSizeOption,
+  MonoFontOption,
+  ThemeMode,
+  UiFontOption,
+} from "../settings";
+import type { ExecutionMode, PromptTemplate, TerminalApp } from "../types";
+
+interface SettingsModalProps {
+  settings: AppSettings;
+  onChange: (next: AppSettings) => void;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}
+
+const TERMINALS: { value: TerminalApp; label: string }[] = [
+  { value: "Terminal", label: "macOS Terminal" },
+  { value: "iTerm", label: "iTerm2" },
+  { value: "Ghostty", label: "Ghostty" },
+  { value: "Warp", label: "Warp" },
+  { value: "WezTerm", label: "WezTerm" },
+];
+
+export function SettingsModal({
+  settings,
+  onChange,
+  onClose,
+  onNotify,
+}: SettingsModalProps) {
+  const { locale, t } = useI18n();
+  const [autostart, setAutostart] = useState(false);
+  const [loadingAuto, setLoadingAuto] = useState(true);
+
+  const [newTrigger, setNewTrigger] = useState("");
+  const [newTitle, setNewTitle] = useState("");
+  const [newContent, setNewContent] = useState("");
+
+  useEffect(() => {
+    void api
+      .getAutostart()
+      .then(setAutostart)
+      .finally(() => setLoadingAuto(false));
+  }, []);
+
+  const patch = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
+    onChange({ ...settings, [key]: val });
+  };
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const state = await api.setAutostart(enabled);
+      setAutostart(state);
+      onNotify(
+        state
+          ? t("settings.notifyAutostartOn")
+          : t("settings.notifyAutostartOff")
+      );
+    } catch (e) {
+      onNotify(t("settings.notifyAutostartFail", { err: String(e) }));
+    }
+  };
+
+  const handleAddTemplate = () => {
+    const trigger = newTrigger.trim().replace(/^\/+/, "").replace(/\s+/g, "-");
+    const title = newTitle.trim() || trigger;
+    const content = newContent.trim();
+    if (!trigger || !content) return;
+
+    const tpl: PromptTemplate = {
+      id: `tpl-${Date.now()}`,
+      trigger,
+      title,
+      content,
+    };
+    patch("promptTemplates", [...settings.promptTemplates, tpl]);
+    setNewTrigger("");
+    setNewTitle("");
+    setNewContent("");
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    patch(
+      "promptTemplates",
+      settings.promptTemplates.filter((t) => t.id !== id)
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[86vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Settings2 className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">
+              CliOrbit · {t("settings.title")}
+            </h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-5 overflow-y-auto pr-1 text-xs">
+          {/* Language */}
+          <section className="space-y-2">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Languages className="h-3.5 w-3.5" />
+              {t("settings.language")}
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "zh", label: t("settings.langZh") },
+                  { id: "en", label: t("settings.langEn") },
+                ] as { id: Locale; label: string }[]
+              ).map(({ id, label }) => (
+                <button
+                  key={id}
+                  onClick={() => patch("locale", id)}
+                  className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 font-medium transition ${
+                    settings.locale === id
+                      ? "border-indigo-500/70 bg-indigo-500/15 text-zinc-100"
+                      : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              {t("settings.languageHint")}
+            </p>
+          </section>
+
+          {/* Theme */}
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              {t("settings.theme")}
+            </h3>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: "dark", label: t("settings.themeDark"), icon: Moon },
+                  { id: "light", label: t("settings.themeLight"), icon: Sun },
+                  {
+                    id: "system",
+                    label: t("settings.themeSystem"),
+                    icon: Monitor,
+                  },
+                ] as { id: ThemeMode; label: string; icon: typeof Moon }[]
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  onClick={() => patch("theme", id)}
+                  className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 font-medium transition ${
+                    settings.theme === id
+                      ? "border-indigo-500/70 bg-indigo-500/15 text-zinc-100"
+                      : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Typography */}
+          <section className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Type className="h-3.5 w-3.5" />
+              {locale === "en" ? "Typography" : "字体与排版"}
+            </h3>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.fontSize")}
+                </label>
+                <SelectField
+                  value={settings.fontSize}
+                  onChange={(e) =>
+                    patch("fontSize", e.target.value as FontSizeOption)
+                  }
+                >
+                  <option value="sm">{t("settings.fontSmall")} (12.5px)</option>
+                  <option value="md">{t("settings.fontMedium")} (13.5px)</option>
+                  <option value="lg">{t("settings.fontLarge")} (15px)</option>
+                </SelectField>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.uiFont")}
+                </label>
+                <SelectField
+                  value={settings.uiFont}
+                  onChange={(e) =>
+                    patch("uiFont", e.target.value as UiFontOption)
+                  }
+                >
+                  <option value="system">{t("settings.uiFontSystem")}</option>
+                  <option value="pingfang">
+                    {t("settings.uiFontPingfang")}
+                  </option>
+                  <option value="rounded">{t("settings.uiFontRounded")}</option>
+                </SelectField>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.monoFont")}
+                </label>
+                <SelectField
+                  value={settings.monoFont}
+                  onChange={(e) =>
+                    patch("monoFont", e.target.value as MonoFontOption)
+                  }
+                >
+                  <option value="sf-mono">SF Mono</option>
+                  <option value="jetbrains">JetBrains Mono</option>
+                  <option value="menlo">Menlo</option>
+                </SelectField>
+              </div>
+            </div>
+          </section>
+
+          {/* Terminal & Default Execution Mode */}
+          <section className="space-y-3">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Terminal className="h-3.5 w-3.5" />
+              {locale === "en" ? "Terminal & Permissions" : "终端与执行权限"}
+            </h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.terminal")}
+                </label>
+                <SelectField
+                  value={settings.terminalApp}
+                  onChange={(e) =>
+                    patch("terminalApp", e.target.value as TerminalApp)
+                  }
+                >
+                  {TERMINALS.map((term) => (
+                    <option key={term.value} value={term.value}>
+                      {term.label}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+              <div>
+                <label className="mb-1.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                  <Shield className="h-3 w-3" />
+                  {t("settings.defaultMode")}
+                </label>
+                <SelectField
+                  value={settings.defaultExecutionMode}
+                  onChange={(e) =>
+                    patch(
+                      "defaultExecutionMode",
+                      e.target.value as ExecutionMode
+                    )
+                  }
+                >
+                  {getExecutionModeOptions(locale).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            </div>
+          </section>
+
+          {/* macOS Integration */}
+          <section className="space-y-2.5">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Bell className="h-3.5 w-3.5" />
+              {locale === "en" ? "macOS Integration" : "macOS 桌面集成"}
+            </h3>
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-zinc-200">
+                  {t("settings.autostartTitle")}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {t("settings.autostartDesc")}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={loadingAuto}
+                checked={autostart}
+                onChange={(e) => void handleToggleAutostart(e.target.checked)}
+                className="h-4 w-4 accent-indigo-500"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-zinc-200">
+                  {t("settings.notifyTitle")}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {t("settings.notifyDesc")}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.notifyOnComplete}
+                onChange={(e) => patch("notifyOnComplete", e.target.checked)}
+                className="h-4 w-4 accent-indigo-500"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-zinc-200">
+                  {t("settings.trayTitle")}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {t("settings.trayDesc")}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.closeToTray}
+                onChange={(e) => patch("closeToTray", e.target.checked)}
+                className="h-4 w-4 accent-indigo-500"
+              />
+            </label>
+          </section>
+
+          {/* Slash Prompt Templates */}
+          <section className="space-y-2.5">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Slash className="h-3.5 w-3.5" />
+              {t("settings.templatesTitle")}
+            </h3>
+
+            <div className="space-y-1.5">
+              {settings.promptTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-indigo-300">
+                        /{tpl.trigger}
+                      </span>
+                      <span className="font-medium text-zinc-200">
+                        {tpl.title}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[11px] text-zinc-500">
+                      {tpl.content}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleDeleteTemplate(tpl.id)}
+                    title={t("common.remove")}
+                    className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={newTrigger}
+                  onChange={(e) => setNewTrigger(e.target.value)}
+                  placeholder={t("settings.templatesTriggerPlaceholder")}
+                  className="h-8 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                />
+                <input
+                  type="text"
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder={t("settings.templatesTitlePlaceholder")}
+                  className="h-8 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                />
+              </div>
+              <textarea
+                value={newContent}
+                onChange={(e) => setNewContent(e.target.value)}
+                rows={2}
+                placeholder={t("settings.templatesContentPlaceholder")}
+                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+              />
+              <button
+                type="button"
+                onClick={handleAddTemplate}
+                disabled={!newTrigger.trim() || !newContent.trim()}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("settings.templatesAdd")}
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

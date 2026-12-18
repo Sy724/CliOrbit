@@ -1,0 +1,30 @@
+pub mod agy;
+pub mod claude;
+pub mod codex;
+
+use session_hub_core::{CliAdapter, CliSource};
+use std::sync::Arc;
+
+pub use agy::AgyAdapter;
+pub use claude::ClaudeAdapter;
+pub use codex::CodexAdapter;
+
+pub fn default_adapters() -> Vec<Arc<dyn CliAdapter>> {
+    vec![
+        Arc::new(AgyAdapter::default()),
+        Arc::new(ClaudeAdapter::default()),
+        Arc::new(CodexAdapter::default()),
+    ]
+}
+
+pub fn adapter_for(source: CliSource) -> Arc<dyn CliAdapter> {
+    match source {
+        CliSource::Agy => Arc::new(AgyAdapter::default()),
+        CliSource::Claude => Arc::new(ClaudeAdapter::default()),
+        CliSource::Codex => Arc::new(CodexAdapter::default()),
+    }
+}
+
+pub(crate) fn shell_escape(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}

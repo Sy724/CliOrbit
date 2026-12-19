@@ -213,8 +213,8 @@ pnpm tauri build
 
 构建完成后，会在以下目录生成安装包：
 
-- **DMG 安装镜像**：`src-tauri/target/release/bundle/dmg/CliOrbit_*.dmg`
-- **应用本体**：`src-tauri/target/release/bundle/macos/CliOrbit.app`
+- **DMG 安装镜像**：`target/release/bundle/dmg/CliOrbit_*.dmg`
+- **应用本体**：`target/release/bundle/macos/CliOrbit.app`
 
 #### 3. 安装到「应用程序」
 
@@ -224,7 +224,7 @@ pnpm tauri build
 - **方式二（命令行一键拷贝）**：
   ```bash
   rm -rf /Applications/CliOrbit.app
-  cp -R src-tauri/target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
+  cp -R target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
   open /Applications/CliOrbit.app
   ```
 
@@ -243,7 +243,7 @@ git pull
 pnpm install
 pnpm tauri build
 rm -rf /Applications/CliOrbit.app
-cp -R src-tauri/target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
+cp -R target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
 ```
 
 ---

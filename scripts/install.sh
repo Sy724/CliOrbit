@@ -282,8 +282,18 @@ build_and_install() {
   info "Building CliOrbit.app (first build compiles Rust crates and may take 1-3 minutes)..."
   pnpm tauri build --bundles app
 
-  built_app="$CLIORBIT_SRC_DIR/src-tauri/target/release/bundle/macos/CliOrbit.app"
-  [ -d "$built_app" ] || die "Expected bundle not found at $built_app"
+  built_app=""
+  for candidate in \
+    "${CARGO_TARGET_DIR:-}/release/bundle/macos/CliOrbit.app" \
+    "$CLIORBIT_SRC_DIR/target/release/bundle/macos/CliOrbit.app" \
+    "$CLIORBIT_SRC_DIR/src-tauri/target/release/bundle/macos/CliOrbit.app"
+  do
+    if [ -n "$candidate" ] && [ -d "$candidate" ]; then
+      built_app="$candidate"
+      break
+    fi
+  done
+  [ -n "$built_app" ] || die "Expected bundle CliOrbit.app not found in target/release/bundle/macos/"
 
   target_dir="$CLIORBIT_INSTALL_DIR"
   if [ ! -d "$target_dir" ] || [ ! -w "$target_dir" ]; then

@@ -145,9 +145,43 @@ CliOrbit/
 
 ## 🚀 本地构建与安装
 
-> **说明**：本项目为纯开源本地工具，未采购 Apple Developer 商业签名与公证证书，因此**统一推荐通过源码在本地构建安装**——既无需处理 macOS Gatekeeper 拦截，也能确保运行代码 100% 透明可控。
+> **说明**：本项目为纯开源本地工具，未采购 Apple Developer 商业签名与公证证书，因此**统一采用本地源码构建安装**——既无需处理 macOS Gatekeeper 拦截，也能确保运行代码 100% 透明可控。
 
-### 1. 准备基础环境
+### 方式一：一行命令一键安装 / 升级（推荐）
+
+打开 macOS 终端直接运行（无需自定义域名，直接托管于本仓库 [scripts/install.sh](scripts/install.sh)）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh
+```
+
+脚本会自动完成以下全部流程：
+- 检查 macOS 环境与 Xcode Command Line Tools；
+- 自动检测并在缺失时安装 Rust (`rustup`)、Node.js（通过 Homebrew）与 `pnpm`；
+- 拉取或增量更新源码到 `~/.local/share/cliorbit-src`（再次执行同一条命令即可**一键增量升级**）；
+- 本地编译 `CliOrbit.app` 并自动安装到 `/Applications/CliOrbit.app`（无写权限时自动安装到 `~/Applications`）后启动应用。
+
+常用可选参数：
+
+```bash
+# 仅安装不自动启动应用
+curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --no-open
+
+# 指定分支或镜像源构建
+CLIORBIT_REPO="https://github.com/Sy724/CliOrbit.git" \
+  curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --branch main
+
+# 一键卸载（保留本地索引数据库；追加 --purge 可彻底清理索引）
+curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --uninstall
+```
+
+> 请确保本机至少安装并登录了一个支持的 AI CLI（如 `claude`、`codex` 或 `agy`），CliOrbit 会直接复用你本机的 CLI 与登录态。
+
+### 方式二：手动克隆与构建
+
+如果你希望自己管理源码目录或自行打出 `.dmg` 安装镜像，也可手动执行：
+
+#### 1. 准备基础环境
 
 仅需一次性安装以下工具（macOS 12+，支持 Apple Silicon 与 Intel）：
 
@@ -163,9 +197,7 @@ source "$HOME/.cargo/env"
 brew install node pnpm
 ```
 
-> 请确保本机至少安装并登录了一个支持的 AI CLI（如 `claude`、`codex` 或 `agy`），CliOrbit 会直接复用你本机的 CLI 与登录态。
-
-### 2. 克隆源码并构建安装包
+#### 2. 克隆源码并构建安装包
 
 ```bash
 # 克隆仓库
@@ -184,7 +216,7 @@ pnpm tauri build
 - **DMG 安装镜像**：`src-tauri/target/release/bundle/dmg/CliOrbit_*.dmg`
 - **应用本体**：`src-tauri/target/release/bundle/macos/CliOrbit.app`
 
-### 3. 安装到「应用程序」
+#### 3. 安装到「应用程序」
 
 任选其一即可：
 
@@ -201,7 +233,7 @@ pnpm tauri build
 > xattr -cr /Applications/CliOrbit.app
 > ```
 
-### 4. 日常更新版本
+#### 4. 日常更新版本
 
 拉取最新代码并重新构建覆盖 `/Applications/CliOrbit.app` 即可，**本地索引、置顶/归档记录与偏好设置不会丢失**：
 
@@ -278,7 +310,7 @@ pnpm build
 - [ ] 支持更多 CLI 适配器（Gemini CLI、OpenCode、Aider 等完整会话读写）
 - [ ] 支持对话标签分类与自定义分组
 - [ ] 内置终端支持快捷粘贴/发送选中代码块与恢复命令
-- [ ] 一键本地构建与安装脚本（`scripts/install.sh`）
+- [x] 一键本地构建与安装脚本（`scripts/install.sh`）
 
 ---
 

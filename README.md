@@ -14,7 +14,15 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
-[核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [本地安装](#-本地构建与安装) · [使用教程](#-使用教程) · [快捷键](#-快捷键) · [架构设计](#-架构设计) · [隐私说明](#-本地优先与隐私)
+[界面预览](#-界面预览) · [核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [本地安装](#-本地构建与安装) · [使用教程](#-使用教程) · [快捷键](#-快捷键) · [架构设计](#-架构设计) · [隐私说明](#-本地优先与隐私)
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
+  <img src="docs/screenshots/overview-dark.png" alt="CliOrbit 主界面预览" width="100%" />
+</picture>
 
 </div>
 
@@ -30,6 +38,30 @@
 - **缺少轻量协同工作台**：在查看对话时经常需要随手看文件树、Diff、提交 Git 或在项目目录里执行终端命令。
 
 **CliOrbit** 用 **Rust + Tauri v2** 原生构建，100% 本地运行、极低内存占用，将你本机的所有 AI CLI 会话、实时对话流、内置终端、文件改动与 Token 账单统一在一个流畅的 macOS 桌面应用里。
+
+---
+
+## 🖼 界面预览
+
+### 会话内置 PTY 终端与 Git 变更工作台
+
+会话列表一键折叠释放空间，底部直接打开与当前会话 1:1 绑定的原生 PTY 终端（`xterm.js` + `portable-pty`），右侧同步预览 Git 变更文件、逐行 Diff 与一键提交推送：
+
+![CliOrbit 内置 PTY 终端与 Git 变更工作台](docs/screenshots/workbench-terminal.png)
+
+### Token 消耗与 API 成本分析看板
+
+跨 Claude Code、Codex CLI、Antigravity 自动汇总每日 Token 趋势、Prompt 缓存命中率、按 CLI 来源分布，以及模型与项目目录维度的等效 API 费用明细：
+
+![CliOrbit Token 消耗与成本分析看板](docs/screenshots/analytics.png)
+
+### 深色 / 浅色双主题与可折叠三栏布局
+
+完整适配深色、浅色与跟随系统主题；支持左侧导航（`⌘B`）、会话列表（`⌘⇧B`）独立折叠，以及终端收起后的底部紧凑运行状态条：
+
+| 深色模式（Dark Mode） | 浅色模式（Light Mode · 终端收起状态条） |
+| :---: | :---: |
+| ![CliOrbit 深色模式](docs/screenshots/overview-dark.png) | ![CliOrbit 浅色模式](docs/screenshots/overview-light.png) |
 
 ---
 

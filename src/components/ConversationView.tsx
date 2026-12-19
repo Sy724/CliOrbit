@@ -9,29 +9,21 @@ import {
   ArrowUp,
   Bot,
   Brain,
-  Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
-  Copy,
-  Download,
   FileCode2,
   FileDiff,
-  FolderOpen,
   GitBranch,
   List,
   PanelLeftOpen,
   Pin,
   Plus,
-  Search,
   Terminal,
   Trash2,
   User,
   Wrench,
-  X,
 } from "lucide-react";
 import {
-  api,
   formatTimestamp,
   formatTokens,
   SOURCE_META,
@@ -49,7 +41,6 @@ import type {
   SessionDetail,
   SessionMessage,
   SessionSummary,
-  TerminalApp,
 } from "../types";
 import { ChatComposer } from "./ChatComposer";
 import {
@@ -77,7 +68,10 @@ interface ConversationViewProps {
   selectedModel: string;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
-  terminalApp: TerminalApp;
+  terminalOpen: boolean;
+  terminalTabCount: number;
+  terminalRunningCount: number;
+  onToggleTerminal: () => void;
   promptTemplates: PromptTemplate[];
   drawerWidth: number;
   drawerPreviewWidth: number;
@@ -113,7 +107,10 @@ export function ConversationView({
   selectedModel,
   executionMode,
   reasoningEffort,
-  terminalApp,
+  terminalOpen,
+  terminalTabCount,
+  terminalRunningCount,
+  onToggleTerminal,
   promptTemplates,
   drawerWidth,
   drawerPreviewWidth,
@@ -138,8 +135,6 @@ export function ConversationView({
 }: ConversationViewProps) {
   const { t } = useI18n();
   const [showTools, setShowTools] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
-  const [exporting, setExporting] = useState(false);
 
   // Right utility drawer (Files / Git) & inline file preview target
   const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
@@ -147,12 +142,6 @@ export function ConversationView({
   const [previewTarget, setPreviewTarget] = useState<FilePreviewTarget | null>(
     null
   );
-
-  // In-session Cmd+F search
-  const [showFind, setShowFind] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
-  const [findCursor, setFindCursor] = useState(0);
-  const findInputRef = useRef<HTMLInputElement>(null);
 
   // Temporarily highlighted message & selected turn for right drawer "本会话改动"
   const [jumpedIndex, setJumpedIndex] = useState<number | null>(null);
@@ -166,10 +155,8 @@ export function ConversationView({
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const autoScrolledSessionRef = useRef<string | null>(null);
 
-  // Reset find query & file preview when switching sessions
+  // Reset file preview & selection state when switching sessions
   useEffect(() => {
-    setFindQuery("");
-    setFindCursor(0);
     setPreviewTarget(null);
     setJumpedIndex(null);
     setSelectedTurnNumber(null);
@@ -181,22 +168,6 @@ export function ConversationView({
     setDrawerTab("files");
     setPreviewTarget(target);
   }, []);
-
-  // Cmd+F shortcut for in-session search
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && detail) {
-        e.preventDefault();
-        setShowFind(true);
-        setTimeout(() => findInputRef.current?.focus(), 0);
-      } else if (e.key === "Escape" && showFind) {
-        setShowFind(false);
-        setFindQuery("");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detail, showFind]);
 
   // Infer actual project root when workspacePath is empty (e.g. MiHome -> cli-session-hub)
   const inferredProjectRoot = useMemo(() => {
@@ -333,35 +304,6 @@ export function ConversationView({
       .filter((n): n is TurnNode => n !== null);
   }, [conversationTurns, visibleMessages, turnByMsgIndex]);
 
-  // Compute visible message indices matching Cmd+F query
-  const matchedIndices = useMemo(() => {
-    const q = findQuery.trim().toLowerCase();
-    if (!q) return [];
-    const hits: number[] = [];
-    visibleMessages.forEach((msg, idx) => {
-      const hit = msg.blocks.some((b) => {
-        if (b.type === "text" || b.type === "thinking") {
-          return b.text.toLowerCase().includes(q);
-        }
-        if (!showTools) return false;
-        if (b.type === "tool_call") {
-          return (
-            b.name.toLowerCase().includes(q) ||
-            b.arguments.toLowerCase().includes(q)
-          );
-        }
-        return b.output.toLowerCase().includes(q);
-      });
-      if (hit) hits.push(idx);
-    });
-    return hits;
-  }, [visibleMessages, findQuery, showTools]);
-
-  const activeMatchIndex =
-    matchedIndices.length > 0
-      ? matchedIndices[findCursor % matchedIndices.length]
-      : null;
-
   const totalCount = visibleMessages.length + (activeTurn ? 1 : 0);
 
   const virtualizer = useVirtualizer({
@@ -406,14 +348,6 @@ export function ConversationView({
     },
     [computeActiveMessageIndex]
   );
-
-  // Jump virtualizer to matched message when Cmd+F cursor changes
-  useEffect(() => {
-    if (activeMatchIndex !== null) {
-      virtualizer.scrollToIndex(activeMatchIndex, { align: "center" });
-      requestAnimationFrame(() => syncActiveMessageIndex(true));
-    }
-  }, [activeMatchIndex, findCursor, virtualizer, syncActiveMessageIndex]);
 
   // Track real scroll position for TurnMinimap highlight (independent of overscan range)
   useEffect(() => {
@@ -616,15 +550,29 @@ export function ConversationView({
 
   if (loading && !activeTurn) {
     return (
-      <main className="flex flex-1 flex-col bg-zinc-950">
+      <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className={`flex h-12 shrink-0 items-center pr-5 ${
+          className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
             needsTrafficLightInset ? "pl-[84px]" : "pl-4"
           }`}
         >
-          {paneExpandButtons}
+          <div>{paneExpandButtons}</div>
+          <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
+            <button
+              type="button"
+              onClick={onToggleTerminal}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                terminalOpen
+                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span className="text-[11px]">{t("conv.btnTerminal")}</span>
+            </button>
+          </Tooltip>
         </div>
         <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
           {t("conv.loadingDetail")}
@@ -637,7 +585,7 @@ export function ConversationView({
   if (!detail && activeTurn) {
     const meta = SOURCE_META[activeTurn.source];
     return (
-      <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <main className="flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
           <header
             data-tauri-drag-region
@@ -662,6 +610,20 @@ export function ConversationView({
                 </span>
               )}
             </div>
+            <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
+              <button
+                type="button"
+                onClick={onToggleTerminal}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                  terminalOpen
+                    ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                    : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                }`}
+              >
+                <Terminal className="h-3 w-3" />
+                {t("conv.btnTerminal")}
+              </button>
+            </Tooltip>
           </header>
 
           <div ref={scrollParentRef} className="flex-1 overflow-y-auto px-6 py-5">
@@ -730,7 +692,7 @@ export function ConversationView({
     };
 
     return (
-      <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <main className="flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
           <header
             data-tauri-drag-region
@@ -782,6 +744,20 @@ export function ConversationView({
                 >
                   <GitBranch className="h-3 w-3" />
                   {t("conv.btnGit")}
+                </button>
+              </Tooltip>
+              <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
+                <button
+                  type="button"
+                  onClick={onToggleTerminal}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                    terminalOpen
+                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                  }`}
+                >
+                  <Terminal className="h-3 w-3" />
+                  {t("conv.btnTerminal")}
                 </button>
               </Tooltip>
             </div>
@@ -851,15 +827,29 @@ export function ConversationView({
 
   if (!detail) {
     return (
-      <main className="flex flex-1 flex-col bg-zinc-950 text-zinc-500">
+      <main className="flex min-h-0 flex-1 flex-col bg-zinc-950 text-zinc-500">
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className={`flex h-12 shrink-0 items-center pr-5 ${
+          className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
             needsTrafficLightInset ? "pl-[84px]" : "pl-4"
           }`}
         >
-          {paneExpandButtons}
+          <div>{paneExpandButtons}</div>
+          <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
+            <button
+              type="button"
+              onClick={onToggleTerminal}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                terminalOpen
+                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span className="text-[11px]">{t("conv.btnTerminal")}</span>
+            </button>
+          </Tooltip>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 text-center">
           <Terminal className="h-9 w-9 text-zinc-700" />
@@ -877,7 +867,7 @@ export function ConversationView({
     );
   }
 
-  const { summary, messages, resumeCommand, touchedFiles } = detail;
+  const { summary, messages, touchedFiles } = detail;
   const meta = SOURCE_META[summary.source];
   const tokTotal = totalTokens(summary.usage);
 
@@ -885,49 +875,8 @@ export function ConversationView({
     setDrawerTab((cur) => (cur === tab ? null : tab));
   };
 
-  const handleCopyResume = async () => {
-    if (!resumeCommand) return;
-    await navigator.clipboard.writeText(resumeCommand);
-    setCopiedCmd(true);
-    setTimeout(() => setCopiedCmd(false), 1800);
-  };
-
-  const handleOpenTerminal = async () => {
-    if (!resumeCommand) return;
-    try {
-      await api.openInTerminal(resumeCommand, terminalApp);
-    } catch (e) {
-      onNotify(t("conv.notifyTerminalFail", { err: String(e) }));
-    }
-  };
-
-  const handleRevealFile = async () => {
-    try {
-      await api.revealInFinder(summary.filePath);
-    } catch (e) {
-      onNotify(t("conv.notifyRevealFail", { err: String(e) }));
-    }
-  };
-
-  const handleExportMarkdown = async () => {
-    setExporting(true);
-    try {
-      const savedPath = await api.exportSessionMarkdown(
-        summary.id,
-        true,
-        showTools
-      );
-      onNotify(t("conv.notifyExportSuccess", { path: savedPath }));
-      await api.revealInFinder(savedPath);
-    } catch (e) {
-      onNotify(t("conv.notifyExportFail", { err: String(e) }));
-    } finally {
-      setExporting(false);
-    }
-  };
-
   return (
-    <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <main className="relative flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
         {/* Header with draggable top strip */}
         <header
@@ -1065,6 +1014,46 @@ export function ConversationView({
                 </Tooltip>
               )}
 
+              <Tooltip
+                content={
+                  terminalOpen
+                    ? t("terminal.hidePanel")
+                    : t("conv.btnTerminalTooltip")
+                }
+                shortcut="⌃`"
+              >
+                <button
+                  type="button"
+                  onClick={onToggleTerminal}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                    terminalOpen
+                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                      : terminalRunningCount > 0
+                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">
+                    {t("conv.btnTerminal")}
+                  </span>
+                  {terminalTabCount > 0 && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded px-1 font-mono text-[10px] ${
+                        terminalRunningCount > 0
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-zinc-800 text-zinc-400"
+                      }`}
+                    >
+                      {terminalRunningCount > 0 && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      )}
+                      {terminalTabCount}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
+
               <Tooltip content={t("conv.btnHandoffTooltip")}>
                 <button
                   onClick={() => onOpenHandoff(summary.id)}
@@ -1074,79 +1063,6 @@ export function ConversationView({
                   <span className="hidden xl:inline">
                     {t("conv.btnHandoff")}
                   </span>
-                </button>
-              </Tooltip>
-
-              {resumeCommand && (
-                <>
-                  <Tooltip
-                    content={t("conv.btnTerminalTooltip", {
-                      terminal: terminalApp,
-                    })}
-                  >
-                    <button
-                      onClick={handleOpenTerminal}
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2 py-1.5 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
-                    >
-                      <Terminal className="h-3.5 w-3.5" />
-                      <span className="hidden xl:inline">
-                        {t("conv.btnTerminal")}
-                      </span>
-                    </button>
-                  </Tooltip>
-                  <Tooltip
-                    content={
-                      copiedCmd
-                        ? t("conv.btnCopiedResumeTooltip")
-                        : t("conv.btnCopyResumeTooltip")
-                    }
-                  >
-                    <button
-                      onClick={handleCopyResume}
-                      className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:text-zinc-100"
-                    >
-                      {copiedCmd ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </Tooltip>
-                </>
-              )}
-
-              <Tooltip content={t("conv.btnFindTooltip")} shortcut="⌘F">
-                <button
-                  onClick={() => {
-                    setShowFind((v) => !v);
-                    setTimeout(() => findInputRef.current?.focus(), 0);
-                  }}
-                  className={`rounded-lg border p-1.5 transition ${
-                    showFind
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  <Search className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-
-              <Tooltip content={t("conv.btnExportTooltip")}>
-                <button
-                  onClick={handleExportMarkdown}
-                  disabled={exporting}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:text-zinc-100 disabled:opacity-50"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-
-              <Tooltip content={t("conv.btnRevealTooltip")}>
-                <button
-                  onClick={handleRevealFile}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:text-zinc-100"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
                 </button>
               </Tooltip>
             </div>
@@ -1177,78 +1093,6 @@ export function ConversationView({
           </div>
         </header>
 
-        {/* Cmd+F In-Session Find Bar */}
-        {showFind && (
-          <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/80 bg-zinc-900/90 px-5 py-2 text-xs">
-            <Search className="h-3.5 w-3.5 text-zinc-500" />
-            <input
-              ref={findInputRef}
-              type="text"
-              value={findQuery}
-              onChange={(e) => {
-                setFindQuery(e.target.value);
-                setFindCursor(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && matchedIndices.length > 0) {
-                  e.preventDefault();
-                  setFindCursor((c) =>
-                    e.shiftKey
-                      ? (c - 1 + matchedIndices.length) % matchedIndices.length
-                      : (c + 1) % matchedIndices.length
-                  );
-                }
-              }}
-              placeholder={t("conv.findPlaceholder")}
-              className="flex-1 bg-transparent text-xs text-zinc-100 placeholder-zinc-500 outline-none"
-            />
-            <span className="font-mono text-[11px] text-zinc-400">
-              {matchedIndices.length > 0
-                ? `${(findCursor % matchedIndices.length) + 1} / ${matchedIndices.length}`
-                : findQuery.trim()
-                ? t("conv.findNoMatch")
-                : ""}
-            </span>
-            <Tooltip content={t("conv.findPrev")}>
-              <button
-                onClick={() =>
-                  matchedIndices.length > 0 &&
-                  setFindCursor(
-                    (c) => (c - 1 + matchedIndices.length) % matchedIndices.length
-                  )
-                }
-                disabled={matchedIndices.length === 0}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-              >
-                <ChevronUp className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-            <Tooltip content={t("conv.findNext")}>
-              <button
-                onClick={() =>
-                  matchedIndices.length > 0 &&
-                  setFindCursor((c) => (c + 1) % matchedIndices.length)
-                }
-                disabled={matchedIndices.length === 0}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-              >
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-            <Tooltip content={t("common.close")} shortcut="Esc">
-              <button
-                onClick={() => {
-                  setShowFind(false);
-                  setFindQuery("");
-                }}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          </div>
-        )}
-
         {/* Body: Left Turn Node Rail + Virtualized Messages */}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <TurnMinimap
@@ -1269,9 +1113,7 @@ export function ConversationView({
                 const isStreamRow =
                   activeTurn !== null && vRow.index === visibleMessages.length;
                 const msg = isStreamRow ? null : visibleMessages[vRow.index];
-                const isHighlighted =
-                  !isStreamRow &&
-                  (activeMatchIndex === vRow.index || jumpedIndex === vRow.index);
+                const isHighlighted = !isStreamRow && jumpedIndex === vRow.index;
                 return (
                   <div
                     key={isStreamRow ? activeTurn!.runId : msg!.id}

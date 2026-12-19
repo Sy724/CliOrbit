@@ -1,20 +1,25 @@
 mod export;
 mod git;
 mod macos;
+mod terminal;
 mod tray;
 mod watcher;
 
 use git::GitStatusReport;
 use macos::{DirEntryItem, FilePreview};
-use session_hub_adapters::{adapter_for, default_adapters};
+use terminal::{TerminalInfo, TerminalManager};
+use session_hub_adapters::{
+    adapter_for, default_adapters, promote_codex_exec_thread_to_interactive,
+};
 use session_hub_core::{
     discover_all_clis, invalidate_path_cache, CliAdapter, CliScanResult, CliSource, DetectedCli,
     SessionDetail, SessionQuery, SessionSummary, SyncReport, TokenStatsReport, WorkspaceStat,
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
-    agy_cli_has_trajectory, build_handoff_draft, discover_models_for_source, extract_touched_files,
-    ChatManager, ChatRequest, ChatStreamEvent, CliModelOption, HandoffDraft,
+    agy_cli_has_trajectory, build_handoff_draft, codex_thread_has_active_writer,
+    discover_models_for_source, extract_touched_files, ChatManager, ChatRequest, ChatStreamEvent,
+    CliModelOption, HandoffDraft,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +31,7 @@ pub struct AppState {
     pub adapters: Vec<Arc<dyn CliAdapter>>,
     pub last_clis: Arc<Mutex<Vec<DetectedCli>>>,
     pub chat_manager: Arc<ChatManager>,
+    pub terminal_manager: Arc<TerminalManager>,
     pub close_to_tray: Arc<AtomicBool>,
 }
 
@@ -161,8 +167,9 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
 
     let mut resume_native_id = summary.native_id.clone();
 
-    // If this session has a linked CLI continuation (e.g. Antigravity Desktop -> agy CLI),
-    // append the continuation messages seamlessly into the same conversation view.
+    // If this session has a linked CLI continuation:
+    // - Antigravity Desktop -> agy CLI: continuation contains only new turns, so append them.
+    // - Codex locked-thread fork: forked rollout already contains the full history + new turns, so replace.
     if let Ok(Some((_target_sid, target_native_id, target_file_opt))) =
         index.get_continuation(id)
     {
@@ -183,10 +190,16 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
             let p = Path::new(tp);
             if p.is_file() {
                 if let Ok(mut cont_msgs) = adapter.parse_messages(p) {
-                    for m in &mut cont_msgs {
-                        m.id = format!("cont-{}", m.id);
+                    if summary.source == CliSource::Codex {
+                        if !cont_msgs.is_empty() {
+                            messages = cont_msgs;
+                        }
+                    } else {
+                        for m in &mut cont_msgs {
+                            m.id = format!("cont-{}", m.id);
+                        }
+                        messages.extend(cont_msgs);
                     }
-                    messages.extend(cont_msgs);
                 }
             }
         }
@@ -329,8 +342,46 @@ async fn send_chat_message(
                     }
                 }
             }
+        } else if request.source == CliSource::Codex {
+            if let Some(native_id) = request.native_session_id.clone() {
+                if !native_id.trim().is_empty() {
+                    let origin_id = format!("codex:{native_id}");
+                    let existing_cont = index.get_continuation(&origin_id).ok().flatten();
+
+                    if let Some((_, target_nid, _)) = existing_cont {
+                        linked_origin_session_id = Some(origin_id.clone());
+                        request.native_session_id = Some(target_nid.clone());
+                        if codex_thread_has_active_writer(&target_nid) {
+                            request.fork_session = true;
+                            let _ = app.emit(
+                                "chat-stream",
+                                &ChatStreamEvent::Status {
+                                    run_id: run_id.clone(),
+                                    stage: "connected".to_string(),
+                                    message: "原 Codex 会话正被其他客户端（如 VS Code）占用，已自动分叉续聊…".to_string(),
+                                },
+                            );
+                        }
+                    } else if codex_thread_has_active_writer(&native_id) {
+                        // Another Codex client (e.g. VS Code extension) holds the exclusive writer lock
+                        // on `~/.codex/thread-writer-locks/<id>.lock`. Fork natively with full context
+                        // and link 1:1 in `session_continuations` so the conversation stays unified.
+                        linked_origin_session_id = Some(origin_id);
+                        request.fork_session = true;
+                        let _ = app.emit(
+                            "chat-stream",
+                            &ChatStreamEvent::Status {
+                                run_id: run_id.clone(),
+                                stage: "connected".to_string(),
+                                message: "检测到该 Codex 会话正被 VS Code 等其他进程占用，已自动继承完整上下文分叉续聊…".to_string(),
+                            },
+                        );
+                    }
+                }
+            }
         }
 
+        let request_source = request.source;
         let app_emit = app.clone();
         let index_for_emit = index.clone();
         let origin_for_emit = linked_origin_session_id.clone();
@@ -389,6 +440,21 @@ async fn send_chat_message(
                 return;
             }
         };
+
+        // Ensure Codex threads created/forked via `codex exec` are marked `source = 'cli'`
+        // so VS Code's Codex extension lists them alongside interactive sessions.
+        if request_source == CliSource::Codex {
+            if let Some(nid) = resolved_sid
+                .as_deref()
+                .and_then(|s| s.strip_prefix("codex:"))
+                .map(str::to_string)
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    promote_codex_exec_thread_to_interactive(&nid)
+                })
+                .await;
+            }
+        }
 
         let display_sid = linked_origin_session_id.or(resolved_sid);
 
@@ -570,6 +636,54 @@ fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
     state.close_to_tray.store(enabled, Ordering::Relaxed);
 }
 
+#[tauri::command]
+async fn terminal_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalInfo, String> {
+    let mgr = state.terminal_manager.clone();
+    tokio::task::spawn_blocking(move || mgr.create(app, id, cwd, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn terminal_write(
+    state: State<'_, AppState>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
+    let mgr = state.terminal_manager.clone();
+    tokio::task::spawn_blocking(move || mgr.write(&id, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn terminal_resize(
+    state: State<'_, AppState>,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let mgr = state.terminal_manager.clone();
+    tokio::task::spawn_blocking(move || mgr.resize(&id, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn terminal_close(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mgr = state.terminal_manager.clone();
+    tokio::task::spawn_blocking(move || mgr.close(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let index = Arc::new(
@@ -578,6 +692,7 @@ pub fn run() {
     let adapters = default_adapters();
     let last_clis = Arc::new(Mutex::new(Vec::new()));
     let chat_manager = Arc::new(ChatManager::new());
+    let terminal_manager = Arc::new(TerminalManager::new());
     let close_to_tray = Arc::new(AtomicBool::new(true));
 
     let watcher_index = index.clone();
@@ -585,6 +700,7 @@ pub fn run() {
     let watcher_clis = last_clis.clone();
     let close_flag_win = close_to_tray.clone();
     let exit_chat_manager = chat_manager.clone();
+    let exit_terminal_manager = terminal_manager.clone();
 
     tauri::Builder::default()
         .manage(AppState {
@@ -592,6 +708,7 @@ pub fn run() {
             adapters,
             last_clis,
             chat_manager,
+            terminal_manager,
             close_to_tray,
         })
         .setup(move |app| {
@@ -615,10 +732,12 @@ pub fn run() {
                     let _ = window.hide();
                 } else {
                     exit_chat_manager.cancel_all();
+                    exit_terminal_manager.close_all();
                 }
             }
             WindowEvent::Destroyed => {
                 exit_chat_manager.cancel_all();
+                exit_terminal_manager.close_all();
             }
             _ => {}
         })
@@ -657,6 +776,10 @@ pub fn run() {
             git_checkout_branch,
             update_tray_status,
             set_close_to_tray,
+            terminal_create,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

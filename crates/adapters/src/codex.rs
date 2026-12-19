@@ -624,6 +624,89 @@ impl CodexAdapter {
     }
 }
 
+/// Promote a Codex thread created/forked via `codex exec` (`source = 'exec'`) to
+/// interactive `'cli'` in `~/.codex/state_5.sqlite` (and line 1 `session_meta` of its rollout)
+/// so VS Code's Codex extension (`source IN ('cli', 'vscode', ...)`) lists it in its sidebar.
+pub fn promote_codex_exec_thread_to_interactive(native_id: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    promote_codex_exec_thread_to_interactive_in(&home.join(".codex"), native_id)
+}
+
+pub fn promote_codex_exec_thread_to_interactive_in(codex_root: &Path, native_id: &str) -> bool {
+    let id = native_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let db_path = codex_root.join("state_5.sqlite");
+    if !db_path.is_file() {
+        return false;
+    }
+    let Ok(conn) = Connection::open(&db_path) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT source, rollout_path FROM threads WHERE id = ?1 LIMIT 1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .ok();
+
+    let Some((source, rollout_path)) = row else {
+        return false;
+    };
+    if source != "exec" {
+        return false;
+    }
+
+    let updated = conn
+        .execute(
+            "UPDATE threads SET source = 'cli' WHERE id = ?1 AND source = 'exec'",
+            [id],
+        )
+        .unwrap_or(0);
+    if updated == 0 {
+        return false;
+    }
+
+    // Best-effort update first line `session_meta.payload.source` in the rollout JSONL
+    // so a future Codex DB rebuild preserves interactive visibility.
+    let rp = Path::new(&rollout_path);
+    if rp.is_file() {
+        let _ = rewrite_codex_rollout_meta_source(rp, "cli");
+    }
+    true
+}
+
+fn rewrite_codex_rollout_meta_source(rollout_path: &Path, new_source: &str) -> Result<()> {
+    let raw = std::fs::read_to_string(rollout_path)?;
+    let Some((first_line, rest)) = raw.split_once('\n') else {
+        return Ok(());
+    };
+    let mut val: Value = serde_json::from_str(first_line)?;
+    if val.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return Ok(());
+    }
+    let Some(payload) = val.get_mut("payload").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if payload.get("source").and_then(Value::as_str) != Some("exec") {
+        return Ok(());
+    }
+    payload.insert("source".to_string(), Value::String(new_source.to_string()));
+    let updated_first = serde_json::to_string(&val)?;
+    let mut out = String::with_capacity(updated_first.len() + 1 + rest.len());
+    out.push_str(&updated_first);
+    out.push('\n');
+    out.push_str(rest);
+    std::fs::write(rollout_path, out)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,5 +741,52 @@ mod tests {
 
         let msgs = adapter.parse_messages(&file).unwrap();
         assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn promotes_codex_exec_thread_to_cli_in_db_and_rollout() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/12/19");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let rollout = sess_dir.join("rollout-2026-12-19-t1.jsonl");
+        std::fs::write(
+            &rollout,
+            concat!(
+                r#"{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{"id":"t1","source":"exec","cwd":"/tmp"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let db_path = tmp.path().join("state_5.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL, rollout_path TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, source, rollout_path) VALUES (?1, 'exec', ?2)",
+            ["t1", rollout.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert!(promote_codex_exec_thread_to_interactive_in(tmp.path(), "t1"));
+        // Calling a second time is a no-op
+        assert!(!promote_codex_exec_thread_to_interactive_in(tmp.path(), "t1"));
+
+        let conn = Connection::open(&db_path).unwrap();
+        let src: String = conn
+            .query_row("SELECT source FROM threads WHERE id = 't1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(src, "cli");
+
+        let content = std::fs::read_to_string(&rollout).unwrap();
+        let first: Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+        assert_eq!(first.pointer("/payload/source").and_then(Value::as_str), Some("cli"));
+        assert!(content.contains("\"user_message\""));
     }
 }

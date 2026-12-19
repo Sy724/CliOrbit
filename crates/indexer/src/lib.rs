@@ -693,7 +693,10 @@ impl SessionIndex {
                 s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)) AS eff_updated_at,
-                s.message_count + COALESCE(t.message_count, 0) AS eff_message_count,
+                CASE
+                    WHEN s.source = 'codex' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
+                    ELSE s.message_count + COALESCE(t.message_count, 0)
+                END AS eff_message_count,
                 s.input_tokens + COALESCE(t.input_tokens, 0),
                 s.output_tokens + COALESCE(t.output_tokens, 0),
                 s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),
@@ -728,7 +731,10 @@ impl SessionIndex {
                 s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)),
-                s.message_count + COALESCE(t.message_count, 0),
+                CASE
+                    WHEN s.source = 'codex' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
+                    ELSE s.message_count + COALESCE(t.message_count, 0)
+                END,
                 s.input_tokens + COALESCE(t.input_tokens, 0),
                 s.output_tokens + COALESCE(t.output_tokens, 0),
                 s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),

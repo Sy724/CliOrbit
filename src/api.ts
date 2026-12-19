@@ -16,6 +16,7 @@ import type {
   SessionSummary,
   SyncReport,
   TerminalApp,
+  TerminalInfo,
   TokenStatsReport,
   WorkspaceStat,
 } from "./types";
@@ -115,6 +116,13 @@ export const api = {
     }),
   setCloseToTray: (enabled: boolean) =>
     invoke<void>("set_close_to_tray", { enabled }),
+  terminalCreate: (id: string, cwd: string | null, cols: number, rows: number) =>
+    invoke<TerminalInfo>("terminal_create", { id, cwd, cols, rows }),
+  terminalWrite: (id: string, data: string) =>
+    invoke<void>("terminal_write", { id, data }),
+  terminalResize: (id: string, cols: number, rows: number) =>
+    invoke<void>("terminal_resize", { id, cols, rows }),
+  terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
 };
 
 export function formatTokens(n: number): string {

@@ -20,6 +20,10 @@ import { SessionList } from "./components/SessionList";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type ActiveTab } from "./components/Sidebar";
 import {
+  TerminalPanel,
+  type SessionTerminalStats,
+} from "./components/TerminalPanel";
+import {
   applyAppearance,
   loadSettings,
   resolveEffectiveTheme,
@@ -86,6 +90,19 @@ export default function App() {
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
+  const [terminalOpenBySession, setTerminalOpenBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const [terminalStatsBySession, setTerminalStatsBySession] = useState<
+    Record<string, SessionTerminalStats>
+  >({});
+  const [deletedTerminalSessionId, setDeletedTerminalSessionId] = useState<
+    string | null
+  >(null);
+  const [migratedTerminalSession, setMigratedTerminalSession] = useState<{
+    from: string;
+    to: string;
+  } | null>(null);
 
   const [statsDays, setStatsDays] = useState<number | null>(1);
   const [stats, setStats] = useState<TokenStatsReport | null>(null);
@@ -713,6 +730,13 @@ export default function App() {
     try {
       await api.deleteArchivedSession(target.id);
       setDeleteTarget(null);
+      setDeletedTerminalSessionId(target.id);
+      setTerminalOpenBySession((prev) => {
+        if (!(target.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
       const cur = stateRef.current;
       if (cur.selectedKey === target.id) {
         setSelectedKey(null);
@@ -848,6 +872,15 @@ export default function App() {
         });
 
         for (const item of completedToClean) {
+          if (item.oldKey !== item.sessionId) {
+            setMigratedTerminalSession({ from: item.oldKey, to: item.sessionId });
+            setTerminalOpenBySession((prev) => {
+              if (!(item.oldKey in prev)) return prev;
+              const next = { ...prev, [item.sessionId]: prev[item.oldKey] };
+              delete next[item.oldKey];
+              return next;
+            });
+          }
           if (cur.selectedKey === item.oldKey || cur.selectedKey === item.sessionId) {
             setSelectedKey(item.sessionId);
             void api.getSessionDetail(item.sessionId).then(setDetail);
@@ -1227,11 +1260,51 @@ export default function App() {
     };
   }, [selectedKey]);
 
+  const activeTerminalSessionKey =
+    detail?.summary.id ??
+    currentTurn?.resolvedSessionId ??
+    currentTurn?.key ??
+    (composeTarget
+      ? `compose:${composeTarget.source}:${composeTarget.workspacePath}`
+      : "workspace:default");
+
+  const activeTerminalSessionKeyRef = useRef(activeTerminalSessionKey);
+  activeTerminalSessionKeyRef.current = activeTerminalSessionKey;
+
+  const activeTerminalOpen = Boolean(
+    terminalOpenBySession[activeTerminalSessionKey]
+  );
+  const activeTerminalStats =
+    terminalStatsBySession[activeTerminalSessionKey] ?? {
+      total: 0,
+      running: 0,
+    };
+
+  const setActiveTerminalOpen = useCallback((open: boolean) => {
+    const key = activeTerminalSessionKeyRef.current;
+    setTerminalOpenBySession((prev) =>
+      prev[key] === open ? prev : { ...prev, [key]: open }
+    );
+  }, []);
+
+  const toggleActiveTerminal = useCallback(() => {
+    const key = activeTerminalSessionKeyRef.current;
+    setTerminalOpenBySession((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "`") {
+        e.preventDefault();
+        toggleActiveTerminal();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       const key = e.key.toLowerCase();
-      if (key === "b" && e.shiftKey) {
+      if (key === "j" && !e.shiftKey) {
+        e.preventDefault();
+        toggleActiveTerminal();
+      } else if (key === "b" && e.shiftKey) {
         e.preventDefault();
         setSettings((prev) => ({
           ...prev,
@@ -1253,7 +1326,14 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleActiveTerminal]);
+
+  const activeTerminalWorkspace =
+    detail?.summary.workspacePath ??
+    composeTarget?.workspacePath ??
+    currentTurn?.workspacePath ??
+    selectedWorkspace ??
+    null;
 
   const totalSessions = clis.reduce((acc, c) => acc + c.sessionCount, 0);
 
@@ -1375,61 +1455,87 @@ export default function App() {
             </>
           )}
 
-          <ConversationView
-            detail={detail}
-            activeTurn={currentTurn}
-            composeTarget={composeTarget}
-            loading={loadingDetail}
-            sidebarCollapsed={settings.sidebarCollapsed}
-            sessionListCollapsed={settings.sessionListCollapsed}
-            onExpandSidebar={() =>
-              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
-            }
-            onExpandSessionList={() =>
-              setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
-            }
-            selectedModel={selectedModel}
-            executionMode={executionMode}
-            reasoningEffort={reasoningEffort}
-            terminalApp={settings.terminalApp}
-            promptTemplates={settings.promptTemplates}
-            drawerWidth={settings.drawerWidth}
-            drawerPreviewWidth={settings.drawerPreviewWidth}
-            drawerTreeWidth={settings.drawerTreeWidth}
-            onChangeDrawerWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
-              )
-            }
-            onChangeDrawerPreviewWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerPreviewWidth === w
-                  ? prev
-                  : { ...prev, drawerPreviewWidth: w }
-              )
-            }
-            onChangeDrawerTreeWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerTreeWidth === w
-                  ? prev
-                  : { ...prev, drawerTreeWidth: w }
-              )
-            }
-            onChangeModel={setSelectedModel}
-            onChangeMode={setExecutionMode}
-            onChangeEffort={setReasoningEffort}
-            onSendFollowUp={handleSendFollowUp}
-            onStartComposedChat={handleStartComposedChat}
-            onCancelTurn={(id) => void handleCancelTurn(id)}
-            onRetryTurn={handleRetryTurn}
-            onDismissTurn={handleDismissTurn}
-            onTogglePin={(id) => void handleTogglePin(id)}
-            onToggleArchive={(id) => void handleToggleArchive(id)}
-            onRequestDelete={(session) => setDeleteTarget(session)}
-            onOpenNewChat={() => setShowNewChatModal(true)}
-            onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
-            onNotify={notify}
-          />
+          <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+            <ConversationView
+              detail={detail}
+              activeTurn={currentTurn}
+              composeTarget={composeTarget}
+              loading={loadingDetail}
+              sidebarCollapsed={settings.sidebarCollapsed}
+              sessionListCollapsed={settings.sessionListCollapsed}
+              onExpandSidebar={() =>
+                setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+              }
+              onExpandSessionList={() =>
+                setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
+              }
+              selectedModel={selectedModel}
+              executionMode={executionMode}
+              reasoningEffort={reasoningEffort}
+              terminalOpen={activeTerminalOpen}
+              terminalTabCount={activeTerminalStats.total}
+              terminalRunningCount={activeTerminalStats.running}
+              onToggleTerminal={toggleActiveTerminal}
+              promptTemplates={settings.promptTemplates}
+              drawerWidth={settings.drawerWidth}
+              drawerPreviewWidth={settings.drawerPreviewWidth}
+              drawerTreeWidth={settings.drawerTreeWidth}
+              onChangeDrawerWidth={(w) =>
+                setSettings((prev) =>
+                  prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
+                )
+              }
+              onChangeDrawerPreviewWidth={(w) =>
+                setSettings((prev) =>
+                  prev.drawerPreviewWidth === w
+                    ? prev
+                    : { ...prev, drawerPreviewWidth: w }
+                )
+              }
+              onChangeDrawerTreeWidth={(w) =>
+                setSettings((prev) =>
+                  prev.drawerTreeWidth === w
+                    ? prev
+                    : { ...prev, drawerTreeWidth: w }
+                )
+              }
+              onChangeModel={setSelectedModel}
+              onChangeMode={setExecutionMode}
+              onChangeEffort={setReasoningEffort}
+              onSendFollowUp={handleSendFollowUp}
+              onStartComposedChat={handleStartComposedChat}
+              onCancelTurn={(id) => void handleCancelTurn(id)}
+              onRetryTurn={handleRetryTurn}
+              onDismissTurn={handleDismissTurn}
+              onTogglePin={(id) => void handleTogglePin(id)}
+              onToggleArchive={(id) => void handleToggleArchive(id)}
+              onRequestDelete={(session) => setDeleteTarget(session)}
+              onOpenNewChat={() => setShowNewChatModal(true)}
+              onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
+              onNotify={notify}
+            />
+
+            <TerminalPanel
+              sessionKey={activeTerminalSessionKey}
+              open={activeTerminalOpen}
+              height={settings.terminalHeight}
+              workspacePath={activeTerminalWorkspace}
+              effectiveTheme={effectiveTheme}
+              deletedSessionId={deletedTerminalSessionId}
+              migratedSession={migratedTerminalSession}
+              onChangeHeight={(h) =>
+                setSettings((prev) =>
+                  prev.terminalHeight === h
+                    ? prev
+                    : { ...prev, terminalHeight: h }
+                )
+              }
+              onExpand={() => setActiveTerminalOpen(true)}
+              onCollapse={() => setActiveTerminalOpen(false)}
+              onStatsChange={setTerminalStatsBySession}
+              onNotify={notify}
+            />
+          </div>
         </>
       ) : (
         <Suspense

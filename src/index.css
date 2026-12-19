@@ -37,6 +37,13 @@
   }
 }
 
+.xterm {
+  height: 100%;
+}
+.xterm-viewport {
+  overflow-y: auto !important;
+}
+
 /* Light theme surface & text remap for crisp native macOS Light Mode */
 :root[data-theme="light"] {
   color-scheme: light;
@@ -60,15 +67,28 @@
 :root[data-theme="light"] .bg-zinc-900\/90,
 :root[data-theme="light"] .bg-zinc-900\/85,
 :root[data-theme="light"] .bg-zinc-900\/80,
+:root[data-theme="light"] .bg-zinc-900\/70,
 :root[data-theme="light"] .bg-zinc-900\/65,
+:root[data-theme="light"] .bg-zinc-900\/60,
 :root[data-theme="light"] .bg-zinc-900\/55,
 :root[data-theme="light"] .bg-zinc-900\/50,
+:root[data-theme="light"] .bg-zinc-900\/40,
 :root[data-theme="light"] .bg-zinc-900\/35 {
   background-color: #ffffff !important;
 }
-:root[data-theme="light"] .bg-zinc-800,
+:root[data-theme="light"] .bg-zinc-800\/70,
 :root[data-theme="light"] .bg-zinc-800\/80,
+:root[data-theme="light"] .bg-zinc-800\/90,
+:root[data-theme="light"] .hover\:bg-zinc-800\/30:hover,
+:root[data-theme="light"] .hover\:bg-zinc-800\/50:hover,
+:root[data-theme="light"] .hover\:bg-zinc-900\/60:hover {
+  background-color: #f4f4f5 !important;
+}
+:root[data-theme="light"] .bg-zinc-800,
+:root[data-theme="light"] .bg-zinc-700,
+:root[data-theme="light"] .hover\:bg-zinc-700:hover,
 :root[data-theme="light"] .hover\:bg-zinc-800:hover,
+:root[data-theme="light"] .hover\:bg-zinc-800\/80:hover,
 :root[data-theme="light"] .hover\:bg-zinc-900:hover,
 :root[data-theme="light"] .hover\:bg-zinc-900\/70:hover,
 :root[data-theme="light"] .hover\:bg-zinc-900\/80:hover {
@@ -86,33 +106,49 @@
 :root[data-theme="light"] .bg-purple-950\/15 {
   background-color: #faf5ff !important;
 }
+:root[data-theme="light"] .bg-rose-950\/20,
+:root[data-theme="light"] .bg-rose-950\/30 {
+  background-color: #fff1f2 !important;
+}
 :root[data-theme="light"] .border-zinc-800,
 :root[data-theme="light"] .border-zinc-800\/90,
 :root[data-theme="light"] .border-zinc-800\/80,
 :root[data-theme="light"] .border-zinc-800\/70,
 :root[data-theme="light"] .border-zinc-800\/60,
+:root[data-theme="light"] .border-zinc-800\/50,
 :root[data-theme="light"] .border-zinc-700,
 :root[data-theme="light"] .border-zinc-700\/90,
+:root[data-theme="light"] .border-zinc-700\/80,
 :root[data-theme="light"] .divide-zinc-800\/50 > :not(:last-child) {
   border-color: #e4e4e7 !important;
 }
+:root[data-theme="light"] .hover\:border-zinc-700:hover,
+:root[data-theme="light"] .hover\:border-zinc-600:hover {
+  border-color: #d4d4d8 !important;
+}
 :root[data-theme="light"] .text-zinc-50,
 :root[data-theme="light"] .text-zinc-100,
-:root[data-theme="light"] .text-zinc-200 {
+:root[data-theme="light"] .text-zinc-200,
+:root[data-theme="light"] .hover\:text-zinc-100:hover,
+:root[data-theme="light"] .hover\:text-zinc-200:hover {
   color: #18181b !important;
 }
-:root[data-theme="light"] .text-zinc-300 {
+:root[data-theme="light"] .text-zinc-300,
+:root[data-theme="light"] .hover\:text-zinc-300:hover {
   color: #27272a !important;
 }
 :root[data-theme="light"] .text-zinc-400 {
   color: #52525b !important;
 }
 :root[data-theme="light"] .text-zinc-500,
-:root[data-theme="light"] .text-zinc-600 {
+:root[data-theme="light"] .text-zinc-600,
+:root[data-theme="light"] .text-zinc-700 {
   color: #71717a !important;
 }
 :root[data-theme="light"] .text-indigo-200,
-:root[data-theme="light"] .text-indigo-300 {
+:root[data-theme="light"] .text-indigo-300,
+:root[data-theme="light"] .hover\:text-indigo-200:hover,
+:root[data-theme="light"] .hover\:text-indigo-300:hover {
   color: #3730a3 !important;
 }
 :root[data-theme="light"] .text-violet-300,
@@ -123,8 +159,14 @@
   color: #047857 !important;
 }
 :root[data-theme="light"] .text-amber-300,
-:root[data-theme="light"] .text-amber-300\/90 {
+:root[data-theme="light"] .text-amber-300\/90,
+:root[data-theme="light"] .text-amber-200\/90,
+:root[data-theme="light"] .hover\:text-amber-200:hover {
   color: #b45309 !important;
+}
+:root[data-theme="light"] .text-rose-200,
+:root[data-theme="light"] .text-rose-300 {
+  color: #be123c !important;
 }
 
 /* Markdown Typography */

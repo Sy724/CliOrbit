@@ -17,6 +17,22 @@ export interface CliModelOption {
 
 export type TerminalApp = "Terminal" | "iTerm" | "Ghostty" | "Warp" | "WezTerm";
 
+export interface TerminalInfo {
+  id: string;
+  shell: string;
+  cwd: string;
+}
+
+export interface TerminalOutputEvent {
+  id: string;
+  data: string;
+}
+
+export interface TerminalExitEvent {
+  id: string;
+  exitCode: number;
+}
+
 export interface PromptTemplate {
   id: string;
   trigger: string; // without leading slash, e.g. "review"

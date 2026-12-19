@@ -35,6 +35,7 @@ export interface AppSettings {
   drawerWidth: number;
   drawerPreviewWidth: number;
   drawerTreeWidth: number;
+  terminalHeight: number;
 }
 
 const STORAGE_KEY = "cli-orbit-settings-v1";
@@ -96,6 +97,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   drawerWidth: 320,
   drawerPreviewWidth: 680,
   drawerTreeWidth: 230,
+  terminalHeight: 240,
 };
 
 export function loadSettings(): AppSettings {
@@ -141,6 +143,12 @@ export function loadSettings(): AppSettings {
         parsed.drawerTreeWidth <= 420
           ? parsed.drawerTreeWidth
           : DEFAULT_SETTINGS.drawerTreeWidth,
+      terminalHeight:
+        typeof parsed.terminalHeight === "number" &&
+        parsed.terminalHeight >= 140 &&
+        parsed.terminalHeight <= 600
+          ? parsed.terminalHeight
+          : DEFAULT_SETTINGS.terminalHeight,
     };
   } catch {
     return DEFAULT_SETTINGS;

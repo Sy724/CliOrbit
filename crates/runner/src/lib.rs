@@ -52,6 +52,39 @@ pub fn agy_cli_has_trajectory_in(cli_root: &Path, native_id: &str) -> bool {
     false
 }
 
+/// Returns true if another process (e.g. VS Code Codex extension or Desktop app)
+/// currently holds the exclusive OS writer lock on `~/.codex/thread-writer-locks/<native_id>.lock`.
+pub fn codex_thread_has_active_writer(native_id: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    codex_thread_has_active_writer_in(&home.join(".codex"), native_id)
+}
+
+pub fn codex_thread_has_active_writer_in(codex_root: &Path, native_id: &str) -> bool {
+    let id = native_id.trim();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        return false;
+    }
+    let lock_path = codex_root
+        .join("thread-writer-locks")
+        .join(format!("{id}.lock"));
+    if !lock_path.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(&lock_path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExecutionMode {
@@ -94,6 +127,8 @@ pub struct ChatRequest {
     pub execution_mode: ExecutionMode,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
+    #[serde(default)]
+    pub fork_session: bool,
     pub prompt: String,
 }
 
@@ -270,10 +305,16 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
             };
 
             if let Some(id) = native_id {
-                args.push("resume".to_string());
-                args.push("--json".to_string());
-                args.push("--all".to_string());
-                args.push("--skip-git-repo-check".to_string());
+                if req.fork_session {
+                    args.push("fork".to_string());
+                    args.push("--json".to_string());
+                    args.push("--skip-git-repo-check".to_string());
+                } else {
+                    args.push("resume".to_string());
+                    args.push("--json".to_string());
+                    args.push("--all".to_string());
+                    args.push("--skip-git-repo-check".to_string());
+                }
                 if req.execution_mode == ExecutionMode::Auto {
                     args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
                 }
@@ -751,6 +792,7 @@ impl ChatManager {
         let stderr = child.stderr.take();
 
         let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let req_source = req.source;
         let stderr_task = stderr.map(|err_pipe| {
             let emit_err = emit.clone();
             let run_id = req.run_id.clone();
@@ -759,22 +801,34 @@ impl ChatManager {
                 let mut reader = BufReader::new(err_pipe).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     let trimmed = line.trim().to_string();
-                    if !trimmed.is_empty() {
-                        if let Ok(mut g) = buf.lock() {
-                            if g.len() < 40 {
-                                g.push(trimmed.clone());
-                            }
-                        }
-                        emit_err(ChatStreamEvent::StderrLine {
-                            run_id: run_id.clone(),
-                            line: trimmed,
-                        });
+                    if trimmed.is_empty() {
+                        continue;
                     }
+                    // Codex prints this informational line whenever stdin is non-TTY (/dev/null)
+                    if req_source == CliSource::Codex
+                        && trimmed == "Reading additional input from stdin. Close stdin to start the turn."
+                    {
+                        continue;
+                    }
+                    if let Ok(mut g) = buf.lock() {
+                        if g.len() < 40 {
+                            g.push(trimmed.clone());
+                        }
+                    }
+                    emit_err(ChatStreamEvent::StderrLine {
+                        run_id: run_id.clone(),
+                        line: trimmed,
+                    });
                 }
             })
         });
 
-        let mut parse_state = StreamParseState::new(req.source, req.native_session_id.clone());
+        let initial_native_id = if req.fork_session {
+            None
+        } else {
+            req.native_session_id.clone()
+        };
+        let mut parse_state = StreamParseState::new(req.source, initial_native_id);
         let mut cancelled = false;
 
         if let Some(out_pipe) = stdout {
@@ -861,6 +915,7 @@ mod tests {
             model: Some("sonnet".into()),
             execution_mode: ExecutionMode::AcceptEdits,
             reasoning_effort: ReasoningEffort::High,
+            fork_session: false,
             prompt: "hello".into(),
         };
         let c = build_cli_command(&req_claude);
@@ -879,12 +934,34 @@ mod tests {
             model: Some("gpt-5.4".into()),
             execution_mode: ExecutionMode::Plan,
             reasoning_effort: ReasoningEffort::Xhigh,
+            fork_session: false,
             prompt: "hi".into(),
         };
         let cx = build_cli_command(&req_codex);
         assert!(cx.args.contains(&"-s".to_string()));
         assert!(cx.args.contains(&"read-only".to_string()));
         assert!(cx.args.contains(&"model_reasoning_effort=xhigh".to_string()));
+
+        let req_codex_fork = ChatRequest {
+            run_id: "r2b".into(),
+            source: CliSource::Codex,
+            native_session_id: Some("01a28a6f-f5f4-7120-811f-65709add5e6b".into()),
+            workspace_path: None,
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: true,
+            prompt: "continue".into(),
+        };
+        let cxf = build_cli_command(&req_codex_fork);
+        assert_eq!(cxf.args[0], "exec");
+        assert_eq!(cxf.args[1], "fork");
+        assert!(!cxf.args.contains(&"--all".to_string()));
+        assert!(cxf.args.contains(&"--json".to_string()));
+        assert_eq!(
+            cxf.args.last().map(String::as_str),
+            Some("continue")
+        );
 
         let req_agy = ChatRequest {
             run_id: "r3".into(),
@@ -894,6 +971,7 @@ mod tests {
             model: Some("gemini-4-neon".into()),
             execution_mode: ExecutionMode::Auto,
             reasoning_effort: ReasoningEffort::Medium,
+            fork_session: false,
             prompt: "你好".into(),
         };
         let ag = build_cli_command(&req_agy);
@@ -924,5 +1002,21 @@ mod tests {
         assert!(agy_cli_has_trajectory_in(&tmp, "cli-conv-1"));
         assert!(!agy_cli_has_trajectory_in(&tmp, "desktop-only-conv"));
         let _ = std::fs::remove_dir_all(&tmp);
+
+        let codex_tmp = std::env::temp_dir().join(format!(
+            "cli-orbit-codex-lock-test-{}",
+            std::process::id()
+        ));
+        let lock_dir = codex_tmp.join("thread-writer-locks");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let lock_file_path = lock_dir.join("thread-1.lock");
+        let holder = std::fs::File::create(&lock_file_path).unwrap();
+        assert!(!codex_thread_has_active_writer_in(&codex_tmp, "thread-1"));
+        holder.lock().unwrap();
+        assert!(codex_thread_has_active_writer_in(&codex_tmp, "thread-1"));
+        holder.unlock().unwrap();
+        drop(holder);
+        assert!(!codex_thread_has_active_writer_in(&codex_tmp, "thread-1"));
+        let _ = std::fs::remove_dir_all(&codex_tmp);
     }
 }

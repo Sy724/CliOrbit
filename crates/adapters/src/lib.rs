@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 pub use agy::AgyAdapter;
 pub use claude::ClaudeAdapter;
-pub use codex::CodexAdapter;
+pub use codex::{
+    promote_codex_exec_thread_to_interactive, promote_codex_exec_thread_to_interactive_in,
+    CodexAdapter,
+};
 
 pub fn default_adapters() -> Vec<Arc<dyn CliAdapter>> {
     vec![

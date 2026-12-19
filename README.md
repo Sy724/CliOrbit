@@ -14,7 +14,7 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
-[核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [快捷键](#-快捷键) · [架构设计](#-架构设计) · [快速开始](#-快速开始) · [隐私说明](#-本地优先与隐私)
+[核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [本地安装](#-本地构建与安装) · [使用教程](#-使用教程) · [快捷键](#-快捷键) · [架构设计](#-架构设计) · [隐私说明](#-本地优先与隐私)
 
 </div>
 
@@ -143,37 +143,116 @@ CliOrbit/
 
 ---
 
-## 🚀 快速开始
+## 🚀 本地构建与安装
 
-### 环境要求
+> **说明**：本项目为纯开源本地工具，未采购 Apple Developer 商业签名与公证证书，因此**统一推荐通过源码在本地构建安装**——既无需处理 macOS Gatekeeper 拦截，也能确保运行代码 100% 透明可控。
 
-- **操作系统**：macOS 12+（Apple Silicon / Intel）
-- **工具链**：
-  - [Rust](https://www.rust-lang.org/tools/install)（建议最新 stable）
-  - [Node.js](https://nodejs.org/) 20+ 与 [pnpm](https://pnpm.io/) 9+
-  - Xcode Command Line Tools（`xcode-select --install`）
-- 至少安装一个本机 AI CLI（如 `claude`、`codex` 或 `agy`）即可体验完整会话同步与对话功能。
+### 1. 准备基础环境
 
-### 本地开发与打包
+仅需一次性安装以下工具（macOS 12+，支持 Apple Silicon 与 Intel）：
 
 ```bash
-# 1. 克隆仓库
+# 1) Xcode 命令行工具（如已安装可跳过）
+xcode-select --install
+
+# 2) Rust 工具链（如未安装）
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+# 3) Node.js 20+ 与 pnpm（推荐使用 Homebrew）
+brew install node pnpm
+```
+
+> 请确保本机至少安装并登录了一个支持的 AI CLI（如 `claude`、`codex` 或 `agy`），CliOrbit 会直接复用你本机的 CLI 与登录态。
+
+### 2. 克隆源码并构建安装包
+
+```bash
+# 克隆仓库
 git clone https://github.com/Sy724/CliOrbit.git
 cd CliOrbit
 
-# 2. 安装前端依赖
+# 安装前端依赖
 pnpm install
 
-# 3. 启动本地开发模式（热重载）
-pnpm tauri dev
-
-# 4. 构建 macOS 生产安装包（.app / .dmg）
+# 构建 macOS 正式版应用（首次编译 Rust 依赖约需 1~3 分钟）
 pnpm tauri build
 ```
 
-### 运行测试与质量检查
+构建完成后，会在以下目录生成安装包：
+
+- **DMG 安装镜像**：`src-tauri/target/release/bundle/dmg/CliOrbit_*.dmg`
+- **应用本体**：`src-tauri/target/release/bundle/macos/CliOrbit.app`
+
+### 3. 安装到「应用程序」
+
+任选其一即可：
+
+- **方式一（推荐）**：双击生成的 `CliOrbit_*.dmg`，将 `CliOrbit` 图标拖入 `Applications` 文件夹；
+- **方式二（命令行一键拷贝）**：
+  ```bash
+  rm -rf /Applications/CliOrbit.app
+  cp -R src-tauri/target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
+  open /Applications/CliOrbit.app
+  ```
+
+> 若将构建好的 `.app` 拷贝到另一台 Mac 上运行时遇到 macOS 提示“无法验证开发者”或“应用已损坏”，执行一次解除隔离属性即可：
+> ```bash
+> xattr -cr /Applications/CliOrbit.app
+> ```
+
+### 4. 日常更新版本
+
+拉取最新代码并重新构建覆盖 `/Applications/CliOrbit.app` 即可，**本地索引、置顶/归档记录与偏好设置不会丢失**：
 
 ```bash
+cd CliOrbit
+git pull
+pnpm install
+pnpm tauri build
+rm -rf /Applications/CliOrbit.app
+cp -R src-tauri/target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
+```
+
+---
+
+## 📖 使用教程
+
+### 1. 首次启动与环境探测
+- 打开 **CliOrbit** 后，应用会自动扫描本机已安装的 AI CLI 与历史对话记录（首次同步仅需数秒，之后由 macOS `FSEvents` 后台实时增量更新）。
+- 点击左侧「CLI 来源」旁的 **`环境 (N)`** 按钮，可查看所有探测到的 CLI 路径、版本与状态；顶部工具栏支持一键切换中英文、手动重新扫描与打开设置。
+
+### 2. 浏览、检索与管理会话
+- **多维筛选**：通过左侧栏按 **全部会话 / 已置顶 / 已归档 / CLI 来源 / 项目目录** 快速过滤；也可点击「项目目录 → 添加」手动收藏常用本地项目。
+- **全文检索**：按 `⌘K` 聚焦搜索框，支持跨全部 CLI 的中英文全文搜索。
+- **轮次导航**：长对话左侧自带**对话轮次导航条**，悬停预览每轮提问摘要，点击直达对应轮次。
+- **置顶 / 归档 / 清理**：悬停会话条目或使用对话顶部按钮可置顶、归档；进入「已归档会话」后支持还原或**永久删除**本地原始会话文件（带二次确认弹窗）。
+
+### 3. 发起对话与多会话并行
+- 点击左侧 **`新建对话`** 或会话列表顶部的快捷新建按钮，选择 CLI、项目目录、模型、思考深度与执行权限模式即可开始。
+- 在任意已有会话底部输入框直接发消息即可续聊；输入 `/` 可呼出快捷 Prompt 模板（可在「设置」中自定义增删）。
+- **多任务并行**：发送后无需原地等待，可直接切换到其他会话继续发起新任务；运行中的会话会在列表显示「生成中」状态。
+- **实时观测运行状态**：等待模型输出期间，流式卡片会实时显示当前阶段（思考中 / 执行工具 / 输出中）、耗时计时器与最近工具步骤，点击右上角 **`运行详情`** 可展开完整时间线日志；历史回复也可通过 **`运行过程 · N 步`** 按单轮展开查看。
+- **跨 CLI 接力（转交）**：点击会话顶部 **`转交`** 按钮，自动提炼当前对话上下文与改动文件，一键交给另一个 CLI 继续处理。
+
+### 4. 使用会话内置终端与代码/Git 抽屉
+- **内置真终端**：点击对话顶部 **`终端`** 按钮（或按 `⌃\`` / `⌘J`），底部弹出与**当前会话绑定**的多标签交互式终端（自动位于当前项目目录）。点击面板右上角向下箭头可**收起终端并保持后台进程运行**（底部会显示紧凑展开条，顶部按钮带绿色运行角标），点标签上的 `×` 才会关闭进程。
+- **查看改动与代码预览**：点击任意 Assistant 回复或顶部的 **`文件`** 按钮，右侧抽屉自动展示本轮文件改动 Diff 与完整项目文件树，支持源码高亮预览和一键在 VS Code / Cursor / Finder 中打开。
+- **Git 操作**：点击顶部 **`Git`** 按钮可查看工作区变更、逐文件 Diff、切换/新建分支，并直接完成 Commit、Pull 与 Push。
+
+### 5. Token 统计与个性化设置
+- 切换到左侧 **`Token 统计`** 标签，可按今日 / 7 天 / 30 天 / 90 天 / 全部查看总消耗、估算 API 费用、缓存命中率以及按 CLI / 模型 / 项目的分布图表；macOS 顶部菜单栏托盘同步实时展示今日消耗。
+- 点击左侧顶部齿轮打开 **`设置`**，可配置主题（深色 / 浅色 / 跟随系统）、字号与字体、默认权限模式、关闭窗口最小化到托盘、开机自启以及自定义 Prompt 模板。
+- 左侧面板与会话列表支持随时折叠（`⌘B` / `⌘⇧B`）与拖拽调宽，小屏笔记本也能获得宽敞的对话与终端空间。
+
+---
+
+## 🛠 本地开发与测试
+
+```bash
+# 启动开发模式（前后端热重载）
+pnpm tauri dev
+
 # 运行全部 Rust Workspace 单元测试
 cargo test --workspace
 
@@ -199,7 +278,7 @@ pnpm build
 - [ ] 支持更多 CLI 适配器（Gemini CLI、OpenCode、Aider 等完整会话读写）
 - [ ] 支持对话标签分类与自定义分组
 - [ ] 内置终端支持快捷粘贴/发送选中代码块与恢复命令
-- [ ] GitHub Actions 自动构建与 macOS Release 分发
+- [ ] 一键本地构建与安装脚本（`scripts/install.sh`）
 
 ---
 

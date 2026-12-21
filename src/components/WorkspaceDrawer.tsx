@@ -61,6 +61,8 @@ interface WorkspaceDrawerProps {
   selectedTurnNumber: number | null;
   focusTurnChangesTick?: number;
   previewTarget: FilePreviewTarget | null;
+  /** Max drawer width that still leaves room for the chat area. */
+  maxWidth: number;
   drawerWidth: number;
   drawerPreviewWidth: number;
   drawerTreeWidth: number;
@@ -111,6 +113,7 @@ export function WorkspaceDrawer({
   selectedTurnNumber,
   focusTurnChangesTick,
   previewTarget,
+  maxWidth,
   drawerWidth,
   drawerPreviewWidth,
   drawerTreeWidth,
@@ -619,6 +622,7 @@ export function WorkspaceDrawer({
     }
   };
 
+  const maxDrawer = Math.max(320, Math.floor(maxWidth));
   const isSplitPreview = tab === "files" && previewTarget !== null;
   const prevSplitPreviewRef = useRef(isSplitPreview);
   const MIN_PREVIEW_PANE_WIDTH = 220;
@@ -636,7 +640,7 @@ export function WorkspaceDrawer({
       }
       const maxViewportDrawer = Math.min(
         1400,
-        Math.max(680, window.innerWidth - 360)
+        maxDrawer
       );
       const minNeededTotal = Math.min(
         maxViewportDrawer,
@@ -662,14 +666,17 @@ export function WorkspaceDrawer({
       ? drawerWidth
       : drawerTreeWidth;
   const minTotalForTree = Math.min(
-    Math.max(680, window.innerWidth - 360),
+    maxDrawer,
     effectiveTreeWidth + IDEAL_PREVIEW_PANE_WIDTH
   );
-  const activeDrawerWidth = isSplitPreview
-    ? !prevSplitPreviewRef.current
-      ? Math.max(drawerPreviewWidth, minTotalForTree)
-      : drawerPreviewWidth
-    : drawerWidth;
+  const activeDrawerWidth = Math.min(
+    maxDrawer,
+    isSplitPreview
+      ? !prevSplitPreviewRef.current
+        ? Math.max(drawerPreviewWidth, minTotalForTree)
+        : drawerPreviewWidth
+      : drawerWidth
+  );
   const clampedTreeWidth = Math.min(
     effectiveTreeWidth,
     Math.max(160, activeDrawerWidth - MIN_PREVIEW_PANE_WIDTH)
@@ -683,11 +690,8 @@ export function WorkspaceDrawer({
           dragStartWidthRef.current = activeDrawerWidth;
         }}
         onDragMove={(dx) => {
-          const maxAllowed = Math.max(
-            isSplitPreview ? 460 : 320,
-            window.innerWidth - 360
-          );
-          const minAllowed = isSplitPreview ? 420 : 240;
+          const maxAllowed = maxDrawer;
+          const minAllowed = Math.min(maxDrawer, isSplitPreview ? 420 : 240);
           const next = Math.round(
             Math.max(
               minAllowed,
@@ -718,7 +722,7 @@ export function WorkspaceDrawer({
       />
       <aside
         style={{ width: activeDrawerWidth }}
-        className="flex h-full shrink-0 flex-col border-l border-zinc-800/80 bg-zinc-950/90"
+        className="flex h-full min-w-0 shrink-0 flex-col border-l border-zinc-800/80 bg-zinc-950/90"
       >
       {/* Top Drawer Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
@@ -745,7 +749,7 @@ export function WorkspaceDrawer({
             <GitBranch className="h-3.5 w-3.5" />
             {t("drawer.tabGit")}
             {gitInfo?.isRepo && gitInfo.files.length > 0 && (
-              <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-400">
+              <span className="rounded bg-amber-500/20 px-1 text-micro text-amber-400">
                 {gitInfo.files.length}
               </span>
             )}
@@ -775,7 +779,7 @@ export function WorkspaceDrawer({
             }`}
           >
             {/* Mode Switcher: 项目目录 vs 本会话改动 */}
-            <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800/70 px-2.5 py-1.5 text-[11px]">
+            <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800/70 px-2.5 py-1.5 text-caption">
               <button
                 onClick={() => setTreeMode("workspace")}
                 className={`inline-flex flex-1 items-center justify-center gap-1 rounded-md py-1 font-medium transition ${
@@ -824,7 +828,7 @@ export function WorkspaceDrawer({
                       const picked = await api.pickDirectory();
                       if (picked) setActiveRoot(picked);
                     }}
-                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
                   >
                     {t("drawer.pickWorkspaceBtn")}
                   </button>
@@ -835,7 +839,7 @@ export function WorkspaceDrawer({
               <div className="flex flex-1 flex-col overflow-hidden">
                 {turns.length > 0 && (
                   <div className="shrink-0 space-y-1.5 border-b border-zinc-800/60 bg-zinc-900/35 px-2.5 py-2">
-                    <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                    <div className="flex items-center justify-between gap-1 text-micro">
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => setSessionScope("turn")}
@@ -871,7 +875,7 @@ export function WorkspaceDrawer({
                           >
                             <ChevronLeft className="h-3 w-3" />
                           </button>
-                          <span className="font-mono text-[10px] text-zinc-300">
+                          <span className="font-mono text-micro text-zinc-300">
                             #{activeTurnObj.turnNumber}/{turns.length}
                           </span>
                           <button
@@ -891,7 +895,7 @@ export function WorkspaceDrawer({
                     {sessionScope === "turn" && activeTurnObj && (
                       <p
                         title={activeTurnObj.userPrompt}
-                        className="line-clamp-2 text-[11px] leading-snug text-zinc-400"
+                        className="line-clamp-2 text-caption leading-snug text-zinc-400"
                       >
                         {activeTurnObj.userPrompt}
                       </p>
@@ -955,7 +959,7 @@ export function WorkspaceDrawer({
                 <div className="flex min-w-0 items-center gap-1.5">
                   {selectedTurnChange && actionBadge(selectedTurnChange.action) && (
                     <span
-                      className={`shrink-0 rounded px-1 font-mono text-[10px] font-semibold ${
+                      className={`shrink-0 rounded px-1 font-mono text-micro font-semibold ${
                         actionBadge(selectedTurnChange.action)!.cls
                       }`}
                     >
@@ -977,7 +981,7 @@ export function WorkspaceDrawer({
 
                 <div className="flex shrink-0 items-center gap-1">
                   {selectedTurnChange && selectedTurnChange.hunks.length > 0 && (
-                    <div className="mr-1 flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-[10.5px]">
+                    <div className="mr-1 flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-micro">
                       <button
                         onClick={() => setPreviewView("diff")}
                         className={`rounded px-1.5 py-0.5 transition ${
@@ -1096,7 +1100,7 @@ export function WorkspaceDrawer({
                     onClick={() =>
                       void api.openInEditor(previewTarget.path, "vscode")
                     }
-                    className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:border-indigo-500/50 hover:text-indigo-300"
+                    className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-micro text-zinc-300 hover:border-indigo-500/50 hover:text-indigo-300"
                   >
                     VS Code
                   </button>
@@ -1119,7 +1123,7 @@ export function WorkspaceDrawer({
 
               {/* In-File Search Bar */}
               {findOpen && (
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800/70 bg-zinc-900/70 px-2.5 py-1.5 text-[11px]">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800/70 bg-zinc-900/70 px-2.5 py-1.5 text-caption">
                   <div className="relative flex min-w-[140px] flex-1 items-center">
                     <Search className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500" />
                     <input
@@ -1138,7 +1142,7 @@ export function WorkspaceDrawer({
                         }
                       }}
                       placeholder={t("drawer.previewFindPlaceholder")}
-                      className={`h-7 w-full rounded-md border bg-zinc-950/90 pr-6 pl-6.5 font-mono text-[11.5px] text-zinc-100 placeholder-zinc-500 outline-none transition ${
+                      className={`h-7 w-full rounded-md border bg-zinc-950/90 pr-6 pl-6.5 font-mono text-caption text-zinc-100 placeholder-zinc-500 outline-none transition ${
                         previewSearch.regexError
                           ? "border-rose-500/70 focus:border-rose-500"
                           : "border-zinc-800 focus:border-indigo-500/60"
@@ -1163,7 +1167,7 @@ export function WorkspaceDrawer({
                     type="button"
                     onClick={() => setFindCaseSensitive((v) => !v)}
                     title={t("drawer.previewFindCaseTooltip")}
-                    className={`h-7 rounded-md border px-1.5 font-mono text-[10.5px] font-semibold transition ${
+                    className={`h-7 rounded-md border px-1.5 font-mono text-micro font-semibold transition ${
                       findCaseSensitive
                         ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
                         : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
@@ -1175,7 +1179,7 @@ export function WorkspaceDrawer({
                     type="button"
                     onClick={() => setFindRegex((v) => !v)}
                     title={t("drawer.previewFindRegexTooltip")}
-                    className={`h-7 rounded-md border px-1.5 font-mono text-[10.5px] font-semibold transition ${
+                    className={`h-7 rounded-md border px-1.5 font-mono text-micro font-semibold transition ${
                       findRegex
                         ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
                         : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
@@ -1185,7 +1189,7 @@ export function WorkspaceDrawer({
                   </button>
 
                   <span
-                    className={`min-w-[56px] text-center font-mono text-[10.5px] ${
+                    className={`min-w-[56px] text-center font-mono text-micro ${
                       previewSearch.regexError || (findQuery && totalMatches === 0)
                         ? "text-rose-400"
                         : "text-zinc-400"
@@ -1257,7 +1261,7 @@ export function WorkspaceDrawer({
                         <button
                           type="button"
                           onClick={() => toggleCollapseHunk(hIdx)}
-                          className="flex w-full items-center justify-between border-b border-zinc-800/70 bg-zinc-900/60 px-2.5 py-1 text-left text-[10px] text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-200"
+                          className="flex w-full items-center justify-between border-b border-zinc-800/70 bg-zinc-900/60 px-2.5 py-1 text-left text-micro text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-200"
                         >
                           <span className="flex items-center gap-1.5">
                             {isHunkCollapsed ? (
@@ -1269,7 +1273,7 @@ export function WorkspaceDrawer({
                               ? `Hunk #${hIdx + 1}`
                               : `改动块 #${hIdx + 1}`}
                           </span>
-                          <span className="flex items-center gap-1.5 font-mono text-[10px]">
+                          <span className="flex items-center gap-1.5 font-mono text-micro">
                             {removedLines.length > 0 && (
                               <span className="text-rose-400">
                                 -{removedLines.length}
@@ -1519,7 +1523,7 @@ export function WorkspaceDrawer({
                                 type="button"
                                 onClick={() => toggleFoldLine(idx)}
                                 title={t("drawer.previewUnfoldLineTooltip")}
-                                className="ml-2 shrink-0 rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 py-0 text-[10px] leading-4 text-zinc-300 transition hover:border-indigo-500/60 hover:bg-indigo-500/20 hover:text-indigo-200"
+                                className="ml-2 shrink-0 rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 py-0 text-micro leading-4 text-zinc-300 transition hover:border-indigo-500/60 hover:bg-indigo-500/20 hover:text-indigo-200"
                               >
                                 ⋯{" "}
                                 {t("drawer.previewFoldedLines", {
@@ -1531,7 +1535,7 @@ export function WorkspaceDrawer({
                         );
                       })}
                       {preview.truncated && (
-                        <div className="mt-2 border-t border-zinc-800 px-4 py-2 text-[11px] text-zinc-500">
+                        <div className="mt-2 border-t border-zinc-800 px-4 py-2 text-caption text-zinc-500">
                           {locale === "en"
                             ? `Large file (${(preview.totalBytes / 1024).toFixed(1)} KB) — showing first 200 KB.`
                             : `文件较大（${(preview.totalBytes / 1024).toFixed(1)} KB），仅预览前 200 KB。`}
@@ -1559,7 +1563,7 @@ export function WorkspaceDrawer({
             <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-zinc-500">
               <GitBranch className="h-6 w-6 text-zinc-700" />
               <p>{t("drawer.gitNotRepo")}</p>
-              <span className="max-w-full truncate font-mono text-[10px] text-zinc-600">
+              <span className="max-w-full truncate font-mono text-micro text-zinc-600">
                 {activeRoot}
               </span>
             </div>
@@ -1598,7 +1602,7 @@ export function WorkspaceDrawer({
 
                 {branchMenuOpen && (
                   <div className="mt-2.5 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-2">
-                    <div className="px-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                    <div className="px-1 text-micro font-medium uppercase tracking-wider text-zinc-500">
                       {t("drawer.gitBranchesTitle", {
                         count: gitInfo.branches.length,
                       })}
@@ -1612,7 +1616,7 @@ export function WorkspaceDrawer({
                             type="button"
                             disabled={busyAction !== null}
                             onClick={() => void handleSwitchBranch(br, false)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left font-mono text-[11.5px] transition ${
+                            className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left font-mono text-caption transition ${
                               isCurrent
                                 ? "bg-emerald-500/15 text-emerald-300"
                                 : "text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100"
@@ -1638,7 +1642,7 @@ export function WorkspaceDrawer({
                           }
                         }}
                         placeholder={t("drawer.gitNewBranchPlaceholder")}
-                        className="h-7 min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 font-mono text-[11px] text-zinc-100 placeholder-zinc-600 outline-none focus:border-emerald-500/60"
+                        className="h-7 min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 font-mono text-caption text-zinc-100 placeholder-zinc-600 outline-none focus:border-emerald-500/60"
                       />
                       <button
                         type="button"
@@ -1647,7 +1651,7 @@ export function WorkspaceDrawer({
                           void handleSwitchBranch(newBranchName, true)
                         }
                         title={t("drawer.gitCreateBranchBtn")}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-emerald-500/20 px-2 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/30 disabled:opacity-40"
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-emerald-500/20 px-2 text-caption font-medium text-emerald-300 transition hover:bg-emerald-500/30 disabled:opacity-40"
                       >
                         <Plus className="h-3 w-3" />
                       </button>
@@ -1659,7 +1663,7 @@ export function WorkspaceDrawer({
                   <button
                     onClick={() => void handlePull()}
                     disabled={busyAction !== null}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 text-caption text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <ArrowDownToLine className="h-3 w-3" />
                     {t("drawer.gitPull")}
@@ -1668,7 +1672,7 @@ export function WorkspaceDrawer({
                   <button
                     onClick={() => void handlePush()}
                     disabled={busyAction !== null}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 text-caption text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <ArrowUpFromLine className="h-3 w-3" />
                     {t("drawer.gitPush")}
@@ -1678,14 +1682,14 @@ export function WorkspaceDrawer({
               </div>
 
               <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                <div className="mb-1.5 flex items-center justify-between text-caption font-medium text-zinc-400">
                   <span>
                     {t("drawer.gitChangedFiles", {
                       count: gitInfo.files.length,
                     })}
                   </span>
                   {gitInfo.files.length > 0 && (
-                    <span className="text-[10px] text-zinc-500">
+                    <span className="text-micro text-zinc-500">
                       {locale === "en" ? "Click to diff" : "点击查看 Diff"}
                     </span>
                   )}
@@ -1709,14 +1713,14 @@ export function WorkspaceDrawer({
                         <div key={f.path}>
                           <button
                             onClick={() => void handleSelectFileDiff(f)}
-                            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${
+                            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-caption transition ${
                               active
                                 ? "bg-zinc-800 text-zinc-100"
                                 : "text-zinc-300 hover:bg-zinc-900"
                             }`}
                           >
                             <span
-                              className={`w-5 shrink-0 rounded text-center font-mono text-[10px] font-semibold ${badgeColor}`}
+                              className={`w-5 shrink-0 rounded text-center font-mono text-micro font-semibold ${badgeColor}`}
                             >
                               {f.status}
                             </span>
@@ -1724,7 +1728,7 @@ export function WorkspaceDrawer({
                           </button>
 
                           {active && (
-                            <div className="mt-1 max-h-60 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 font-mono text-[10.5px] leading-relaxed">
+                            <div className="mt-1 max-h-60 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 font-mono text-micro leading-relaxed">
                               {loadingDiff ? (
                                 <span className="text-zinc-500">
                                   {t("drawer.gitDiffLoading")}
@@ -1780,7 +1784,7 @@ export function WorkspaceDrawer({
 
               {gitInfo.recentCommits.length > 0 && (
                 <div>
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-caption font-medium text-zinc-400">
                     <GitCommitHorizontal className="h-3.5 w-3.5" />
                     {locale === "en" ? "Recent Commits" : "最近提交"}
                   </div>
@@ -1790,10 +1794,10 @@ export function WorkspaceDrawer({
                         key={c.hash}
                         className="rounded-lg border border-zinc-800/60 bg-zinc-900/40 px-2.5 py-1.5"
                       >
-                        <div className="line-clamp-1 text-[11.5px] text-zinc-200">
+                        <div className="line-clamp-1 text-caption text-zinc-200">
                           {c.subject}
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                        <div className="mt-0.5 flex items-center justify-between font-mono text-micro text-zinc-500">
                           <span>{c.hash}</span>
                           <span>{c.relativeTime}</span>
                         </div>

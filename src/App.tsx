@@ -7,6 +7,10 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  CollapsiblePanel,
+  SIDEBAR_WIDTH,
+} from "./components/CollapsiblePanel";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
 import { api, SOURCE_META } from "./api";
@@ -52,6 +56,29 @@ const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  // Enable width transitions only briefly around collapse toggles so that
+  // drag-resizing the session list stays instant.
+  const [layoutAnimating, setLayoutAnimating] = useState(false);
+  const layoutFirstRunRef = useRef(true);
+  useEffect(() => {
+    if (layoutFirstRunRef.current) {
+      layoutFirstRunRef.current = false;
+      return;
+    }
+    setLayoutAnimating(true);
+    const timer = window.setTimeout(() => setLayoutAnimating(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [settings.sidebarCollapsed, settings.sessionListCollapsed]);
+  useEffect(() => {
+    const on = () => document.body.classList.remove("window-blurred");
+    const off = () => document.body.classList.add("window-blurred");
+    window.addEventListener("focus", on);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("focus", on);
+      window.removeEventListener("blur", off);
+    };
+  }, []);
   const [effectiveTheme, setEffectiveTheme] = useState<"dark" | "light">(() =>
     resolveEffectiveTheme(loadSettings().theme)
   );
@@ -63,6 +90,21 @@ export default function App() {
     useState<ReasoningEffort>("default");
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("sessions");
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // Leave at least MIN_CHAT_WIDTH for the conversation next to the drawer.
+  const MIN_CHAT_WIDTH = 380;
+  const drawerMaxWidth =
+    viewportWidth -
+    (settings.sidebarCollapsed ? 0 : SIDEBAR_WIDTH) -
+    (settings.sessionListCollapsed || activeTab !== "sessions"
+      ? 0
+      : settings.sessionListWidth + 4) -
+    MIN_CHAT_WIDTH;
   const [clis, setClis] = useState<DetectedCli[]>([]);
   const [lastCliScan, setLastCliScan] = useState<number | null>(null);
   const [scanningClis, setScanningClis] = useState(false);
@@ -1514,7 +1556,11 @@ export default function App() {
       }
     >
       <div className="relative flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
-      {!settings.sidebarCollapsed && (
+      <CollapsiblePanel
+        collapsed={settings.sidebarCollapsed}
+        width={SIDEBAR_WIDTH}
+        animating={layoutAnimating}
+      >
         <Sidebar
           activeTab={activeTab}
           clis={clis}
@@ -1565,12 +1611,15 @@ export default function App() {
             setSettings((prev) => ({ ...prev, sidebarCollapsed: true }))
           }
         />
-      )}
+      </CollapsiblePanel>
 
       {activeTab === "sessions" ? (
         <>
-          {!settings.sessionListCollapsed && (
-            <>
+          <CollapsiblePanel
+            collapsed={settings.sessionListCollapsed}
+            width={settings.sessionListWidth}
+            animating={layoutAnimating}
+          >
               <SessionList
                 width={settings.sessionListWidth}
                 sidebarCollapsed={settings.sidebarCollapsed}
@@ -1605,7 +1654,9 @@ export default function App() {
                   }))
                 }
               />
-
+          </CollapsiblePanel>
+          {!settings.sessionListCollapsed && (
+            <>
               <ResizeHandle
                 title={translate(settings.locale, "layout.resizeTooltip")}
                 onDragStart={() => {
@@ -1653,6 +1704,7 @@ export default function App() {
               terminalRunningCount={activeTerminalStats.running}
               onToggleTerminal={toggleActiveTerminal}
               promptTemplates={settings.promptTemplates}
+              drawerMaxWidth={drawerMaxWidth}
               drawerWidth={settings.drawerWidth}
               drawerPreviewWidth={settings.drawerPreviewWidth}
               drawerTreeWidth={settings.drawerTreeWidth}
@@ -1881,10 +1933,10 @@ export default function App() {
               })}
             </p>
 
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-[11px]">
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-caption">
               <div className="mb-1 flex items-center gap-1.5">
                 <span
-                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${SOURCE_META[deleteTarget.source].badgeClass}`}
+                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${SOURCE_META[deleteTarget.source].badgeClass}`}
                 >
                   {SOURCE_META[deleteTarget.source].label}
                 </span>
@@ -1892,7 +1944,7 @@ export default function App() {
                   {translate(settings.locale, "deleteModal.fileLabel")}
                 </span>
               </div>
-              <p className="break-all font-mono text-[10.5px] text-zinc-400">
+              <p className="break-all font-mono text-micro text-zinc-400">
                 {deleteTarget.filePath}
               </p>
             </div>

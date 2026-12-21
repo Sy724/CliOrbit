@@ -120,7 +120,7 @@ export function ChatComposer({
         {/* Slash Prompt Palette */}
         {showSlashMenu && (
           <div className="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
-            <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+            <div className="px-2.5 py-1 text-micro font-medium uppercase tracking-wider text-zinc-500">
               {t("composer.templatesTitle")} ({t("composer.templatesHint")})
             </div>
             {matchedTemplates.map((tpl, idx) => (
@@ -137,12 +137,12 @@ export function ChatComposer({
                     : "text-zinc-300 hover:bg-zinc-800"
                 }`}
               >
-                <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-300">
+                <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-caption font-semibold text-indigo-300">
                   /{tpl.trigger}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium">{tpl.title}</div>
-                  <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                  <div className="mt-0.5 truncate text-caption text-zinc-500">
                     {tpl.content}
                   </div>
                 </div>
@@ -218,7 +218,7 @@ export function ChatComposer({
             className="w-full resize-none bg-transparent pr-4 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
           />
 
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-caption text-zinc-500">
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Model Selector */}
               <div className="flex h-7 max-w-[200px] items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2">
@@ -311,7 +311,7 @@ export function ChatComposer({
                     setSlashIndex(0);
                     textareaRef.current?.focus();
                   }}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 text-[11px] text-zinc-400 transition hover:text-zinc-200 disabled:opacity-50"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 text-caption text-zinc-400 transition hover:text-zinc-200 disabled:opacity-50"
                 >
                   <Slash className="h-3 w-3" />
                   {t("composer.templatesBtn")}

@@ -41,7 +41,7 @@ export function CliStatusModal({
               <h2 className="text-sm font-semibold text-zinc-100">
                 {t("cliModal.title")}
               </h2>
-              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-micro font-medium text-emerald-300">
                 <Radio className="h-2.5 w-2.5 animate-pulse" />
                 {locale === "en" ? "Auto-monitoring" : "自动监测中"}
               </span>
@@ -94,29 +94,29 @@ export function CliStatusModal({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}
+                      className={`inline-flex rounded border px-1.5 py-0.5 text-micro font-semibold ${badgeClass}`}
                     >
                       {shortLabel}
                     </span>
                     <span className="text-xs font-semibold text-zinc-100">
                       {cli.displayName}
                     </span>
-                    <span className="text-[10.5px] text-zinc-500">
+                    <span className="text-micro text-zinc-500">
                       {cli.vendor}
                     </span>
                     {cli.version && (
-                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-micro text-zinc-300">
                         {cli.version}
                       </span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2 text-xs">
                     {cli.sessionSupported ? (
-                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-micro text-indigo-300">
                         {locale === "en" ? "Session Sync" : "会话追踪"}
                       </span>
                     ) : (
-                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-micro text-zinc-400">
                         {locale === "en" ? "Env Only" : "仅环境探测"}
                       </span>
                     )}
@@ -134,7 +134,7 @@ export function CliStatusModal({
                   </div>
                 </div>
 
-                <div className="mt-2.5 space-y-1 text-[11px] text-zinc-400">
+                <div className="mt-2.5 space-y-1 text-caption text-zinc-400">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-zinc-500">
                       {locale === "en" ? "Binary" : "可执行文件"}

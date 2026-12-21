@@ -111,7 +111,7 @@ export function HandoffModal({
                 {t("handoff.title")}
               </h2>
               <span
-                className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${srcMeta.badgeClass}`}
+                className={`inline-flex rounded border px-1.5 py-0.5 text-micro font-semibold ${srcMeta.badgeClass}`}
               >
                 {locale === "en" ? `From ${srcMeta.label}` : `来自 ${srcMeta.label}`}
               </span>
@@ -131,7 +131,7 @@ export function HandoffModal({
 
         {/* Target CLI picker */}
         <div>
-          <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+          <label className="mb-1.5 block text-caption font-medium text-zinc-400">
             {t("handoff.targetCli")}
           </label>
           <div className="grid grid-cols-3 gap-2">
@@ -162,7 +162,7 @@ export function HandoffModal({
         {/* Model + Effort + Mode */}
         <div className="grid grid-cols-3 gap-2.5">
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Cpu className="h-3 w-3" />
               {t("handoff.model")}
             </label>
@@ -179,7 +179,7 @@ export function HandoffModal({
             </SelectField>
           </div>
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Brain className="h-3 w-3" />
               {t("handoff.effort")}
             </label>
@@ -197,7 +197,7 @@ export function HandoffModal({
             </SelectField>
           </div>
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Shield className="h-3 w-3" />
               {t("handoff.mode")}
             </label>
@@ -218,14 +218,14 @@ export function HandoffModal({
 
         {draft.touchedFiles.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500">
+            <span className="inline-flex items-center gap-1 text-micro text-zinc-500">
               <FileCode2 className="h-3 w-3" />
               {locale === "en" ? "Touched files:" : "已识别涉及文件:"}
             </span>
             {draft.touchedFiles.slice(0, 6).map((f) => (
               <span
                 key={f}
-                className="max-w-[180px] truncate rounded bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 border border-zinc-800"
+                className="max-w-[180px] truncate rounded bg-zinc-950 px-1.5 py-0.5 font-mono text-micro text-zinc-400 border border-zinc-800"
                 title={f}
               >
                 {f.split("/").pop()}
@@ -236,7 +236,7 @@ export function HandoffModal({
 
         {/* Editable Handoff Prompt */}
         <div className="flex min-h-0 flex-1 flex-col">
-          <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+          <label className="mb-1.5 block text-caption font-medium text-zinc-400">
             {t("handoff.promptLabel")}
           </label>
           <textarea
@@ -261,7 +261,7 @@ export function HandoffModal({
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-1">
-          <span className="text-[11px] text-zinc-500">
+          <span className="text-caption text-zinc-500">
             {t("handoff.footerHint")}
           </span>
           <div className="flex items-center gap-2">

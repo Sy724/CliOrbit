@@ -73,6 +73,7 @@ interface ConversationViewProps {
   terminalRunningCount: number;
   onToggleTerminal: () => void;
   promptTemplates: PromptTemplate[];
+  drawerMaxWidth: number;
   drawerWidth: number;
   drawerPreviewWidth: number;
   drawerTreeWidth: number;
@@ -112,6 +113,7 @@ export function ConversationView({
   terminalRunningCount,
   onToggleTerminal,
   promptTemplates,
+  drawerMaxWidth,
   drawerWidth,
   drawerPreviewWidth,
   drawerTreeWidth,
@@ -528,7 +530,7 @@ export function ConversationView({
             <button
               type="button"
               onClick={onExpandSidebar}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+              className="btn-icon"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
@@ -539,7 +541,7 @@ export function ConversationView({
             <button
               type="button"
               onClick={onExpandSessionList}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+              className="btn-icon"
             >
               <List className="h-3.5 w-3.5" />
             </button>
@@ -555,7 +557,7 @@ export function ConversationView({
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
           className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
-            needsTrafficLightInset ? "pl-[84px]" : "pl-4"
+            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
@@ -570,7 +572,7 @@ export function ConversationView({
               }`}
             >
               <Terminal className="h-3.5 w-3.5" />
-              <span className="text-[11px]">{t("conv.btnTerminal")}</span>
+              <span className="text-caption">{t("conv.btnTerminal")}</span>
             </button>
           </Tooltip>
         </div>
@@ -591,13 +593,13 @@ export function ConversationView({
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
             className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
-              needsTrafficLightInset ? "pl-[84px]" : "pl-5"
+              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-5"
             }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
               {paneExpandButtons}
               <span
-                className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
               >
                 {meta.label}
               </span>
@@ -605,7 +607,7 @@ export function ConversationView({
                 {t("conv.newChat")}
               </h1>
               {activeTurn.workspacePath && (
-                <span className="truncate font-mono text-[11px] text-zinc-500">
+                <span className="truncate font-mono text-caption text-zinc-500">
                   {activeTurn.workspacePath}
                 </span>
               )}
@@ -614,7 +616,7 @@ export function ConversationView({
               <button
                 type="button"
                 onClick={onToggleTerminal}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
                   terminalOpen
                     ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                     : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
@@ -662,6 +664,7 @@ export function ConversationView({
             turns={[]}
             selectedTurnNumber={null}
             previewTarget={previewTarget}
+            maxWidth={drawerMaxWidth}
             drawerWidth={drawerWidth}
             drawerPreviewWidth={drawerPreviewWidth}
             drawerTreeWidth={drawerTreeWidth}
@@ -698,13 +701,13 @@ export function ConversationView({
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
             className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
-              needsTrafficLightInset ? "pl-[84px]" : "pl-5"
+              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-5"
             }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
               {paneExpandButtons}
               <span
-                className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
               >
                 {meta.label}
               </span>
@@ -713,7 +716,7 @@ export function ConversationView({
               </h1>
               <span
                 title={composeTarget.workspacePath}
-                className="hidden truncate font-mono text-[11px] text-zinc-500 xl:inline"
+                className="hidden truncate font-mono text-caption text-zinc-500 xl:inline"
               >
                 {composeTarget.workspacePath}
               </span>
@@ -723,7 +726,7 @@ export function ConversationView({
               <Tooltip content={t("conv.btnFilesComposeTooltip")}>
                 <button
                   onClick={() => toggleComposeDrawer("files")}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
                     drawerTab === "files"
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                       : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
@@ -736,7 +739,7 @@ export function ConversationView({
               <Tooltip content={t("conv.btnGitTooltip")}>
                 <button
                   onClick={() => toggleComposeDrawer("git")}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
                     drawerTab === "git"
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                       : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
@@ -750,7 +753,7 @@ export function ConversationView({
                 <button
                   type="button"
                   onClick={onToggleTerminal}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
                     terminalOpen
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                       : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
@@ -772,7 +775,7 @@ export function ConversationView({
             <h2 className="text-base font-semibold text-zinc-100">
               {t("conv.composeHeroTitle", { workspace: wsName })}
             </h2>
-            <p className="max-w-md truncate font-mono text-[11.5px] text-zinc-500">
+            <p className="max-w-md truncate font-mono text-caption text-zinc-500">
               {composeTarget.workspacePath}
             </p>
             <p className="max-w-md text-xs text-zinc-400">
@@ -805,6 +808,7 @@ export function ConversationView({
             turns={[]}
             selectedTurnNumber={null}
             previewTarget={previewTarget}
+            maxWidth={drawerMaxWidth}
             drawerWidth={drawerWidth}
             drawerPreviewWidth={drawerPreviewWidth}
             drawerTreeWidth={drawerTreeWidth}
@@ -832,7 +836,7 @@ export function ConversationView({
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
           className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
-            needsTrafficLightInset ? "pl-[84px]" : "pl-4"
+            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
@@ -847,7 +851,7 @@ export function ConversationView({
               }`}
             >
               <Terminal className="h-3.5 w-3.5" />
-              <span className="text-[11px]">{t("conv.btnTerminal")}</span>
+              <span className="text-caption">{t("conv.btnTerminal")}</span>
             </button>
           </Tooltip>
         </div>
@@ -882,7 +886,7 @@ export function ConversationView({
         <header
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className="flex shrink-0 flex-col gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-5 pt-3.5 pb-3"
+          className="relative z-20 flex shrink-0 flex-col gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-5 pt-3.5 pb-3"
         >
           <div
             data-tauri-drag-region
@@ -894,12 +898,12 @@ export function ConversationView({
               <div data-tauri-drag-region className="flex items-center gap-2">
                 {paneExpandButtons}
                 <span
-                  className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                  className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
                 >
                   {meta.label}
                 </span>
                 {summary.archived && (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-micro font-medium text-indigo-300">
                     <Archive className="h-2.5 w-2.5" />
                     {t("conv.archivedBadge")}
                   </span>
@@ -912,7 +916,7 @@ export function ConversationView({
                 </h1>
               </div>
 
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-400">
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-zinc-400">
                 {summary.workspacePath && (
                   <span className="max-w-md truncate font-mono text-zinc-400">
                     {summary.workspacePath}
@@ -925,7 +929,7 @@ export function ConversationView({
                   </span>
                 )}
                 {summary.models.length > 0 && (
-                  <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                  <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-micro text-zinc-300">
                     {summary.models.join(", ")}
                   </span>
                 )}
@@ -994,7 +998,7 @@ export function ConversationView({
                   }`}
                 >
                   <FileCode2 className="h-3.5 w-3.5" />
-                  <span className="text-[11px]">{touchedFiles.length}</span>
+                  <span className="text-caption">{touchedFiles.length}</span>
                 </button>
               </Tooltip>
 
@@ -1009,7 +1013,7 @@ export function ConversationView({
                     }`}
                   >
                     <GitBranch className="h-3.5 w-3.5" />
-                    <span className="text-[11px]">{t("conv.btnGit")}</span>
+                    <span className="text-caption">{t("conv.btnGit")}</span>
                   </button>
                 </Tooltip>
               )}
@@ -1039,7 +1043,7 @@ export function ConversationView({
                   </span>
                   {terminalTabCount > 0 && (
                     <span
-                      className={`inline-flex items-center gap-1 rounded px-1 font-mono text-[10px] ${
+                      className={`inline-flex items-center gap-1 rounded px-1 font-mono text-micro ${
                         terminalRunningCount > 0
                           ? "bg-emerald-500/20 text-emerald-300"
                           : "bg-zinc-800 text-zinc-400"
@@ -1069,7 +1073,7 @@ export function ConversationView({
           </div>
 
           {/* Sub-bar */}
-          <div className="flex items-center justify-between text-[11px] text-zinc-500">
+          <div className="flex items-center justify-between text-caption text-zinc-500">
             <div className="flex flex-wrap items-center gap-3">
               <span>{t("conv.recordCount", { count: messages.length })}</span>
               {tokTotal > 0 && (
@@ -1239,7 +1243,8 @@ export function ConversationView({
           selectedTurnNumber={selectedTurnNumber}
           focusTurnChangesTick={focusTurnChangesTick}
           previewTarget={previewTarget}
-          drawerWidth={drawerWidth}
+          maxWidth={drawerMaxWidth}
+            drawerWidth={drawerWidth}
           drawerPreviewWidth={drawerPreviewWidth}
           drawerTreeWidth={drawerTreeWidth}
           onChangeDrawerWidth={onChangeDrawerWidth}
@@ -1329,7 +1334,7 @@ const MessageCard = memo(function MessageCard({
           : "border-zinc-800/80 bg-zinc-900/65 hover:border-zinc-700"
       }`}
     >
-      <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-400">
+      <div className="mb-2 flex items-center justify-between text-caption text-zinc-400">
         <div className="flex items-center gap-2">
           {isUser ? (
             <User className="h-3.5 w-3.5 text-indigo-400" />
@@ -1342,7 +1347,7 @@ const MessageCard = memo(function MessageCard({
             {isUser ? t("conv.roleUser") : isTool ? t("conv.roleTool") : "Assistant"}
           </span>
           {message.model && (
-            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-micro text-zinc-400">
               {message.model}
             </span>
           )}
@@ -1355,7 +1360,7 @@ const MessageCard = memo(function MessageCard({
                 e.stopPropagation();
                 setShowTurnRuntime((v) => !v);
               }}
-              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-medium transition ${
                 showTurnRuntime
                   ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
                   : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-200"
@@ -1377,7 +1382,7 @@ const MessageCard = memo(function MessageCard({
                   e.stopPropagation();
                   onOpenTurnChanges(turnNumber);
                 }}
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-medium transition ${
                   turnSelected
                     ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                     : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-indigo-500/40 hover:bg-indigo-500/15 hover:text-indigo-200"
@@ -1391,7 +1396,7 @@ const MessageCard = memo(function MessageCard({
             </Tooltip>
           )}
           {message.usage && totalTokens(message.usage) > 0 && (
-            <span className="font-mono text-[10px]">
+            <span className="font-mono text-micro">
               {formatTokens(totalTokens(message.usage))} tok
             </span>
           )}
@@ -1469,7 +1474,7 @@ function BlockView({
       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70">
         <button
           onClick={() => setOpen(!open)}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-zinc-400 hover:text-zinc-200"
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-zinc-400 hover:text-zinc-200"
         >
           {open ? (
             <ChevronDown className="h-3.5 w-3.5" />
@@ -1478,12 +1483,12 @@ function BlockView({
           )}
           <Brain className="h-3.5 w-3.5 text-purple-400" />
           <span>{t("conv.thinkingLabel")}</span>
-          <span className="ml-auto text-[10px] text-zinc-600">
+          <span className="ml-auto text-micro text-zinc-600">
             {t("conv.thinkingChars", { count: block.text.length })}
           </span>
         </button>
         {open && (
-          <pre className="max-h-96 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-zinc-400">
+          <pre className="max-h-96 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-zinc-400">
             {block.text}
           </pre>
         )}
@@ -1496,7 +1501,7 @@ function BlockView({
       <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70">
         <button
           onClick={() => setOpen(!open)}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-zinc-300 hover:text-zinc-100"
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-zinc-300 hover:text-zinc-100"
         >
           {open ? (
             <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
@@ -1505,12 +1510,12 @@ function BlockView({
           )}
           <Wrench className="h-3.5 w-3.5 text-amber-400" />
           <span className="font-mono font-medium">{block.name}</span>
-          <span className="ml-auto text-[10px] text-zinc-500">
+          <span className="ml-auto text-micro text-zinc-500">
             {t("conv.toolCallLabel")}
           </span>
         </button>
         {open && (
-          <pre className="max-h-80 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-zinc-300">
+          <pre className="max-h-80 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-zinc-300">
             {block.arguments || "{}"}
           </pre>
         )}
@@ -1529,7 +1534,7 @@ function BlockView({
     >
       <button
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-zinc-400 hover:text-zinc-200"
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-zinc-400 hover:text-zinc-200"
       >
         {open ? (
           <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -1542,13 +1547,13 @@ function BlockView({
             : t("conv.toolResultSuccess")}
         </span>
         {!open && (
-          <span className="truncate font-mono text-[10.5px] text-zinc-500">
+          <span className="truncate font-mono text-micro text-zinc-500">
             {preview}
           </span>
         )}
       </button>
       {open && (
-        <pre className="max-h-96 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-zinc-300">
+        <pre className="max-h-96 overflow-auto border-t border-zinc-800/70 px-3 py-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-zinc-300">
           {block.output}
         </pre>
       )}

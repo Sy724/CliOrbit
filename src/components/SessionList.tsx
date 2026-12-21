@@ -115,7 +115,7 @@ export function SessionList({
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
         className={`flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 pr-2.5 ${
-          sidebarCollapsed ? "pl-[84px]" : "pl-3"
+          sidebarCollapsed ? "pl-(--inset-traffic)" : "pl-3"
         }`}
       >
         {sidebarCollapsed && (
@@ -123,7 +123,7 @@ export function SessionList({
             <button
               type="button"
               onClick={onExpandSidebar}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+              className="btn-icon shrink-0"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
@@ -167,7 +167,7 @@ export function SessionList({
           <button
             type="button"
             onClick={onCollapse}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            className="btn-icon shrink-0"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
@@ -176,7 +176,7 @@ export function SessionList({
 
       {/* Archived view indicator banner */}
       {archivedOnly && (
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/60 bg-zinc-900/65 px-3.5 py-1.5 text-[11px]">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/60 bg-zinc-900/65 px-3.5 py-1.5 text-caption">
           <span className="inline-flex items-center gap-1.5 font-medium text-zinc-300">
             <Archive className="h-3 w-3 text-indigo-400" />
             {t("sessionList.archivedBanner")}
@@ -209,21 +209,21 @@ export function SessionList({
               <div className="mb-1 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <span
-                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
                   >
                     {meta.short}
                   </span>
                   {turn.status === "running" ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
                       {t("sessionList.statusCreating")}
                     </span>
                   ) : turn.status === "error" ? (
-                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-400">
+                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-micro text-rose-400">
                       {t("sessionList.statusError")}
                     </span>
                   ) : (
-                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-micro text-zinc-400">
                       {t("sessionList.statusNew")}
                     </span>
                   )}
@@ -240,7 +240,7 @@ export function SessionList({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 ) : (
-                  <span className="text-[11px] text-zinc-500">
+                  <span className="text-caption text-zinc-500">
                     {t("common.justNow")}
                   </span>
                 )}
@@ -281,7 +281,7 @@ export function SessionList({
               <button
                 type="button"
                 onClick={onQuickNewChat}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/90 px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-indigo-400"
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/90 px-3 py-1.5 text-caption font-medium text-white transition hover:bg-indigo-400"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t("sessionList.newInProject")}
@@ -309,12 +309,12 @@ export function SessionList({
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${meta.badgeClass}`}
+                      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-micro font-semibold tracking-wide ${meta.badgeClass}`}
                     >
                       {meta.short}
                     </span>
                     {isRunning && (
-                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
                         {t("sessionList.statusRunning")}
                       </span>
@@ -377,7 +377,7 @@ export function SessionList({
                         <Trash2 className="h-3 w-3" />
                       </button>
                     )}
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-caption text-zinc-500">
                       {formatRelativeTime(session.updatedAt, locale)}
                     </span>
                   </div>
@@ -399,7 +399,7 @@ export function SessionList({
                   </p>
                 )}
 
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10.5px] text-zinc-500">
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-micro text-zinc-500">
                   {wsName && (
                     <span className="max-w-[110px] truncate rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
                       {wsName}

@@ -333,9 +333,14 @@
 
 /* ================= Apple design layer ================= */
 @theme inline {
+  --text-micro: 10.5px;
+  --text-micro--line-height: 1.4;
+  --text-caption: 11.5px;
+  --text-caption--line-height: 1.45;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, sans-serif;
 }
 :root {
+  --inset-traffic: 84px; /* room for macOS traffic lights */
   --apple-blue: #0a84ff;
   --radius-md: 0.5rem;
   --radius-lg: 0.65rem;
@@ -424,3 +429,35 @@ input, textarea { caret-color: var(--apple-blue); }
 :root[data-theme="light"] .bg-zinc-800\/60 { background-color: rgba(118,118,128,.12) !important; }
 .rounded-lg.border.bg-zinc-900\/90, .rounded-xl.border { box-shadow: var(--shadow-sm); }
 .line-clamp-1.font-medium { letter-spacing: -0.012em; }
+
+/* ================= Shared components ================= */
+@layer components {
+  .btn-icon {
+    @apply flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100;
+  }
+  .btn-icon-ghost {
+    @apply rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100;
+  }
+}
+
+/* Light theme: catch-all for any opacity variant (so new `bg-zinc-900/xx`
+   classes don't need a hand-written override). Placed last-ish with the same
+   specificity; explicit rules above still win where they differ. */
+:root[data-theme="light"] [class*="bg-zinc-950/"] { background-color: #f5f5f7 !important; }
+:root[data-theme="light"] [class*="bg-zinc-900/"] { background-color: #ffffff !important; }
+:root[data-theme="light"] [class*="border-zinc-800/"],
+:root[data-theme="light"] [class*="border-zinc-700/"] { border-color: rgba(60,60,67,.14) !important; }
+:root[data-theme="light"] [class*="text-amber-300/"],
+:root[data-theme="light"] [class*="text-amber-200/"] { color: #b45309 !important; }
+
+/* Window unfocused: dim chrome like native macOS */
+body.window-blurred aside { opacity: .92; filter: saturate(.6); }
+
+/* Respect reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

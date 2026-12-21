@@ -112,7 +112,7 @@ function CodeBlock({
 
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-[10.5px] text-zinc-400">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-micro text-zinc-400">
         <span className="font-mono uppercase tracking-wide">
           {language || "text"}
         </span>

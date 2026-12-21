@@ -565,7 +565,7 @@ export function TerminalPanel({
         <div
           onClick={onExpand}
           title={t("terminal.collapsedHint")}
-          className="flex h-7 shrink-0 cursor-pointer items-center justify-between gap-2 border-t border-zinc-800/90 bg-zinc-900/80 px-3 text-[11px] text-zinc-400 select-none transition hover:bg-zinc-900 hover:text-zinc-200"
+          className="flex h-7 shrink-0 cursor-pointer items-center justify-between gap-2 border-t border-zinc-800/90 bg-zinc-900/80 px-3 text-caption text-zinc-400 select-none transition hover:bg-zinc-900 hover:text-zinc-200"
         >
           <div className="flex min-w-0 items-center gap-2">
             <TerminalIcon className="h-3 w-3 shrink-0 text-indigo-400" />
@@ -573,19 +573,19 @@ export function TerminalPanel({
               {t("terminal.title")}
             </span>
             {sessionRunningCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                 {t("terminal.runningBadge", { count: sessionRunningCount })}
               </span>
             )}
             {activeTab && (
-              <span className="truncate font-mono text-[10.5px] text-zinc-500">
+              <span className="truncate font-mono text-micro text-zinc-500">
                 {activeTab.label}
               </span>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1 text-indigo-400">
-            <span className="text-[10.5px] font-medium">
+            <span className="text-micro font-medium">
               {t("terminal.expandPanel")}
             </span>
             <ChevronUp className="h-3.5 w-3.5" />
@@ -625,7 +625,7 @@ export function TerminalPanel({
         {/* Terminal tab bar (scoped to current session) */}
         <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-2.5 select-none">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            <div className="mr-1 flex shrink-0 items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <div className="mr-1 flex shrink-0 items-center gap-1 text-caption font-medium text-zinc-400">
               <TerminalIcon className="h-3 w-3 text-indigo-400" />
               <span>{t("terminal.title")}</span>
             </div>
@@ -642,7 +642,7 @@ export function TerminalPanel({
                     }))
                   }
                   title={tab.cwd}
-                  className={`group flex h-6 max-w-[190px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[11px] transition ${
+                  className={`group flex h-6 max-w-[190px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-caption transition ${
                     isActive
                       ? "border-zinc-700 bg-zinc-800/90 text-zinc-100"
                       : "border-transparent text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
@@ -657,7 +657,7 @@ export function TerminalPanel({
                         : "bg-zinc-500"
                     }`}
                   />
-                  <span className="truncate font-mono text-[10.5px]">
+                  <span className="truncate font-mono text-micro">
                     {tab.label}
                   </span>
                   <button
@@ -690,7 +690,7 @@ export function TerminalPanel({
             {activeTab && (
               <span
                 title={activeTab.cwd}
-                className="hidden max-w-[240px] truncate font-mono text-[10px] text-zinc-500 lg:inline"
+                className="hidden max-w-[240px] truncate font-mono text-micro text-zinc-500 lg:inline"
               >
                 {activeTab.cwd}
               </span>

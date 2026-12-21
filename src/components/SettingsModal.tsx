@@ -182,7 +182,7 @@ export function SettingsModal({
           {tab === "general" && (
 
           <section className="space-y-2">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Languages className="h-3.5 w-3.5" />
               {t("settings.language")}
             </h3>
@@ -206,7 +206,7 @@ export function SettingsModal({
                 </button>
               ))}
             </div>
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-caption text-zinc-500">
               {t("settings.languageHint")}
             </p>
           </section>
@@ -216,7 +216,7 @@ export function SettingsModal({
           {tab === "appearance" && (
 
           <section className="space-y-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="text-caption font-semibold uppercase tracking-wider text-zinc-500">
               {t("settings.theme")}
             </h3>
             <div className="grid grid-cols-3 gap-2">
@@ -252,13 +252,13 @@ export function SettingsModal({
           {tab === "appearance" && (
 
           <section className="space-y-3">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Type className="h-3.5 w-3.5" />
               {locale === "en" ? "Typography" : "字体与排版"}
             </h3>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.fontSize")}
                 </label>
                 <SelectField
@@ -276,7 +276,7 @@ export function SettingsModal({
                 </SelectField>
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.previewFontSize")}
                 </label>
                 <SelectField
@@ -293,7 +293,7 @@ export function SettingsModal({
                 </SelectField>
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.treeFontSize")}
                 </label>
                 <SelectField
@@ -312,7 +312,7 @@ export function SettingsModal({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.uiFont")}
                 </label>
                 <SelectField
@@ -329,7 +329,7 @@ export function SettingsModal({
                 </SelectField>
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.monoFont")}
                 </label>
                 <SelectField
@@ -351,13 +351,13 @@ export function SettingsModal({
           {tab === "terminal" && (
 
           <section className="space-y-3">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Terminal className="h-3.5 w-3.5" />
               {locale === "en" ? "Terminal & Permissions" : "终端与执行权限"}
             </h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.terminal")}
                 </label>
                 <SelectField
@@ -374,7 +374,7 @@ export function SettingsModal({
                 </SelectField>
               </div>
               <div>
-                <label className="mb-1.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                <label className="mb-1.5 flex items-center gap-1 text-caption text-zinc-400">
                   <Shield className="h-3 w-3" />
                   {t("settings.defaultMode")}
                 </label>
@@ -402,7 +402,7 @@ export function SettingsModal({
           {tab === "general" && (
 
           <section className="space-y-2.5">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Bell className="h-3.5 w-3.5" />
               {locale === "en" ? "macOS Integration" : "macOS 桌面集成"}
             </h3>
@@ -411,7 +411,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.autostartTitle")}
                 </div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-caption text-zinc-500">
                   {t("settings.autostartDesc")}
                 </div>
               </div>
@@ -429,7 +429,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.notifyTitle")}
                 </div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-caption text-zinc-500">
                   {t("settings.notifyDesc")}
                 </div>
               </div>
@@ -446,7 +446,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.trayTitle")}
                 </div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-caption text-zinc-500">
                   {t("settings.trayDesc")}
                 </div>
               </div>
@@ -464,7 +464,7 @@ export function SettingsModal({
           {tab === "templates" && (
 
           <section className="space-y-2.5">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Slash className="h-3.5 w-3.5" />
               {t("settings.templatesTitle")}
             </h3>
@@ -477,14 +477,14 @@ export function SettingsModal({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-indigo-300">
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-micro font-semibold text-indigo-300">
                         /{tpl.trigger}
                       </span>
                       <span className="font-medium text-zinc-200">
                         {tpl.title}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-zinc-500">
+                    <p className="mt-1 line-clamp-2 text-caption text-zinc-500">
                       {tpl.content}
                     </p>
                   </div>
@@ -540,7 +540,7 @@ export function SettingsModal({
           {tab === "about" && (
 
           <section className="space-y-2">
-            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Sparkles className="h-3.5 w-3.5" />
               {t("settings.versionSection")}
             </h3>
@@ -551,27 +551,27 @@ export function SettingsModal({
                     CliOrbit v{updaterState.versionInfo?.version ?? "0.1.1"}
                   </span>
                   {updaterState.versionInfo?.gitShortSha && (
-                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-normal text-zinc-400">
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-micro font-normal text-zinc-400">
                       {updaterState.versionInfo.gitShortSha}
                     </span>
                   )}
                   {updaterState.stage === "ready" ? (
-                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-300">
+                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-sans text-micro font-medium text-emerald-300">
                       {t("settings.versionReady")}
                     </span>
                   ) : updaterState.checkResult?.hasUpdate ? (
-                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-indigo-300">
+                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-sans text-micro font-medium text-indigo-300">
                       {t("settings.versionHasUpdate", {
                         count: Math.max(1, updaterState.checkResult.aheadBy),
                       })}
                     </span>
                   ) : updaterState.checkResult ? (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-400">
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-sans text-micro font-medium text-emerald-400">
                       {t("settings.versionUpToDate")}
                     </span>
                   ) : null}
                 </div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-caption text-zinc-500">
                   {t("update.branchLabel")}:{" "}
                   <span className="font-mono">
                     {updaterState.versionInfo?.branch ?? "main"}
@@ -589,7 +589,7 @@ export function SettingsModal({
                   type="button"
                   disabled={updaterState.checking}
                   onClick={onCheckUpdates}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-caption font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3 w-3 ${updaterState.checking ? "animate-spin" : ""}`}
@@ -609,7 +609,7 @@ export function SettingsModal({
                       onClose();
                       onOpenUpdater();
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-indigo-400"
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-2.5 py-1.5 text-caption font-medium text-white transition hover:bg-indigo-400"
                   >
                     {t("settings.versionOpenUpdater")}
                   </button>

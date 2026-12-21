@@ -143,7 +143,7 @@ export function StreamingTurnCard({
     <div className="space-y-4">
       {/* User's just-sent prompt */}
       <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
-        <div className="mb-2 flex items-center gap-2 text-[11px] text-zinc-400">
+        <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">
           <User className="h-3.5 w-3.5 text-indigo-400" />
           <span className="font-semibold text-zinc-200">
             {t("conv.roleUser")}
@@ -165,7 +165,7 @@ export function StreamingTurnCard({
             : "border-emerald-500/30 bg-zinc-900/80"
         }`}
       >
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-caption text-zinc-400">
           <div className="flex min-w-0 items-center gap-2">
             {turn.status === "running" ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
@@ -177,7 +177,7 @@ export function StreamingTurnCard({
             <span className="font-semibold text-zinc-200">Assistant</span>
 
             <span
-              className={`inline-flex max-w-[260px] items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              className={`inline-flex max-w-[260px] items-center gap-1 truncate rounded px-1.5 py-0.5 text-micro font-medium ${
                 turn.status === "error"
                   ? "bg-rose-500/15 text-rose-400"
                   : turn.status === "done"
@@ -192,7 +192,7 @@ export function StreamingTurnCard({
               {phaseLabel}
             </span>
 
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-micro text-zinc-400">
               <Clock className="h-2.5 w-2.5 text-zinc-500" />
               {formatElapsed(elapsedMs)}
             </span>
@@ -203,7 +203,7 @@ export function StreamingTurnCard({
               <button
                 type="button"
                 onClick={() => setShowRuntime((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-caption transition ${
                   showRuntime
                     ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200"
                     : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-zinc-600 hover:text-zinc-100"
@@ -216,7 +216,7 @@ export function StreamingTurnCard({
                     : t("stream.runtimeBtn")}
                 </span>
                 {turn.tools.length > 0 && (
-                  <span className="rounded bg-zinc-950/60 px-1 font-mono text-[10px] text-zinc-400">
+                  <span className="rounded bg-zinc-950/60 px-1 font-mono text-micro text-zinc-400">
                     {turn.tools.length}
                   </span>
                 )}
@@ -225,7 +225,7 @@ export function StreamingTurnCard({
             {turn.status !== "running" && onRetry && (
               <button
                 onClick={() => onRetry(turn)}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-caption text-zinc-200 transition hover:bg-zinc-700"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t("common.retry")}
@@ -235,7 +235,7 @@ export function StreamingTurnCard({
               <button
                 onClick={() => onDismiss(turn.key)}
                 title={t("common.dismiss")}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:text-zinc-100"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-caption text-zinc-400 transition hover:text-zinc-100"
               >
                 <X className="h-3 w-3" />
                 {t("common.close")}
@@ -247,16 +247,16 @@ export function StreamingTurnCard({
         <div className="space-y-2.5">
           {/* Expandable Full Runtime Inspector */}
           {showRuntime && (
-            <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/85 text-[11px]">
+            <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/85 text-caption">
               {turn.commandPreview && (
                 <div className="flex items-center gap-2 border-b border-zinc-800/80 bg-zinc-900/60 px-3 py-1.5 text-zinc-400">
                   <Terminal className="h-3 w-3 shrink-0 text-indigo-400" />
-                  <span className="shrink-0 text-[10px] text-zinc-500">
+                  <span className="shrink-0 text-micro text-zinc-500">
                     {t("stream.runtimeCommand")}
                   </span>
                   <code
                     title={turn.commandPreview}
-                    className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-300"
+                    className="min-w-0 flex-1 truncate font-mono text-micro text-zinc-300"
                   >
                     {turn.commandPreview}
                   </code>
@@ -281,7 +281,7 @@ export function StreamingTurnCard({
                         key={entry.id}
                         className="flex items-start gap-2 leading-relaxed"
                       >
-                        <span className="w-11 shrink-0 text-right text-[10px] text-zinc-600">
+                        <span className="w-11 shrink-0 text-right text-micro text-zinc-600">
                           {formatOffset(entry.ts - turn.startedAt)}
                         </span>
                         <span className="mt-0.5 shrink-0">
@@ -324,7 +324,7 @@ export function StreamingTurnCard({
                           )}
                         </div>
                         {matchedTool && (
-                          <span className="shrink-0 text-[10px] text-zinc-600">
+                          <span className="shrink-0 text-micro text-zinc-600">
                             {formatToolDuration(matchedTool, now)}
                           </span>
                         )}
@@ -351,7 +351,7 @@ export function StreamingTurnCard({
                   <button
                     type="button"
                     onClick={() => setShowRuntime(true)}
-                    className="shrink-0 text-[10.5px] text-indigo-400 hover:text-indigo-300 hover:underline"
+                    className="shrink-0 text-micro text-indigo-400 hover:text-indigo-300 hover:underline"
                   >
                     {t("stream.runtimeBtn")}
                   </button>
@@ -363,10 +363,10 @@ export function StreamingTurnCard({
                 <button
                   type="button"
                   onClick={() => setShowThinking(true)}
-                  className="flex w-full items-start gap-2 rounded-md border border-purple-500/20 bg-purple-950/15 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-purple-500/35 hover:text-zinc-300"
+                  className="flex w-full items-start gap-2 rounded-md border border-purple-500/20 bg-purple-950/15 px-2.5 py-1.5 text-left text-caption text-zinc-400 transition hover:border-purple-500/35 hover:text-zinc-300"
                 >
                   <Brain className="mt-0.5 h-3 w-3 shrink-0 text-purple-400" />
-                  <span className="line-clamp-2 min-w-0 flex-1 font-mono text-[10.5px] leading-relaxed">
+                  <span className="line-clamp-2 min-w-0 flex-1 font-mono text-micro leading-relaxed">
                     {thinkingTailPreview}
                   </span>
                 </button>
@@ -379,7 +379,7 @@ export function StreamingTurnCard({
                     <button
                       type="button"
                       onClick={() => setShowRuntime(true)}
-                      className="text-[10.5px] text-zinc-500 hover:text-zinc-300"
+                      className="text-micro text-zinc-500 hover:text-zinc-300"
                     >
                       {t("stream.moreTools", { count: hiddenToolCount })}
                     </button>
@@ -387,7 +387,7 @@ export function StreamingTurnCard({
                   {recentTools.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center gap-2 text-[11px]"
+                      className="flex items-center gap-2 text-caption"
                     >
                       {item.status === "error" ? (
                         <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
@@ -404,7 +404,7 @@ export function StreamingTurnCard({
                           {item.detail}
                         </span>
                       )}
-                      <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-600">
+                      <span className="ml-auto shrink-0 font-mono text-micro text-zinc-600">
                         {formatToolDuration(item, now)}
                       </span>
                     </div>
@@ -420,7 +420,7 @@ export function StreamingTurnCard({
               <button
                 type="button"
                 onClick={() => setShowThinking(!showThinking)}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-zinc-400 hover:text-zinc-200"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-zinc-400 hover:text-zinc-200"
               >
                 {showThinking ? (
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -429,12 +429,12 @@ export function StreamingTurnCard({
                 )}
                 <Brain className="h-3.5 w-3.5 text-purple-400" />
                 <span>{t("conv.thinkingLabel")}</span>
-                <span className="ml-auto text-[10px] text-zinc-600">
+                <span className="ml-auto text-micro text-zinc-600">
                   {t("conv.thinkingChars", { count: turn.thinking.length })}
                 </span>
               </button>
               {showThinking && (
-                <pre className="max-h-72 overflow-auto border-t border-zinc-800/70 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-zinc-400">
+                <pre className="max-h-72 overflow-auto border-t border-zinc-800/70 px-3 py-2 font-mono text-caption whitespace-pre-wrap text-zinc-400">
                   {turn.thinking}
                 </pre>
               )}
@@ -448,7 +448,7 @@ export function StreamingTurnCard({
               <button
                 type="button"
                 onClick={() => setShowRuntime(true)}
-                className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-1.5 text-left text-caption text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
               >
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                 <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
@@ -460,7 +460,7 @@ export function StreamingTurnCard({
                     {turn.tools[turn.tools.length - 1].detail}
                   </span>
                 )}
-                <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
+                <span className="ml-auto shrink-0 text-micro text-zinc-500">
                   {t("stream.toolsCalled", { count: turn.tools.length })}
                 </span>
               </button>
@@ -484,7 +484,7 @@ export function StreamingTurnCard({
               <button
                 type="button"
                 onClick={() => setShowStderr((v) => !v)}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-amber-300/90 hover:text-amber-200"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-amber-300/90 hover:text-amber-200"
               >
                 {showStderr ? (
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -494,7 +494,7 @@ export function StreamingTurnCard({
                 <span>{t("stream.stderr", { count: turn.stderr.length })}</span>
               </button>
               {showStderr && (
-                <pre className="max-h-48 overflow-auto border-t border-amber-500/20 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-amber-200/90">
+                <pre className="max-h-48 overflow-auto border-t border-amber-500/20 px-3 py-2 font-mono text-caption whitespace-pre-wrap text-amber-200/90">
                   {turn.stderr.join("\n")}
                 </pre>
               )}

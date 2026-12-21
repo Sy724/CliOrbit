@@ -4,7 +4,6 @@ import {
   Cpu,
   FolderGit2,
   FolderPlus,
-  Languages,
   Layers,
   Loader2,
   MessageSquareText,
@@ -13,7 +12,6 @@ import {
   Pin,
   Plus,
   Radio,
-  RefreshCw,
   RotateCw,
   Settings,
   Sparkles,
@@ -72,7 +70,6 @@ export function Sidebar({
   pinnedOnly,
   archivedOnly,
   archivedCount,
-  syncing,
   runningCount,
   totalSessions,
   updateAvailableCount,
@@ -84,14 +81,13 @@ export function Sidebar({
   onRemoveWorkspace,
   onTogglePinnedOnly,
   onToggleArchivedOnly,
-  onSync,
   onOpenCliModal,
   onOpenNewChat,
   onOpenSettings,
   onOpenUpdateModal,
   onCollapse,
 }: SidebarProps) {
-  const { locale, setLocale, t } = useI18n();
+  const { t } = useI18n();
   const trackedClis = clis.filter((c) => c.sessionSupported && c.source !== null);
   const extraInstalledClis = clis.filter((c) => !c.sessionSupported && c.installed);
   const installedCount = clis.filter((c) => c.installed).length;
@@ -109,14 +105,29 @@ export function Sidebar({
       <div
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-12 shrink-0 items-center justify-end pl-[84px] pr-2.5"
+        className="flex h-12 shrink-0 items-center gap-2 pl-(--inset-traffic) pr-2.5"
       >
+        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] bg-gradient-to-b from-indigo-400 to-indigo-500 text-white shadow-sm">
+          <Orbit className="h-3.5 w-3.5" />
+        </div>
+        <span className="flex-1 truncate text-[14px] font-semibold tracking-tight text-zinc-100">
+          CliOrbit
+        </span>
         <div className="flex items-center gap-0.5">
+          <Tooltip content={t("sidebar.settingsTooltip")}>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-icon-ghost"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
           <Tooltip content={t("layout.collapseSidebar")} shortcut="⌘B">
             <button
               type="button"
               onClick={onCollapse}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              className="btn-icon-ghost"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -124,45 +135,8 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Brand Header, Primary Action & View Switcher */}
+      {/* Primary Action & View Switcher */}
       <div className="space-y-3 border-b border-zinc-800/60 px-3 pb-3 pt-1">
-        <div className="flex items-center gap-2 px-0.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-gradient-to-b from-indigo-400 to-indigo-500 text-white shadow-sm">
-            <Orbit className="h-4 w-4" />
-          </div>
-          <span className="flex-1 truncate text-[15px] font-semibold tracking-tight text-zinc-100">
-            CliOrbit
-          </span>
-          <div className="flex items-center gap-0.5">
-            <Tooltip content={t("sidebar.languageTooltip")}>
-              <button
-                onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
-                className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <Languages className="h-3 w-3" />
-                <span>{locale === "zh" ? "中" : "EN"}</span>
-              </button>
-            </Tooltip>
-            <Tooltip content={t("sidebar.rescanTooltip")}>
-              <button
-                onClick={onSync}
-                disabled={syncing}
-                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-              </button>
-            </Tooltip>
-            <Tooltip content={t("sidebar.settingsTooltip")}>
-              <button
-                onClick={onOpenSettings}
-                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <Settings className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          </div>
-        </div>
-
         <button
           onClick={onOpenNewChat}
           className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-500 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400"
@@ -201,13 +175,13 @@ export function Sidebar({
         {/* Tracked CLI Sources */}
         <div>
           <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
               {t("sidebar.cliSources")}
             </span>
             <Tooltip content={t("sidebar.envTooltip")}>
               <button
                 onClick={onOpenCliModal}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-caption text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
               >
                 <Cpu className="h-3 w-3" />
                 {t("sidebar.envCount", { count: installedCount })}
@@ -237,7 +211,7 @@ export function Sidebar({
               <Layers className="h-3.5 w-3.5 text-zinc-400" />
               {t("sidebar.allSessions")}
             </span>
-            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
+            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-micro text-zinc-400">
               {totalSessions}
             </span>
           </button>
@@ -281,7 +255,7 @@ export function Sidebar({
               {t("sidebar.archivedSessions")}
             </span>
             {archivedCount > 0 && (
-              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
+              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-micro text-zinc-400">
                 {archivedCount}
               </span>
             )}
@@ -314,7 +288,7 @@ export function Sidebar({
                     />
                     <span className="truncate font-medium">{cli.displayName}</span>
                   </span>
-                  <span className="ml-2 shrink-0 text-[10px] text-zinc-500">
+                  <span className="ml-2 shrink-0 text-micro text-zinc-500">
                     {cli.sessionCount}
                   </span>
                 </button>
@@ -324,7 +298,7 @@ export function Sidebar({
 
           {extraInstalledClis.length > 0 && (
             <div className="mt-3">
-              <div className="mb-1 px-2 text-[10px] font-medium uppercase tracking-wider text-zinc-600">
+              <div className="mb-1 px-2 text-micro font-medium uppercase tracking-wider text-zinc-600">
                 {t("sidebar.otherDetectedClis")}
               </div>
               <div className="space-y-0.5">
@@ -338,7 +312,7 @@ export function Sidebar({
                       <span className="h-2 w-2 shrink-0 rounded-full bg-violet-400" />
                       <span className="truncate">{cli.displayName}</span>
                     </span>
-                    <span className="ml-2 shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] text-zinc-500">
+                    <span className="ml-2 shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-micro text-zinc-500">
                       {t("sidebar.installedTag")}
                     </span>
                   </button>
@@ -351,14 +325,14 @@ export function Sidebar({
         {/* Workspaces */}
         <div>
           <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
               {t("sidebar.projects")}
             </span>
             <div className="flex items-center gap-1.5">
               {selectedWorkspace && (
                 <button
                   onClick={() => onSelectWorkspace(null)}
-                  className="text-[10px] text-indigo-400 hover:underline"
+                  className="text-micro text-indigo-400 hover:underline"
                 >
                   {t("common.clear")}
                 </button>
@@ -374,7 +348,7 @@ export function Sidebar({
               >
                 <button
                   onClick={onAddWorkspace}
-                  className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-caption text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
                 >
                   <FolderPlus className="h-3 w-3" />
                   {t("sidebar.addProject")}
@@ -418,7 +392,7 @@ export function Sidebar({
                       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                       <span className="truncate">{ws.displayName}</span>
                     </span>
-                    <span className="ml-2 flex shrink-0 items-center gap-1 text-[10px] text-zinc-500">
+                    <span className="ml-2 flex shrink-0 items-center gap-1 text-micro text-zinc-500">
                       {isRemovable && (
                         <button
                           type="button"
@@ -448,7 +422,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenUpdateModal}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-caption font-medium transition ${
               isUpdateReady
                 ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
                 : isUpdateBuilding
@@ -481,7 +455,7 @@ export function Sidebar({
       {/* Live monitor footer */}
       <button
         onClick={onOpenCliModal}
-        className="flex items-center justify-between border-t border-zinc-800/70 px-3 py-2 text-[11px] text-zinc-400 transition hover:bg-zinc-900/80 hover:text-zinc-200"
+        className="flex items-center justify-between border-t border-zinc-800/70 px-3 py-2 text-caption text-zinc-400 transition hover:bg-zinc-900/80 hover:text-zinc-200"
       >
         <span className="flex items-center gap-1.5">
           {runningCount > 0 ? (

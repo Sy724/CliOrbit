@@ -326,7 +326,7 @@ export function CompactFileTree({
       <div className="flex h-36 flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-zinc-500">
         <FileCode2 className="h-5 w-5 text-zinc-700" />
         <p>{emptyText}</p>
-        {emptyHint && <p className="text-[11px] text-zinc-600">{emptyHint}</p>}
+        {emptyHint && <p className="text-caption text-zinc-600">{emptyHint}</p>}
       </div>
     );
   }
@@ -365,7 +365,7 @@ export function CompactFileTree({
       </div>
 
       {(allDirKeys.length > 0 || trimmedQuery) && (
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/50 px-2.5 py-1 text-[10.5px] text-zinc-500">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/50 px-2.5 py-1 text-micro text-zinc-500">
           <span>
             {trimmedQuery
               ? locale === "en"
@@ -405,7 +405,7 @@ export function CompactFileTree({
           <button
             type="button"
             onClick={() => setFilterQuery("")}
-            className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+            className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
           >
             {t("common.clear")}
           </button>
@@ -474,7 +474,7 @@ function CompactTreeRow({
           <span className="truncate font-mono font-medium">
             <HighlightMatchText text={node.name} query={highlightQuery} />
           </span>
-          <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
+          <span className="ml-auto shrink-0 text-micro text-zinc-500">
             {node.fileCount}
           </span>
         </button>
@@ -537,7 +537,7 @@ function CompactTreeRow({
       {badge && (
         <span
           title={badge.label}
-          className={`shrink-0 rounded px-1 font-mono text-[9.5px] font-semibold ${badge.cls}`}
+          className={`shrink-0 rounded px-1 font-mono text-micro font-semibold ${badge.cls}`}
         >
           {badge.letter}
         </span>
@@ -730,7 +730,7 @@ export function WorkspaceDirTree({
       <div className="flex shrink-0 items-center justify-between gap-1 border-b border-zinc-800/60 bg-zinc-900/40 px-2.5 py-1.5">
         <div
           title={rootPath}
-          className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-300"
+          className="flex min-w-0 items-center gap-1.5 text-caption font-semibold uppercase tracking-wide text-zinc-300"
         >
           <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
           <span className="truncate">{rootName}</span>
@@ -808,14 +808,14 @@ export function WorkspaceDirTree({
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
               >
                 {t("common.clear")}
               </button>
             </div>
           ) : (
             <>
-              <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/50 px-2.5 py-1 text-[10.5px] text-zinc-500">
+              <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/50 px-2.5 py-1 text-micro text-zinc-500">
                 <span>
                   {searchResults.length >= WORKSPACE_SEARCH_LIMIT
                     ? t("fileTree.searchCountCapped", {
@@ -879,13 +879,13 @@ export function WorkspaceDirTree({
         <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-4 text-center text-xs text-zinc-500">
           <FolderOpen className="h-6 w-6 text-zinc-700" />
           <p>{t("fileTree.emptyDir")}</p>
-          <span className="max-w-full truncate font-mono text-[10px] text-zinc-600">
+          <span className="max-w-full truncate font-mono text-micro text-zinc-600">
             {rootPath}
           </span>
           {alternateRoot && alternateRoot !== rootPath && (
             <button
               onClick={() => onChangeRoot(alternateRoot)}
-              className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/25"
+              className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-caption font-medium text-indigo-300 hover:bg-indigo-500/25"
             >
               {locale === "en"
                 ? `Switch to ${alternateRoot.split("/").pop()}`
@@ -894,7 +894,7 @@ export function WorkspaceDirTree({
           )}
           <button
             onClick={() => void handlePickFolder()}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
           >
             {t("drawer.pickWorkspaceBtn")}
           </button>
@@ -980,7 +980,7 @@ function LazyDirRow({
             {children.length === 0 && !isLoading ? (
               <div
                 style={{ paddingLeft: 26 + depth * 12 }}
-                className="py-1 text-[10.5px] text-zinc-500"
+                className="py-1 text-micro text-zinc-500"
               >
                 ({t("fileTree.emptyDir")})
               </div>

@@ -149,7 +149,7 @@ export function UpdateModal({
                 type="button"
                 disabled={state.checking}
                 onClick={onCheckNow}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1 text-caption text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${state.checking ? "animate-spin" : ""}`}
@@ -174,12 +174,12 @@ export function UpdateModal({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div>
-                  <div className="text-[10.5px] text-zinc-500">
+                  <div className="text-micro text-zinc-500">
                     {t("update.currentVersion")}
                   </div>
                   <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100">
                     v{current?.version ?? "0.1.1"}
-                    <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-normal text-zinc-400">
+                    <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-micro font-normal text-zinc-400">
                       {current?.gitShortSha ?? "unknown"}
                     </span>
                   </div>
@@ -189,7 +189,7 @@ export function UpdateModal({
                   <>
                     <ArrowRight className="h-3.5 w-3.5 text-zinc-500" />
                     <div>
-                      <div className="text-[10.5px] text-indigo-400">
+                      <div className="text-micro text-indigo-400">
                         {t("update.latestVersion")}
                       </div>
                       <div className="mt-0.5 font-mono text-xs font-semibold text-indigo-300">
@@ -198,7 +198,7 @@ export function UpdateModal({
                           state.checkResult.latestVersion ??
                           current?.version ??
                           "0.1.1"}
-                        <span className="ml-1.5 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-normal text-indigo-300">
+                        <span className="ml-1.5 rounded bg-indigo-500/20 px-1.5 py-0.5 text-micro font-normal text-indigo-300">
                           {state.builtShortCommit ??
                             state.checkResult.latestShortSha}
                         </span>
@@ -210,7 +210,7 @@ export function UpdateModal({
 
               <div className="flex items-center gap-1.5">
                 {current?.branch && (
-                  <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                  <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-micro text-zinc-400">
                     {t("update.branchLabel")}: {current.branch}
                   </span>
                 )}
@@ -254,7 +254,7 @@ export function UpdateModal({
                   onClick={() =>
                     void api.openExternalUrl(state.checkResult!.compareUrl!)
                   }
-                  className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline"
+                  className="inline-flex items-center gap-1 text-caption text-indigo-400 hover:text-indigo-300 hover:underline"
                 >
                   {t("update.viewOnGithub")}
                   <ExternalLink className="h-3 w-3" />
@@ -283,7 +283,7 @@ export function UpdateModal({
                   return (
                     <div
                       key={step}
-                      className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition ${
+                      className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-micro font-medium transition ${
                         done
                           ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                           : active
@@ -303,19 +303,19 @@ export function UpdateModal({
               </div>
 
               {isBuilding && (
-                <p className="text-[11px] text-zinc-400">
+                <p className="text-caption text-zinc-400">
                   {t("update.backgroundHint")}
                 </p>
               )}
 
               {isReady && (
-                <p className="text-[11px] text-emerald-300/90">
+                <p className="text-caption text-emerald-300/90">
                   {t("update.readyBanner")}
                 </p>
               )}
 
               {isError && state.buildError && (
-                <div className="rounded-lg border border-rose-500/35 bg-rose-950/25 p-2.5 font-mono text-[11px] text-rose-300 whitespace-pre-wrap">
+                <div className="rounded-lg border border-rose-500/35 bg-rose-950/25 p-2.5 font-mono text-caption text-rose-300 whitespace-pre-wrap">
                   {state.buildError}
                 </div>
               )}
@@ -326,7 +326,7 @@ export function UpdateModal({
                   <button
                     type="button"
                     onClick={() => setShowLogs((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+                    className="inline-flex items-center gap-1 text-caption text-zinc-400 hover:text-zinc-200"
                   >
                     {showLogs ? (
                       <ChevronDown className="h-3.5 w-3.5" />
@@ -338,7 +338,7 @@ export function UpdateModal({
                       : t("update.showLogs", { count: state.logs.length })}
                   </button>
                   {showLogs && (
-                    <div className="mt-2 max-h-44 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] leading-relaxed text-zinc-300">
+                    <div className="mt-2 max-h-44 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-micro leading-relaxed text-zinc-300">
                       {state.logs.map((line, i) => (
                         <div key={i} className="whitespace-pre-wrap break-all">
                           {line}
@@ -354,7 +354,7 @@ export function UpdateModal({
 
           {/* Active task warning when ready to restart */}
           {isReady && activeWorkCount > 0 && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-950/15 px-3 py-2.5 text-[11.5px] text-amber-200/90">
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-950/15 px-3 py-2.5 text-caption text-amber-200/90">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
               <span>
                 {t("update.activeTasksWarn", { count: activeWorkCount })}
@@ -365,7 +365,7 @@ export function UpdateModal({
           {/* Changelog commits */}
           {state.checkResult && state.checkResult.commits.length > 0 && (
             <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <div className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
                 <GitCommitHorizontal className="h-3.5 w-3.5" />
                 {t("update.changelogTitle")}
               </div>
@@ -376,16 +376,16 @@ export function UpdateModal({
                     className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-zinc-900/70"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[11.5px] text-zinc-200">
+                      <div className="truncate text-caption text-zinc-200">
                         {c.message}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-zinc-500">
+                      <div className="mt-0.5 flex items-center gap-2 font-mono text-micro text-zinc-500">
                         <span className="text-indigo-400/90">{c.sha}</span>
                         {c.author && <span>{c.author}</span>}
                       </div>
                     </div>
                     {c.date && (
-                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                      <span className="shrink-0 font-mono text-micro text-zinc-500">
                         {formatShortDate(c.date)}
                       </span>
                     )}
@@ -397,13 +397,13 @@ export function UpdateModal({
 
           {/* Fallback note when auto-update cannot swap in-place (dev mode or non-writable dir) */}
           {current && !current.canAutoUpdate && (
-            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
+            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-caption text-zinc-400">
               {current.cannotUpdateReason && <p>{current.cannotUpdateReason}</p>}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
                   onClick={() => void handleRunInTerminal()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-medium text-indigo-300 transition hover:bg-indigo-500/25"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-caption font-medium text-indigo-300 transition hover:bg-indigo-500/25"
                 >
                   <Terminal className="h-3.5 w-3.5" />
                   {t("update.openTerminalUpdate")}
@@ -411,7 +411,7 @@ export function UpdateModal({
                 <button
                   type="button"
                   onClick={() => void handleCopyCmd()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-caption text-zinc-300 transition hover:bg-zinc-800"
                 >
                   {copiedCmd ? (
                     <Check className="h-3.5 w-3.5 text-emerald-400" />

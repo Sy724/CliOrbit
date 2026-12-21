@@ -76,7 +76,7 @@ export default function StatsDashboard({
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
         className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-6 ${
-          sidebarCollapsed ? "pl-[84px]" : "pl-6"
+          sidebarCollapsed ? "pl-(--inset-traffic)" : "pl-6"
         }`}
       >
         <div data-tauri-drag-region className="flex items-center gap-2.5">
@@ -85,7 +85,7 @@ export default function StatsDashboard({
               <button
                 type="button"
                 onClick={onExpandSidebar}
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                className="btn-icon"
               >
                 <PanelLeftOpen className="h-3.5 w-3.5" />
               </button>
@@ -97,7 +97,7 @@ export default function StatsDashboard({
           >
             {t("stats.title")}
           </h1>
-          <span className="text-[11px] text-zinc-500">
+          <span className="text-caption text-zinc-500">
             {t("stats.subtitle")}
           </span>
         </div>
@@ -169,7 +169,7 @@ export default function StatsDashboard({
                   <h2 className="text-xs font-semibold text-zinc-200">
                     {t("stats.dailyTrend")}
                   </h2>
-                  <div className="flex items-center gap-3 text-[10.5px] text-zinc-400">
+                  <div className="flex items-center gap-3 text-micro text-zinc-400">
                     <span className="flex items-center gap-1">
                       <span className="h-2 w-2 rounded-xs bg-indigo-400" />
                       {t("stats.colInput")}
@@ -296,7 +296,7 @@ export default function StatsDashboard({
                               }}
                             />
                           </div>
-                          <div className="mt-1 flex items-center justify-between text-[10.5px] text-zinc-500">
+                          <div className="mt-1 flex items-center justify-between text-micro text-zinc-500">
                             <span>
                               {t("stats.sessionsCount", {
                                 count: item.sessionCount,
@@ -327,7 +327,7 @@ export default function StatsDashboard({
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr className="border-b border-zinc-800 text-[11px] text-zinc-500">
+                      <tr className="border-b border-zinc-800 text-caption text-zinc-500">
                         <th className="pb-2 font-medium">{t("stats.colModel")}</th>
                         <th className="pb-2 text-right font-medium">
                           {t("stats.colSessions")}
@@ -341,7 +341,7 @@ export default function StatsDashboard({
                     <tbody className="divide-y divide-zinc-800/50">
                       {stats.byModel.map((m) => (
                         <tr key={m.model} className="hover:bg-zinc-800/30">
-                          <td className="max-w-[200px] truncate py-2 font-mono text-[11.5px] text-zinc-200">
+                          <td className="max-w-[200px] truncate py-2 font-mono text-caption text-zinc-200">
                             {m.model}
                           </td>
                           <td className="py-2 text-right text-zinc-400">
@@ -370,7 +370,7 @@ export default function StatsDashboard({
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr className="border-b border-zinc-800 text-[11px] text-zinc-500">
+                      <tr className="border-b border-zinc-800 text-caption text-zinc-500">
                         <th className="pb-2 font-medium">
                           {locale === "en" ? "Project" : "项目"}
                         </th>
@@ -436,7 +436,7 @@ function KpiCard({
       <div className="mt-2 font-mono text-2xl font-semibold tracking-tight text-zinc-50">
         {value}
       </div>
-      <div className="mt-1 truncate text-[11px] text-zinc-500">{sub}</div>
+      <div className="mt-1 truncate text-caption text-zinc-500">{sub}</div>
     </div>
   );
 }

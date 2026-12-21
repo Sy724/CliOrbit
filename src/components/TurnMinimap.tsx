@@ -101,12 +101,12 @@ export function TurnMinimap({
           style={{ top: hovered.top, left: hovered.left }}
           className="pointer-events-none fixed z-50 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900/95 px-3 py-2.5 shadow-2xl backdrop-blur-xs"
         >
-          <div className="mb-1 flex items-center justify-between text-[10.5px] text-zinc-400">
+          <div className="mb-1 flex items-center justify-between text-micro text-zinc-400">
             <span className="font-semibold text-indigo-400">
               #{hovered.node.turnNumber} {t("minimap.turnLabel", { n: hovered.node.turnNumber })}
             </span>
             {hovered.node.timestamp && (
-              <span className="font-mono text-[10px] text-zinc-500">
+              <span className="font-mono text-micro text-zinc-500">
                 {formatTimestamp(hovered.node.timestamp, locale)}
               </span>
             )}

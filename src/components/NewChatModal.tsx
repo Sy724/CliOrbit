@@ -153,7 +153,7 @@ export function NewChatModal({
 
         {/* CLI Picker */}
         <div>
-          <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+          <label className="mb-1.5 block text-caption font-medium text-zinc-400">
             {t("newChat.selectCli")}
           </label>
           <div className="grid grid-cols-3 gap-2">
@@ -183,7 +183,7 @@ export function NewChatModal({
                       }`}
                     />
                   </div>
-                  <span className="mt-1 max-w-full truncate font-mono text-[10px] text-zinc-500">
+                  <span className="mt-1 max-w-full truncate font-mono text-micro text-zinc-500">
                     {cli.version ?? t("newChat.notInstalled")}
                   </span>
                 </button>
@@ -194,7 +194,7 @@ export function NewChatModal({
 
         {/* Workspace path + Native Finder picker */}
         <div>
-          <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <label className="mb-1.5 flex items-center gap-1.5 text-caption font-medium text-zinc-400">
             <FolderGit2 className="h-3.5 w-3.5" />
             {t("newChat.workspace")}
           </label>
@@ -223,7 +223,7 @@ export function NewChatModal({
                   type="button"
                   key={ws.workspacePath}
                   onClick={() => setWorkspacePath(ws.workspacePath)}
-                  className={`rounded-md border px-2 py-0.5 text-[10.5px] transition ${
+                  className={`rounded-md border px-2 py-0.5 text-micro transition ${
                     workspacePath === ws.workspacePath
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                       : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
@@ -239,7 +239,7 @@ export function NewChatModal({
         {/* Model + Reasoning Effort + Execution Mode */}
         <div className="grid grid-cols-3 gap-2.5">
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Cpu className="h-3 w-3" />
               {t("newChat.model")}
             </label>
@@ -256,7 +256,7 @@ export function NewChatModal({
             </SelectField>
           </div>
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Brain className="h-3 w-3" />
               {t("newChat.effort")}
             </label>
@@ -274,7 +274,7 @@ export function NewChatModal({
             </SelectField>
           </div>
           <div>
-            <label className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Shield className="h-3 w-3" />
               {t("newChat.mode")}
             </label>
@@ -295,7 +295,7 @@ export function NewChatModal({
 
         {/* Prompt */}
         <div>
-          <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+          <label className="mb-1.5 block text-caption font-medium text-zinc-400">
             {t("newChat.promptLabel")}
           </label>
           <textarea

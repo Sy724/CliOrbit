@@ -1026,13 +1026,9 @@ impl UpdaterManager {
             return;
         }
 
-        // Remove any quarantine xattrs & apply free local ad-hoc signature for Apple Silicon
+        // Remove any quarantine xattrs; ad-hoc signing runs right after writing install-meta.json during apply
         let _ = Command::new("xattr")
             .args(["-cr"])
-            .arg(&extracted_app)
-            .status();
-        let _ = Command::new("codesign")
-            .args(["--force", "--deep", "--sign", "-"])
             .arg(&extracted_app)
             .status();
 
@@ -1178,10 +1174,6 @@ fi
 
 rm -rf "$STAGE_APP"
 cp -R "$BUILT_APP" "$STAGE_APP"
-xattr -cr "$STAGE_APP" 2>/dev/null || true
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$STAGE_APP" 2>/dev/null || true
-fi
 
 mkdir -p "$STAGE_APP/Contents/Resources"
 cat >"$STAGE_APP/Contents/Resources/install-meta.json" <<'CLIORBIT_META_EOF'
@@ -1190,6 +1182,11 @@ CLIORBIT_META_EOF
 
 if [ -d "$SRC_DIR" ]; then
   cp "$STAGE_APP/Contents/Resources/install-meta.json" "$SRC_DIR/.install-meta.json" 2>/dev/null || true
+fi
+
+xattr -cr "$STAGE_APP" 2>/dev/null || true
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$STAGE_APP" 2>/dev/null || true
 fi
 
 # Atomic swap with automatic rollback if launch fails

@@ -4,7 +4,7 @@ pub mod parser;
 use anyhow::{anyhow, Result};
 use parser::{parse_stream_line, StreamParseState};
 use serde::{Deserialize, Serialize};
-use session_hub_core::{resolve_login_path, CliSource};
+use session_hub_core::{join_paths_prioritizing, resolve_login_path, CliSource};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -684,9 +684,9 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
         return Vec::new();
     };
 
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(&bin);
     cmd.arg("models").stdin(Stdio::null());
-    if let Ok(p) = std::env::join_paths(&paths) {
+    if let Some(p) = join_paths_prioritizing(&bin, &paths) {
         cmd.env("PATH", p);
     }
 
@@ -796,7 +796,7 @@ impl ChatManager {
         let bin_path = find_executable(built.binary_name, &search_paths)
             .ok_or_else(|| anyhow!("未找到可执行文件 `{}`，请确认已安装该 CLI", built.binary_name))?;
 
-        let joined_path = std::env::join_paths(&search_paths).ok();
+        let joined_path = join_paths_prioritizing(&bin_path, &search_paths);
 
         let mut cmd = Command::new(&bin_path);
         cmd.args(&built.args)

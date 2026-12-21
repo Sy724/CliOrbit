@@ -479,15 +479,27 @@ export default function App() {
     ) => {
       setScanningClis(true);
       try {
-        const [scan, ws, archCount] = await Promise.all([
+        const [scanRes, wsRes, archRes] = await Promise.allSettled([
           api.detectClis(forceRefresh),
           api.listWorkspaces(sourceFilter, onlyArchived),
           api.getArchivedCount(),
         ]);
-        setClis(scan.clis);
-        setLastCliScan(scan.scannedAt);
-        setWorkspaces(ws);
-        setArchivedCount(archCount);
+        if (scanRes.status === "fulfilled") {
+          setClis(scanRes.value.clis);
+          setLastCliScan(scanRes.value.scannedAt);
+        } else {
+          console.error("Failed to detect CLIs:", scanRes.reason);
+        }
+        if (wsRes.status === "fulfilled") {
+          setWorkspaces(wsRes.value);
+        } else {
+          console.error("Failed to list workspaces:", wsRes.reason);
+        }
+        if (archRes.status === "fulfilled") {
+          setArchivedCount(archRes.value);
+        } else {
+          console.error("Failed to get archived count:", archRes.reason);
+        }
       } finally {
         setScanningClis(false);
       }
@@ -1053,8 +1065,12 @@ export default function App() {
     void (async () => {
       setSyncing(true);
       try {
-        await api.syncSessions();
-        await Promise.all([
+        try {
+          await api.syncSessions();
+        } catch (err) {
+          console.error("Initial session sync failed:", err);
+        }
+        await Promise.allSettled([
           loadMetadata(null, false),
           loadSessions(null, null, "", false, false),
           refreshTraySummary(0),

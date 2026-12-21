@@ -9,3 +9,6 @@ chrono.workspace = true
 dirs.workspace = true
 serde.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

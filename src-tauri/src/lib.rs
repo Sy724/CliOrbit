@@ -47,14 +47,11 @@ async fn detect_clis(
     state: State<'_, AppState>,
     force_refresh: Option<bool>,
 ) -> Result<CliScanResult, String> {
-    let counts = state
-        .index
-        .counts_by_source()
-        .map_err(|e| e.to_string())?;
+    let counts = state.index.counts_by_source().unwrap_or_default();
 
     if force_refresh != Some(true) {
         let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
-        if !guard.is_empty() {
+        if !guard.is_empty() && guard.iter().any(|c| c.installed) {
             for cli in guard.iter_mut() {
                 cli.session_count = cli
                     .source

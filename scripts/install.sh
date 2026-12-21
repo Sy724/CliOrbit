@@ -264,18 +264,27 @@ EOF
   fi
 }
 
+is_app_running() {
+  pgrep -x "cli-orbit" >/dev/null 2>&1 || pgrep -x "CliOrbit" >/dev/null 2>&1
+}
+
 quit_running_app() {
-  if pgrep -x "CliOrbit" >/dev/null 2>&1; then
+  if is_app_running; then
     info "Stopping running CliOrbit instance..."
     osascript -e 'tell application "CliOrbit" to quit' >/dev/null 2>&1 || true
     waited=0
-    while pgrep -x "CliOrbit" >/dev/null 2>&1 && [ "$waited" -lt 10 ]; do
+    while is_app_running && [ "$waited" -lt 10 ]; do
       sleep 0.5
       waited=$((waited + 1))
     done
-    if pgrep -x "CliOrbit" >/dev/null 2>&1; then
+    if is_app_running; then
+      pkill -x "cli-orbit" >/dev/null 2>&1 || true
       pkill -x "CliOrbit" >/dev/null 2>&1 || true
-      sleep 0.5
+      waited=0
+      while is_app_running && [ "$waited" -lt 10 ]; do
+        sleep 0.3
+        waited=$((waited + 1))
+      done
     fi
   fi
 }
@@ -309,14 +318,15 @@ swap_and_launch_app() {
   info "Staging new bundle at $stage_app..."
   rm -rf "$stage_app"
   cp -R "$built_app" "$stage_app"
-  xattr -cr "$stage_app" >/dev/null 2>&1 || true
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$stage_app" >/dev/null 2>&1 || true
-  fi
 
   write_install_meta "$stage_app/Contents/Resources/install-meta.json" "$install_mode" "$app_version" "$commit_sha" "$short_sha" "$target_dir"
   if [ -d "$CLIORBIT_SRC_DIR" ]; then
     write_install_meta "$CLIORBIT_SRC_DIR/.install-meta.json" "$install_mode" "$app_version" "$commit_sha" "$short_sha" "$target_dir"
+  fi
+
+  xattr -cr "$stage_app" >/dev/null 2>&1 || true
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$stage_app" >/dev/null 2>&1 || true
   fi
 
   quit_running_app

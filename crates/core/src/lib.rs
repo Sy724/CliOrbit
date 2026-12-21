@@ -5,8 +5,8 @@ pub mod pricing;
 
 pub use adapter::{CliAdapter, ParsedSession};
 pub use discovery::{
-    detect_cli_binary, discover_all_clis, invalidate_path_cache, resolve_login_path,
-    watchable_bin_dirs,
+    detect_cli_binary, discover_all_clis, invalidate_path_cache, join_paths_prioritizing,
+    resolve_login_path, watchable_bin_dirs,
 };
 pub use models::*;
 pub use pricing::estimate_cost_usd;

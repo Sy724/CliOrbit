@@ -142,7 +142,7 @@ jobs:
           branch = "main" if ref_type == "tag" else ref_name
 
           pkg = json.load(open("package.json"))
-          version = pkg.get("version", "0.1.1")
+          version = pkg.get("version", "0.1.2")
 
           # Recent commits for in-app changelog display (zero GitHub API calls needed!)
           log_out = subprocess.check_output(

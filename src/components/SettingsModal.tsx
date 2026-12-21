@@ -548,7 +548,7 @@ export function SettingsModal({
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 font-mono text-xs font-semibold text-zinc-100">
                   <span>
-                    CliOrbit v{updaterState.versionInfo?.version ?? "0.1.1"}
+                    CliOrbit v{updaterState.versionInfo?.version ?? "0.1.2"}
                   </span>
                   {updaterState.versionInfo?.gitShortSha && (
                     <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-micro font-normal text-zinc-400">

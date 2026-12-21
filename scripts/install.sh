@@ -374,7 +374,7 @@ do_prebuilt_install_or_check() {
   remote_short=$(read_json_field "$manifest_file" "shortCommit")
   asset_url=$(read_manifest_asset_field "$manifest_file" "$arch" "url")
   asset_sha256=$(read_manifest_asset_field "$manifest_file" "$arch" "sha256")
-  [ -n "$remote_version" ] || remote_version="0.1.1"
+  [ -n "$remote_version" ] || remote_version="0.1.2"
   [ -n "$remote_short" ] || remote_short=$(printf '%s' "$remote_commit" | cut -c1-7)
   [ -n "$asset_url" ] || die "No prebuilt macOS ($arch) package listed in latest.json (pass --from-source to build locally)."
 
@@ -673,7 +673,7 @@ build_from_source() {
   commit_sha=$(git -C "$CLIORBIT_SRC_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
   short_sha=$(git -C "$CLIORBIT_SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
   app_version=$(read_json_field "$CLIORBIT_SRC_DIR/package.json" "version")
-  [ -n "$app_version" ] || app_version="0.1.1"
+  [ -n "$app_version" ] || app_version="0.1.2"
 
   if [ "$CLIORBIT_BUILD_ONLY" -eq 1 ]; then
     printf 'CLIORBIT_BUILT_APP:%s\n' "$built_app"

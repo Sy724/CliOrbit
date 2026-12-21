@@ -275,8 +275,8 @@ build_and_install() {
   cd "$CLIORBIT_SRC_DIR"
 
   info "Installing frontend dependencies..."
-  if ! pnpm install --frozen-lockfile; then
-    pnpm install
+  if ! CI=true pnpm install --frozen-lockfile; then
+    CI=true pnpm install --no-frozen-lockfile
   fi
 
   info "Building CliOrbit.app (first build compiles Rust crates and may take 1-3 minutes)..."

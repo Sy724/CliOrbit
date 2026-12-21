@@ -14,14 +14,21 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCw,
   Settings,
+  Sparkles,
   X,
 } from "lucide-react";
 import { SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
 import { Tooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
-import type { CliSource, DetectedCli, WorkspaceStat } from "../types";
+import type {
+  CliSource,
+  DetectedCli,
+  UpdateStage,
+  WorkspaceStat,
+} from "../types";
 
 export type ActiveTab = "sessions" | "analytics";
 
@@ -38,6 +45,8 @@ interface SidebarProps {
   syncing: boolean;
   runningCount: number;
   totalSessions: number;
+  updateAvailableCount: number;
+  updateStage: UpdateStage;
   onChangeTab: (tab: ActiveTab) => void;
   onSelectSource: (source: CliSource | null) => void;
   onSelectWorkspace: (workspace: string | null) => void;
@@ -49,6 +58,7 @@ interface SidebarProps {
   onOpenCliModal: () => void;
   onOpenNewChat: () => void;
   onOpenSettings: () => void;
+  onOpenUpdateModal: () => void;
   onCollapse: () => void;
 }
 
@@ -65,6 +75,8 @@ export function Sidebar({
   syncing,
   runningCount,
   totalSessions,
+  updateAvailableCount,
+  updateStage,
   onChangeTab,
   onSelectSource,
   onSelectWorkspace,
@@ -76,12 +88,20 @@ export function Sidebar({
   onOpenCliModal,
   onOpenNewChat,
   onOpenSettings,
+  onOpenUpdateModal,
   onCollapse,
 }: SidebarProps) {
   const { locale, setLocale, t } = useI18n();
   const trackedClis = clis.filter((c) => c.sessionSupported && c.source !== null);
   const extraInstalledClis = clis.filter((c) => !c.sessionSupported && c.installed);
   const installedCount = clis.filter((c) => c.installed).length;
+  const isUpdateBuilding =
+    updateStage === "syncing" ||
+    updateStage === "deps" ||
+    updateStage === "building";
+  const isUpdateReady = updateStage === "ready";
+  const showUpdateBanner =
+    isUpdateReady || isUpdateBuilding || updateAvailableCount > 0;
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/90 select-none">
@@ -419,6 +439,42 @@ export function Sidebar({
           )}
         </div>
       </div>
+
+      {/* Non-intrusive update indicator */}
+      {showUpdateBanner && (
+        <div className="border-t border-zinc-800/70 px-2.5 py-2">
+          <button
+            type="button"
+            onClick={onOpenUpdateModal}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+              isUpdateReady
+                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                : isUpdateBuilding
+                ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
+                : "border-indigo-500/35 bg-indigo-500/12 text-indigo-300 hover:bg-indigo-500/20"
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              {isUpdateReady ? (
+                <RotateCw className="h-3 w-3 shrink-0" />
+              ) : isUpdateBuilding ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3 shrink-0" />
+              )}
+              <span className="truncate">
+                {isUpdateReady
+                  ? t("update.sidebarReady")
+                  : isUpdateBuilding
+                  ? t("update.sidebarBuilding")
+                  : t("update.sidebarAvailable", {
+                      count: updateAvailableCount,
+                    })}
+              </span>
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Live monitor footer */}
       <button

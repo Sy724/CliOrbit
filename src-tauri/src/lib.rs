@@ -3,11 +3,13 @@ mod git;
 mod macos;
 mod terminal;
 mod tray;
+mod updater;
 mod watcher;
 
 use git::GitStatusReport;
 use macos::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
+use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
 use session_hub_adapters::{
     adapter_for, default_adapters, promote_codex_exec_thread_to_interactive,
 };
@@ -32,6 +34,7 @@ pub struct AppState {
     pub last_clis: Arc<Mutex<Vec<DetectedCli>>>,
     pub chat_manager: Arc<ChatManager>,
     pub terminal_manager: Arc<TerminalManager>,
+    pub updater_manager: Arc<UpdaterManager>,
     pub close_to_tray: Arc<AtomicBool>,
 }
 
@@ -696,6 +699,38 @@ async fn terminal_close(state: State<'_, AppState>, id: String) -> Result<(), St
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn get_app_version_info() -> AppVersionInfo {
+    updater::get_app_version_info()
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(updater::check_for_updates)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn start_background_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.updater_manager.start_background_update(app)
+}
+
+#[tauri::command]
+fn cancel_background_update(state: State<'_, AppState>) -> bool {
+    state.updater_manager.cancel_background_update()
+}
+
+#[tauri::command]
+fn apply_update_and_restart(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.updater_manager.apply_update_and_restart(
+        app,
+        state.close_to_tray.clone(),
+        state.chat_manager.clone(),
+        state.terminal_manager.clone(),
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let index = Arc::new(
@@ -705,6 +740,7 @@ pub fn run() {
     let last_clis = Arc::new(Mutex::new(Vec::new()));
     let chat_manager = Arc::new(ChatManager::new());
     let terminal_manager = Arc::new(TerminalManager::new());
+    let updater_manager = Arc::new(UpdaterManager::default());
     let close_to_tray = Arc::new(AtomicBool::new(true));
 
     let watcher_index = index.clone();
@@ -713,6 +749,7 @@ pub fn run() {
     let close_flag_win = close_to_tray.clone();
     let exit_chat_manager = chat_manager.clone();
     let exit_terminal_manager = terminal_manager.clone();
+    let exit_updater_manager = updater_manager.clone();
 
     tauri::Builder::default()
         .manage(AppState {
@@ -721,6 +758,7 @@ pub fn run() {
             last_clis,
             chat_manager,
             terminal_manager,
+            updater_manager,
             close_to_tray,
         })
         .setup(move |app| {
@@ -745,11 +783,13 @@ pub fn run() {
                 } else {
                     exit_chat_manager.cancel_all();
                     exit_terminal_manager.close_all();
+                    exit_updater_manager.cancel_background_update();
                 }
             }
             WindowEvent::Destroyed => {
                 exit_chat_manager.cancel_all();
                 exit_terminal_manager.close_all();
+                exit_updater_manager.cancel_background_update();
             }
             _ => {}
         })
@@ -793,6 +833,11 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            get_app_version_info,
+            check_for_updates,
+            start_background_update,
+            cancel_background_update,
+            apply_update_and_restart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -5,9 +5,11 @@ import {
   Monitor,
   Moon,
   Plus,
+  RefreshCw,
   Settings2,
   Shield,
   Slash,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
@@ -17,6 +19,7 @@ import {
 import { api, getExecutionModeOptions } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { SelectField } from "./SelectField";
+import type { UpdaterUiState } from "./UpdateModal";
 import type {
   AppSettings,
   FontSizeOption,
@@ -28,7 +31,10 @@ import type { ExecutionMode, PromptTemplate, TerminalApp } from "../types";
 
 interface SettingsModalProps {
   settings: AppSettings;
+  updaterState: UpdaterUiState;
   onChange: (next: AppSettings) => void;
+  onCheckUpdates: () => void;
+  onOpenUpdater: () => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -43,7 +49,10 @@ const TERMINALS: { value: TerminalApp; label: string }[] = [
 
 export function SettingsModal({
   settings,
+  updaterState,
   onChange,
+  onCheckUpdates,
+  onOpenUpdater,
   onClose,
   onNotify,
 }: SettingsModalProps) {
@@ -428,6 +437,86 @@ export function SettingsModal({
                 <Plus className="h-3.5 w-3.5" />
                 {t("settings.templatesAdd")}
               </button>
+            </div>
+          </section>
+
+          {/* Version & Updates */}
+          <section className="space-y-2">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Sparkles className="h-3.5 w-3.5" />
+              {t("settings.versionSection")}
+            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 font-mono text-xs font-semibold text-zinc-100">
+                  <span>
+                    CliOrbit v{updaterState.versionInfo?.version ?? "0.1.1"}
+                  </span>
+                  {updaterState.versionInfo?.gitShortSha && (
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-normal text-zinc-400">
+                      {updaterState.versionInfo.gitShortSha}
+                    </span>
+                  )}
+                  {updaterState.stage === "ready" ? (
+                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-300">
+                      {t("settings.versionReady")}
+                    </span>
+                  ) : updaterState.checkResult?.hasUpdate ? (
+                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-indigo-300">
+                      {t("settings.versionHasUpdate", {
+                        count: Math.max(1, updaterState.checkResult.aheadBy),
+                      })}
+                    </span>
+                  ) : updaterState.checkResult ? (
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-400">
+                      {t("settings.versionUpToDate")}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {t("update.branchLabel")}:{" "}
+                  <span className="font-mono">
+                    {updaterState.versionInfo?.branch ?? "main"}
+                  </span>
+                  {updaterState.versionInfo?.installMode && (
+                    <span className="ml-2">
+                      · {updaterState.versionInfo.installMode}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={updaterState.checking}
+                  onClick={onCheckUpdates}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${updaterState.checking ? "animate-spin" : ""}`}
+                  />
+                  {updaterState.checking
+                    ? t("update.checking")
+                    : t("update.checkNow")}
+                </button>
+                {(updaterState.checkResult?.hasUpdate ||
+                  updaterState.stage === "ready" ||
+                  updaterState.stage === "syncing" ||
+                  updaterState.stage === "deps" ||
+                  updaterState.stage === "building") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenUpdater();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-indigo-400"
+                  >
+                    {t("settings.versionOpenUpdater")}
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         </div>

@@ -350,3 +350,58 @@ export interface GitStatusReport {
   files: GitChangedFile[];
   recentCommits: GitCommitEntry[];
 }
+
+export interface AppVersionInfo {
+  version: string;
+  gitSha: string;
+  gitShortSha: string;
+  branch: string;
+  buildTs: string;
+  repoUrl: string;
+  installMode: string;
+  appBundlePath: string | null;
+  srcDir: string;
+  canAutoUpdate: boolean;
+  cannotUpdateReason: string | null;
+}
+
+export interface UpdateCommitItem {
+  sha: string;
+  message: string;
+  date: string;
+  author: string;
+}
+
+export interface UpdateCheckResult {
+  current: AppVersionInfo;
+  hasUpdate: boolean;
+  latestVersion: string | null;
+  latestSha: string;
+  latestShortSha: string;
+  aheadBy: number;
+  commits: UpdateCommitItem[];
+  compareUrl: string | null;
+  checkedAt: number;
+}
+
+export type UpdateStage =
+  | "idle"
+  | "checking"
+  | "syncing"
+  | "deps"
+  | "building"
+  | "ready"
+  | "applying"
+  | "error"
+  | "cancelled";
+
+export interface UpdateProgressEvent {
+  stage: UpdateStage;
+  message: string;
+  logLine: string | null;
+  builtAppPath: string | null;
+  builtCommit: string | null;
+  builtShortCommit: string | null;
+  builtVersion: string | null;
+  error: string | null;
+}

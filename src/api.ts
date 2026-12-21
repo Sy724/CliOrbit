@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Locale } from "./i18n";
 import type {
+  AppVersionInfo,
   ChatRequest,
   CliModelOption,
   CliScanResult,
@@ -19,6 +20,7 @@ import type {
   TerminalApp,
   TerminalInfo,
   TokenStatsReport,
+  UpdateCheckResult,
   WorkspaceStat,
 } from "./types";
 
@@ -130,6 +132,11 @@ export const api = {
   terminalResize: (id: string, cols: number, rows: number) =>
     invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  getAppVersionInfo: () => invoke<AppVersionInfo>("get_app_version_info"),
+  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  startBackgroundUpdate: () => invoke<void>("start_background_update"),
+  cancelBackgroundUpdate: () => invoke<boolean>("cancel_background_update"),
+  applyUpdateAndRestart: () => invoke<void>("apply_update_and_restart"),
 };
 
 export function formatTokens(n: number): string {

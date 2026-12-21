@@ -23,6 +23,7 @@ import {
   TerminalPanel,
   type SessionTerminalStats,
 } from "./components/TerminalPanel";
+import { UpdateModal, type UpdaterUiState } from "./components/UpdateModal";
 import {
   applyAppearance,
   loadSettings,
@@ -43,6 +44,7 @@ import type {
   SessionSummary,
   SyncReport,
   TokenStatsReport,
+  UpdateProgressEvent,
   WorkspaceStat,
 } from "./types";
 
@@ -87,6 +89,19 @@ export default function App() {
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [showCliModal, setShowCliModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updaterState, setUpdaterState] = useState<UpdaterUiState>({
+    versionInfo: null,
+    checkResult: null,
+    checking: false,
+    checkError: null,
+    stage: "idle",
+    statusMessage: "",
+    logs: [],
+    buildError: null,
+    builtVersion: null,
+    builtShortCommit: null,
+  });
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
@@ -237,6 +252,160 @@ export default function App() {
       setStatusBanner((cur) => (cur === msg ? null : cur));
     }, 3500);
   }, []);
+
+  const runUpdateCheck = useCallback(
+    async (silent = false) => {
+      setUpdaterState((prev) => ({
+        ...prev,
+        checking: true,
+        checkError: silent ? prev.checkError : null,
+      }));
+      try {
+        const res = await api.checkForUpdates();
+        try {
+          localStorage.setItem(
+            "cli-orbit-last-update-check",
+            String(Date.now())
+          );
+        } catch {
+          // ignore
+        }
+        setUpdaterState((prev) => ({
+          ...prev,
+          versionInfo: res.current,
+          checkResult: res,
+          checking: false,
+          checkError: null,
+        }));
+        if (!silent) {
+          if (res.hasUpdate) {
+            setShowUpdateModal(true);
+          } else {
+            notify(
+              translate(stateRef.current.settings.locale, "update.upToDate")
+            );
+          }
+        }
+      } catch (e) {
+        const msg = String(e);
+        setUpdaterState((prev) => ({
+          ...prev,
+          checking: false,
+          checkError: silent ? prev.checkError : msg,
+        }));
+        if (!silent) {
+          notify(
+            translate(stateRef.current.settings.locale, "update.checkFail", {
+              err: msg,
+            })
+          );
+        }
+      }
+    },
+    [notify]
+  );
+
+  const handleStartUpdateBuild = useCallback(async () => {
+    setUpdaterState((prev) => ({
+      ...prev,
+      stage: "syncing",
+      statusMessage: "",
+      logs: [],
+      buildError: null,
+      builtVersion: null,
+      builtShortCommit: null,
+    }));
+    try {
+      await api.startBackgroundUpdate();
+    } catch (e) {
+      const msg = String(e);
+      setUpdaterState((prev) => ({
+        ...prev,
+        stage: "error",
+        buildError: msg,
+      }));
+      notify(msg);
+    }
+  }, [notify]);
+
+  const handleCancelUpdateBuild = useCallback(async () => {
+    try {
+      await api.cancelBackgroundUpdate();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleApplyUpdateAndRestart = useCallback(async () => {
+    setUpdaterState((prev) => ({ ...prev, stage: "applying" }));
+    try {
+      await api.applyUpdateAndRestart();
+    } catch (e) {
+      const msg = String(e);
+      setUpdaterState((prev) => ({
+        ...prev,
+        stage: "ready",
+        buildError: msg,
+      }));
+      notify(msg);
+    }
+  }, [notify]);
+
+  // Load local version info on mount, listen to background update progress, and run throttled silent check
+  useEffect(() => {
+    void api
+      .getAppVersionInfo()
+      .then((info) => {
+        setUpdaterState((prev) => ({ ...prev, versionInfo: info }));
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | null = null;
+    void listen<UpdateProgressEvent>("app-update-progress", (ev) => {
+      const p = ev.payload;
+      setUpdaterState((prev) => {
+        const nextLogs =
+          p.logLine !== null && p.logLine !== undefined
+            ? [...prev.logs.slice(-299), p.logLine]
+            : prev.logs;
+        return {
+          ...prev,
+          stage: p.stage,
+          statusMessage: p.message || prev.statusMessage,
+          logs: nextLogs,
+          buildError: p.error ?? (p.stage === "error" ? prev.buildError : null),
+          builtVersion: p.builtVersion ?? prev.builtVersion,
+          builtShortCommit: p.builtShortCommit ?? prev.builtShortCommit,
+        };
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+    let shouldCheck = true;
+    try {
+      const last = Number(
+        localStorage.getItem("cli-orbit-last-update-check") ?? "0"
+      );
+      if (last > 0 && Date.now() - last < SIX_HOURS_MS) {
+        shouldCheck = false;
+      }
+    } catch {
+      // ignore
+    }
+
+    const timer = shouldCheck
+      ? window.setTimeout(() => {
+          void runUpdateCheck(true);
+        }, 4000)
+      : null;
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (unlisten) unlisten();
+    };
+  }, [runUpdateCheck]);
 
   const loadMetadata = useCallback(
     async (
@@ -1359,6 +1528,12 @@ export default function App() {
           syncing={syncing}
           runningCount={runningTurns.length}
           totalSessions={totalSessions}
+          updateAvailableCount={
+            updaterState.checkResult?.hasUpdate
+              ? Math.max(1, updaterState.checkResult.aheadBy)
+              : 0
+          }
+          updateStage={updaterState.stage}
           onChangeTab={setActiveTab}
           onSelectSource={(src) => {
             setSelectedSource(src);
@@ -1385,6 +1560,7 @@ export default function App() {
           onOpenCliModal={() => setShowCliModal(true)}
           onOpenNewChat={() => setShowNewChatModal(true)}
           onOpenSettings={() => setShowSettingsModal(true)}
+          onOpenUpdateModal={() => setShowUpdateModal(true)}
           onCollapse={() =>
             setSettings((prev) => ({ ...prev, sidebarCollapsed: true }))
           }
@@ -1637,11 +1813,34 @@ export default function App() {
       {showSettingsModal && (
         <SettingsModal
           settings={settings}
+          updaterState={updaterState}
           onChange={(next) => {
             setSettings(next);
             setExecutionMode(next.defaultExecutionMode);
           }}
+          onCheckUpdates={() => void runUpdateCheck(false)}
+          onOpenUpdater={() => setShowUpdateModal(true)}
           onClose={() => setShowSettingsModal(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {showUpdateModal && (
+        <UpdateModal
+          state={updaterState}
+          activeWorkCount={
+            runningTurns.length +
+            Object.values(terminalStatsBySession).reduce(
+              (acc, s) => acc + s.running,
+              0
+            )
+          }
+          terminalApp={settings.terminalApp}
+          onCheckNow={() => void runUpdateCheck(false)}
+          onStartBuild={() => void handleStartUpdateBuild()}
+          onCancelBuild={() => void handleCancelUpdateBuild()}
+          onApplyRestart={() => void handleApplyUpdateAndRestart()}
+          onClose={() => setShowUpdateModal(false)}
           onNotify={notify}
         />
       )}

@@ -1,7 +1,8 @@
 #!/bin/sh
-# CliOrbit one-line macOS installer & updater (builds cleanly from local source)
+# CliOrbit one-line macOS installer & zero-signing updater (builds cleanly from local source)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --check
 #   curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --uninstall
 
 set -eu
@@ -13,6 +14,9 @@ CLIORBIT_INSTALL_DIR="${CLIORBIT_INSTALL_DIR:-/Applications}"
 CLIORBIT_NO_OPEN="${CLIORBIT_NO_OPEN:-0}"
 CLIORBIT_UNINSTALL=0
 CLIORBIT_PURGE=0
+CLIORBIT_CHECK_ONLY=0
+CLIORBIT_FORCE=0
+CLIORBIT_BUILD_ONLY=0
 
 if [ -t 1 ]; then
   C_RESET='\033[0m'
@@ -34,21 +38,26 @@ info()  { printf '%b==>%b %s\n' "$C_BLUE$C_BOLD" "$C_RESET" "$*"; }
 ok()    { printf '%b ✓%b  %s\n' "$C_GREEN$C_BOLD" "$C_RESET" "$*"; }
 warn()  { printf '%b !%b  %s\n' "$C_YELLOW$C_BOLD" "$C_RESET" "$*" >&2; }
 die()   { printf '%b ✗%b  %s\n' "$C_RED$C_BOLD" "$C_RESET" "$*" >&2; exit 1; }
+stage() { printf 'CLIORBIT_STAGE:%s\n' "$1"; }
 
 usage() {
   cat <<EOF
-CliOrbit macOS Installer (builds from source, zero signing friction)
+CliOrbit macOS Installer & Updater (builds from source, zero signing friction)
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh
   curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- [OPTIONS]
 
 Options:
+  --check             Check whether a newer version/commit is available without building
+  --force             Rebuild and reinstall even if already on the latest commit
+  --version <ref>     Alias for --branch (supports tags like v0.1.2 or branches)
   --branch <ref>      Git branch or tag to build (default: main)
   --dir <path>        Source cache directory (default: ~/.local/share/cliorbit-src)
   --install-dir <dir> Target Applications folder (default: /Applications)
+  --build-only        Build CliOrbit.app without stopping/replacing the running app
   --no-open           Install without launching CliOrbit automatically
-  --uninstall         Remove CliOrbit.app, LaunchAgent, and cached source
+  --uninstall         Remove CliOrbit.app, LaunchAgent, CLI helper, and cached source
   --purge             With --uninstall, also remove local SQLite index data
   -h, --help          Show this help message
 
@@ -64,8 +73,8 @@ EOF
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      --branch)
-        [ $# -ge 2 ] || die "--branch requires a value"
+      --branch|--version)
+        [ $# -ge 2 ] || die "$1 requires a value"
         CLIORBIT_BRANCH="$2"
         shift 2
         ;;
@@ -78,6 +87,18 @@ parse_args() {
         [ $# -ge 2 ] || die "--install-dir requires a value"
         CLIORBIT_INSTALL_DIR="$2"
         shift 2
+        ;;
+      --check)
+        CLIORBIT_CHECK_ONLY=1
+        shift
+        ;;
+      --force)
+        CLIORBIT_FORCE=1
+        shift
+        ;;
+      --build-only)
+        CLIORBIT_BUILD_ONLY=1
+        shift
         ;;
       --no-open)
         CLIORBIT_NO_OPEN=1
@@ -132,12 +153,88 @@ setup_path() {
   export PATH
 }
 
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+read_json_field() {
+  file="$1"
+  key="$2"
+  [ -f "$file" ] || return 0
+  sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$file" | head -n 1 || true
+}
+
+find_installed_app() {
+  for candidate in \
+    "$CLIORBIT_INSTALL_DIR/CliOrbit.app" \
+    "/Applications/CliOrbit.app" \
+    "$HOME/Applications/CliOrbit.app"
+  do
+    if [ -d "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_remote_sha() {
+  ref="$CLIORBIT_BRANCH"
+  sha=""
+  sha=$(git ls-remote "$CLIORBIT_REPO" "refs/heads/$ref" 2>/dev/null | awk 'NR==1{print $1}' || true)
+  if [ -z "$sha" ]; then
+    sha=$(git ls-remote "$CLIORBIT_REPO" "refs/tags/$ref^{}" 2>/dev/null | awk 'NR==1{print $1}' || true)
+  fi
+  if [ -z "$sha" ]; then
+    sha=$(git ls-remote "$CLIORBIT_REPO" "refs/tags/$ref" 2>/dev/null | awk 'NR==1{print $1}' || true)
+  fi
+  printf '%s' "$sha"
+}
+
+write_install_meta() {
+  meta_path="$1"
+  app_version="$2"
+  commit_sha="$3"
+  short_sha="$4"
+  install_dir="$5"
+  installed_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "")
+
+  mkdir -p "$(dirname "$meta_path")"
+  cat >"$meta_path" <<EOF
+{
+  "installMode": "script-source",
+  "repo": "$(json_escape "$CLIORBIT_REPO")",
+  "branch": "$(json_escape "$CLIORBIT_BRANCH")",
+  "version": "$(json_escape "$app_version")",
+  "commit": "$(json_escape "$commit_sha")",
+  "shortCommit": "$(json_escape "$short_sha")",
+  "srcDir": "$(json_escape "$CLIORBIT_SRC_DIR")",
+  "installDir": "$(json_escape "$install_dir")",
+  "installedAt": "$(json_escape "$installed_at")"
+}
+EOF
+}
+
+install_cli_helper() {
+  helper_dir="$HOME/.local/bin"
+  helper_path="$helper_dir/cliorbit-update"
+  if mkdir -p "$helper_dir" 2>/dev/null; then
+    cat >"$helper_path" <<EOF
+#!/bin/sh
+# CliOrbit quick updater helper (installed by scripts/install.sh)
+exec sh "$CLIORBIT_SRC_DIR/scripts/install.sh" --dir "$CLIORBIT_SRC_DIR" --branch "$CLIORBIT_BRANCH" --install-dir "$1" "\$@"
+EOF
+    chmod +x "$helper_path" 2>/dev/null || true
+    ok "CLI helper ready at $helper_path (run 'cliorbit-update' or 'cliorbit-update --check')"
+  fi
+}
+
 quit_running_app() {
   if pgrep -x "CliOrbit" >/dev/null 2>&1; then
     info "Stopping running CliOrbit instance..."
     osascript -e 'tell application "CliOrbit" to quit' >/dev/null 2>&1 || true
     waited=0
-    while pgrep -x "CliOrbit" >/dev/null 2>&1 && [ "$waited" -lt 6 ]; do
+    while pgrep -x "CliOrbit" >/dev/null 2>&1 && [ "$waited" -lt 10 ]; do
       sleep 0.5
       waited=$((waited + 1))
     done
@@ -146,6 +243,50 @@ quit_running_app() {
       sleep 0.5
     fi
   fi
+}
+
+do_check() {
+  ensure_xcode_clt
+  installed_app=$(find_installed_app || true)
+  local_commit=""
+  local_version=""
+
+  if [ -n "$installed_app" ]; then
+    meta_file="$installed_app/Contents/Resources/install-meta.json"
+    local_commit=$(read_json_field "$meta_file" "commit")
+    local_version=$(read_json_field "$meta_file" "version")
+  fi
+  if [ -z "$local_commit" ] && [ -f "$CLIORBIT_SRC_DIR/.install-meta.json" ]; then
+    local_commit=$(read_json_field "$CLIORBIT_SRC_DIR/.install-meta.json" "commit")
+    local_version=$(read_json_field "$CLIORBIT_SRC_DIR/.install-meta.json" "version")
+  fi
+  if [ -z "$local_commit" ] && [ -d "$CLIORBIT_SRC_DIR/.git" ]; then
+    local_commit=$(git -C "$CLIORBIT_SRC_DIR" rev-parse HEAD 2>/dev/null || true)
+  fi
+
+  info "Checking remote ($CLIORBIT_BRANCH) at $CLIORBIT_REPO..."
+  remote_sha=$(resolve_remote_sha)
+  [ -n "$remote_sha" ] || die "Failed to resolve remote ref '$CLIORBIT_BRANCH' from $CLIORBIT_REPO"
+  remote_short=$(printf '%s' "$remote_sha" | cut -c1-7)
+
+  if [ -z "$installed_app" ]; then
+    warn "CliOrbit.app is not installed yet."
+    printf '  Remote:  %s (%s)\n' "$CLIORBIT_BRANCH" "$remote_short"
+    exit 0
+  fi
+
+  local_short=$(printf '%s' "$local_commit" | cut -c1-7)
+  if [ -n "$local_commit" ] && [ "$local_commit" = "$remote_sha" ]; then
+    ok "CliOrbit is already up to date (${local_version:+v$local_version @ }$local_short)"
+    printf '  App:     %s\n' "$installed_app"
+    exit 0
+  fi
+
+  warn "Update available for CliOrbit!"
+  printf '  Installed: %s (%s)\n' "${local_version:+v$local_version}" "${local_short:-unknown}"
+  printf '  Latest:    %s (%s)\n' "$CLIORBIT_BRANCH" "$remote_short"
+  printf '  App:       %s\n' "$installed_app"
+  printf '\n  Run without --check (or run cliorbit-update) to upgrade.\n'
 }
 
 do_uninstall() {
@@ -167,6 +308,12 @@ do_uninstall() {
   if [ -f "$plist" ]; then
     rm -f "$plist"
     ok "Removed autostart LaunchAgent ($plist)"
+  fi
+
+  helper_path="$HOME/.local/bin/cliorbit-update"
+  if [ -f "$helper_path" ]; then
+    rm -f "$helper_path"
+    ok "Removed CLI helper ($helper_path)"
   fi
 
   if [ -d "$CLIORBIT_SRC_DIR" ]; then
@@ -256,6 +403,7 @@ ensure_node_and_pnpm() {
 }
 
 sync_source() {
+  stage "syncing"
   if [ -d "$CLIORBIT_SRC_DIR/.git" ]; then
     info "Updating CliOrbit source ($CLIORBIT_BRANCH) in $CLIORBIT_SRC_DIR..."
     git -C "$CLIORBIT_SRC_DIR" remote set-url origin "$CLIORBIT_REPO" >/dev/null 2>&1 || true
@@ -274,12 +422,14 @@ sync_source() {
 build_and_install() {
   cd "$CLIORBIT_SRC_DIR"
 
+  stage "deps"
   info "Installing frontend dependencies..."
   if ! CI=true pnpm install --frozen-lockfile; then
     CI=true pnpm install --no-frozen-lockfile
   fi
 
-  info "Building CliOrbit.app (first build compiles Rust crates and may take 1-3 minutes)..."
+  stage "building"
+  info "Building CliOrbit.app (incremental builds reuse Cargo cache)..."
   pnpm tauri build --bundles app
 
   built_app=""
@@ -295,6 +445,21 @@ build_and_install() {
   done
   [ -n "$built_app" ] || die "Expected bundle CliOrbit.app not found in target/release/bundle/macos/"
 
+  commit_sha=$(git -C "$CLIORBIT_SRC_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
+  short_sha=$(git -C "$CLIORBIT_SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+  app_version=$(read_json_field "$CLIORBIT_SRC_DIR/package.json" "version")
+  [ -n "$app_version" ] || app_version="0.1.1"
+
+  if [ "$CLIORBIT_BUILD_ONLY" -eq 1 ]; then
+    printf 'CLIORBIT_BUILT_APP:%s\n' "$built_app"
+    printf 'CLIORBIT_BUILT_COMMIT:%s\n' "$commit_sha"
+    printf 'CLIORBIT_BUILT_SHORT_COMMIT:%s\n' "$short_sha"
+    printf 'CLIORBIT_BUILT_VERSION:%s\n' "$app_version"
+    stage "ready"
+    ok "Build ready at $built_app (v$app_version @ $short_sha)"
+    return 0
+  fi
+
   target_dir="$CLIORBIT_INSTALL_DIR"
   if [ ! -d "$target_dir" ] || [ ! -w "$target_dir" ]; then
     if [ "$target_dir" = "/Applications" ]; then
@@ -306,21 +471,43 @@ build_and_install() {
     fi
   fi
 
-  quit_running_app
-
   dest_app="$target_dir/CliOrbit.app"
   stage_app="$target_dir/.CliOrbit.app.installing"
-  info "Installing to $dest_app..."
+  backup_app="$target_dir/.CliOrbit.app.bak"
+
+  info "Staging new bundle at $stage_app..."
   rm -rf "$stage_app"
   cp -R "$built_app" "$stage_app"
-  rm -rf "$dest_app"
-  mv "$stage_app" "$dest_app"
-  xattr -cr "$dest_app" >/dev/null 2>&1 || true
+  write_install_meta "$stage_app/Contents/Resources/install-meta.json" "$app_version" "$commit_sha" "$short_sha" "$target_dir"
+  write_install_meta "$CLIORBIT_SRC_DIR/.install-meta.json" "$app_version" "$commit_sha" "$short_sha" "$target_dir"
 
-  ok "Installed CliOrbit to $dest_app"
+  quit_running_app
+
+  info "Installing to $dest_app (with automatic rollback protection)..."
+  rm -rf "$backup_app"
+  if [ -d "$dest_app" ]; then
+    mv "$dest_app" "$backup_app"
+  fi
+  if mv "$stage_app" "$dest_app"; then
+    xattr -cr "$dest_app" >/dev/null 2>&1 || true
+    rm -rf "$backup_app"
+  else
+    warn "Failed to move new bundle into place — restoring previous CliOrbit.app..."
+    if [ -d "$backup_app" ]; then
+      mv "$backup_app" "$dest_app" || true
+    fi
+    rm -rf "$stage_app"
+    die "Installation failed; previous version has been restored."
+  fi
+
+  install_cli_helper "$target_dir"
+
+  ok "Installed CliOrbit v$app_version ($short_sha) to $dest_app"
   printf '\n%bCliOrbit is ready!%b\n' "$C_GREEN$C_BOLD" "$C_RESET"
   printf '  App:    %s\n' "$dest_app"
-  printf '  Update: re-run the same curl command anytime.\n'
+  printf '  Ver:    v%s (%s)\n' "$app_version" "$short_sha"
+  printf '  Update: cliorbit-update  (or re-run the same curl command anytime)\n'
+  printf '  Check:  cliorbit-update --check\n'
   printf '  Remove: curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --uninstall\n\n'
 
   if [ "$CLIORBIT_NO_OPEN" != "1" ]; then
@@ -342,8 +529,30 @@ main() {
     exit 0
   fi
 
+  if [ "$CLIORBIT_CHECK_ONLY" -eq 1 ]; then
+    do_check
+    exit 0
+  fi
+
   info "Installing CliOrbit for macOS ($(uname -m))..."
   ensure_xcode_clt
+
+  # Fast-path: skip rebuild if already installed at the exact remote commit (unless --force or --build-only)
+  if [ "$CLIORBIT_FORCE" -eq 0 ] && [ "$CLIORBIT_BUILD_ONLY" -eq 0 ]; then
+    existing_app=$(find_installed_app || true)
+    if [ -n "$existing_app" ]; then
+      installed_commit=$(read_json_field "$existing_app/Contents/Resources/install-meta.json" "commit")
+      installed_version=$(read_json_field "$existing_app/Contents/Resources/install-meta.json" "version")
+      remote_sha=$(resolve_remote_sha)
+      if [ -n "$installed_commit" ] && [ -n "$remote_sha" ] && [ "$installed_commit" = "$remote_sha" ]; then
+        short_sha=$(printf '%s' "$installed_commit" | cut -c1-7)
+        ok "CliOrbit is already up to date (${installed_version:+v$installed_version @ }$short_sha) at $existing_app"
+        printf '  Pass --force to rebuild anyway.\n'
+        exit 0
+      fi
+    fi
+  fi
+
   ensure_rust
   ensure_node_and_pnpm
   sync_source

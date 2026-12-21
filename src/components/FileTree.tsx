@@ -348,7 +348,8 @@ export function CompactFileTree({
               }
             }}
             placeholder={t("fileTree.searchPlaceholder")}
-            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-[11.5px] text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
+            style={{ fontSize: "var(--hub-tree-font-size)" }}
+            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
           />
           {filterQuery && (
             <button
@@ -454,8 +455,11 @@ function CompactTreeRow({
         <button
           type="button"
           onClick={() => onToggleDir(node.key)}
-          style={{ paddingLeft: 8 + depth * 12 }}
-          className="flex w-full items-center gap-1.5 pr-2 py-1 text-left text-xs text-zinc-300 transition hover:bg-zinc-900"
+          style={{
+            paddingLeft: 8 + depth * 12,
+            fontSize: "var(--hub-tree-font-size)",
+          }}
+          className="flex w-full items-center gap-1.5 pr-2 py-1 text-left text-zinc-200 transition hover:bg-zinc-900"
         >
           {isOpen ? (
             <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
@@ -463,14 +467,14 @@ function CompactTreeRow({
             <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
           )}
           {isOpen ? (
-            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/90" />
           ) : (
-            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/70" />
+            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
           )}
-          <span className="truncate font-mono text-[11.5px] font-medium">
+          <span className="truncate font-mono font-medium">
             <HighlightMatchText text={node.name} query={highlightQuery} />
           </span>
-          <span className="ml-auto shrink-0 text-[10px] text-zinc-600">
+          <span className="ml-auto shrink-0 text-[10px] text-zinc-500">
             {node.fileCount}
           </span>
         </button>
@@ -505,22 +509,25 @@ function CompactTreeRow({
 
   return (
     <div
-      style={{ paddingLeft: 20 + depth * 12 }}
+      style={{
+        paddingLeft: 20 + depth * 12,
+        fontSize: "var(--hub-tree-font-size)",
+      }}
       onClick={() => f.exists && onSelectFile({ path: f.path })}
       title={f.path}
-      className={`group flex items-center gap-1.5 pr-2 py-1 text-xs transition ${
+      className={`group flex items-center gap-1.5 pr-2 py-1 transition ${
         !f.exists
           ? "opacity-50"
           : active
-          ? "cursor-pointer bg-indigo-500/20 text-indigo-200"
-          : "cursor-pointer text-zinc-300 hover:bg-zinc-900"
+          ? "cursor-pointer bg-indigo-500/25 text-indigo-100"
+          : "cursor-pointer text-zinc-200 hover:bg-zinc-900"
       }`}
     >
       <FileCode2
         className={`h-3.5 w-3.5 shrink-0 ${fileIconColor(node.name)}`}
       />
       <span
-        className={`min-w-0 flex-1 truncate font-mono text-[11.5px] ${
+        className={`min-w-0 flex-1 truncate font-mono ${
           !f.exists ? "line-through text-zinc-500" : ""
         }`}
       >
@@ -767,7 +774,8 @@ export function WorkspaceDirTree({
               }
             }}
             placeholder={t("fileTree.searchPlaceholder")}
-            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-[11.5px] text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
+            style={{ fontSize: "var(--hub-tree-font-size)" }}
+            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
           />
           {searchQuery && (
             <button
@@ -942,8 +950,11 @@ function LazyDirRow({
         <button
           type="button"
           onClick={() => onToggleDir(item.path)}
-          style={{ paddingLeft: 8 + depth * 12 }}
-          className="flex w-full items-center gap-1.5 pr-2 py-1 text-left text-xs text-zinc-300 transition hover:bg-zinc-900"
+          style={{
+            paddingLeft: 8 + depth * 12,
+            fontSize: "var(--hub-tree-font-size)",
+          }}
+          className="flex w-full items-center gap-1.5 pr-2 py-1 text-left text-zinc-200 transition hover:bg-zinc-900"
         >
           {isLoading ? (
             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-zinc-500" />
@@ -953,11 +964,11 @@ function LazyDirRow({
             <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
           )}
           {isOpen ? (
-            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/90" />
           ) : (
-            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/70" />
+            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
           )}
-          <span className="truncate font-mono text-[11.5px]">{item.name}</span>
+          <span className="truncate font-mono">{item.name}</span>
         </button>
 
         {isOpen && (
@@ -969,7 +980,7 @@ function LazyDirRow({
             {children.length === 0 && !isLoading ? (
               <div
                 style={{ paddingLeft: 26 + depth * 12 }}
-                className="py-1 text-[10.5px] text-zinc-600"
+                className="py-1 text-[10.5px] text-zinc-500"
               >
                 ({t("fileTree.emptyDir")})
               </div>
@@ -997,19 +1008,22 @@ function LazyDirRow({
   const active = selectedPath === item.path;
   return (
     <div
-      style={{ paddingLeft: 20 + depth * 12 }}
+      style={{
+        paddingLeft: 20 + depth * 12,
+        fontSize: "var(--hub-tree-font-size)",
+      }}
       onClick={() => onSelectFile({ path: item.path })}
       title={item.path}
-      className={`group flex cursor-pointer items-center gap-1.5 pr-2 py-1 text-xs transition ${
+      className={`group flex cursor-pointer items-center gap-1.5 pr-2 py-1 transition ${
         active
-          ? "bg-indigo-500/20 text-indigo-200"
-          : "text-zinc-300 hover:bg-zinc-900"
+          ? "bg-indigo-500/25 text-indigo-100"
+          : "text-zinc-200 hover:bg-zinc-900"
       }`}
     >
       <FileCode2
         className={`h-3.5 w-3.5 shrink-0 ${fileIconColor(item.name)}`}
       />
-      <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+      <span className="min-w-0 flex-1 truncate font-mono">
         {item.name}
       </span>
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">

@@ -134,7 +134,10 @@ function CodeBlock({
           )}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 text-[12.5px] leading-relaxed">
+      <pre
+        style={{ fontSize: "calc(var(--hub-font-size) - 1px)" }}
+        className="overflow-x-auto p-3 leading-relaxed"
+      >
         {highlighted ? (
           <code
             className="hljs font-mono"

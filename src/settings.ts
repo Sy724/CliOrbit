@@ -13,7 +13,7 @@ export interface CustomProject {
 }
 
 export type ThemeMode = "dark" | "light" | "system";
-export type FontSizeOption = "sm" | "md" | "lg";
+export type FontSizeOption = "sm" | "md" | "lg" | "xl";
 export type UiFontOption = "system" | "pingfang" | "rounded";
 export type MonoFontOption = "sf-mono" | "jetbrains" | "menlo";
 
@@ -21,6 +21,8 @@ export interface AppSettings {
   locale: Locale;
   theme: ThemeMode;
   fontSize: FontSizeOption;
+  previewFontSize: number;
+  treeFontSize: number;
   uiFont: UiFontOption;
   monoFont: MonoFontOption;
   terminalApp: TerminalApp;
@@ -83,6 +85,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   locale: "zh",
   theme: "dark",
   fontSize: "md",
+  previewFontSize: 13,
+  treeFontSize: 12.5,
   uiFont: "system",
   monoFont: "sf-mono",
   terminalApp: "Terminal",
@@ -107,10 +111,30 @@ export function loadSettings(): AppSettings {
       localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
+    const validFontSize: FontSizeOption =
+      parsed.fontSize === "sm" ||
+      parsed.fontSize === "md" ||
+      parsed.fontSize === "lg" ||
+      parsed.fontSize === "xl"
+        ? parsed.fontSize
+        : DEFAULT_SETTINGS.fontSize;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       locale: parsed.locale === "en" ? "en" : "zh",
+      fontSize: validFontSize,
+      previewFontSize:
+        typeof parsed.previewFontSize === "number" &&
+        parsed.previewFontSize >= 10 &&
+        parsed.previewFontSize <= 20
+          ? parsed.previewFontSize
+          : DEFAULT_SETTINGS.previewFontSize,
+      treeFontSize:
+        typeof parsed.treeFontSize === "number" &&
+        parsed.treeFontSize >= 10 &&
+        parsed.treeFontSize <= 18
+          ? parsed.treeFontSize
+          : DEFAULT_SETTINGS.treeFontSize,
       promptTemplates: Array.isArray(parsed.promptTemplates)
         ? parsed.promptTemplates
         : DEFAULT_PROMPT_TEMPLATES,
@@ -177,12 +201,52 @@ export function applyAppearance(settings: AppSettings) {
   const effective = resolveEffectiveTheme(settings.theme);
   root.setAttribute("data-theme", effective);
 
-  const fontSizeMap: Record<FontSizeOption, string> = {
-    sm: "12.5px",
-    md: "13.5px",
-    lg: "15px",
+  const fontScaleMap: Record<
+    FontSizeOption,
+    { body: string; xs: string; sm: string; base: string; lg: string }
+  > = {
+    sm: {
+      body: "12.5px",
+      xs: "11.5px",
+      sm: "13px",
+      base: "14.5px",
+      lg: "16.5px",
+    },
+    md: {
+      body: "14px",
+      xs: "12.5px",
+      sm: "14px",
+      base: "16px",
+      lg: "18px",
+    },
+    lg: {
+      body: "15.5px",
+      xs: "13.5px",
+      sm: "15.5px",
+      base: "17.5px",
+      lg: "19.5px",
+    },
+    xl: {
+      body: "17px",
+      xs: "14.5px",
+      sm: "16.5px",
+      base: "19px",
+      lg: "21px",
+    },
   };
-  root.style.setProperty("--hub-font-size", fontSizeMap[settings.fontSize]);
+  const scale = fontScaleMap[settings.fontSize] ?? fontScaleMap.md;
+  root.style.setProperty("--hub-font-size", scale.body);
+  root.style.setProperty("--text-xs", scale.xs);
+  root.style.setProperty("--text-sm", scale.sm);
+  root.style.setProperty("--text-base", scale.base);
+  root.style.setProperty("--text-lg", scale.lg);
+
+  // Independent font sizes for code preview pane and file tree explorer
+  root.style.setProperty(
+    "--hub-preview-font-size",
+    `${settings.previewFontSize}px`
+  );
+  root.style.setProperty("--hub-tree-font-size", `${settings.treeFontSize}px`);
 
   const uiFontMap: Record<UiFontOption, string> = {
     system:

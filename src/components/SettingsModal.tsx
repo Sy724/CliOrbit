@@ -221,10 +221,49 @@ export function SettingsModal({
                   }
                 >
                   <option value="sm">{t("settings.fontSmall")} (12.5px)</option>
-                  <option value="md">{t("settings.fontMedium")} (13.5px)</option>
-                  <option value="lg">{t("settings.fontLarge")} (15px)</option>
+                  <option value="md">{t("settings.fontMedium")} (14px)</option>
+                  <option value="lg">{t("settings.fontLarge")} (15.5px)</option>
+                  <option value="xl">
+                    {t("settings.fontExtraLarge")} (17px)
+                  </option>
                 </SelectField>
               </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.previewFontSize")}
+                </label>
+                <SelectField
+                  value={String(settings.previewFontSize)}
+                  onChange={(e) =>
+                    patch("previewFontSize", Number(e.target.value))
+                  }
+                >
+                  {[11, 12, 12.5, 13, 14, 15, 16, 18].map((px) => (
+                    <option key={px} value={String(px)}>
+                      {px}px
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] text-zinc-400">
+                  {t("settings.treeFontSize")}
+                </label>
+                <SelectField
+                  value={String(settings.treeFontSize)}
+                  onChange={(e) =>
+                    patch("treeFontSize", Number(e.target.value))
+                  }
+                >
+                  {[11, 11.5, 12, 12.5, 13, 14, 15, 16].map((px) => (
+                    <option key={px} value={String(px)}>
+                      {px}px
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1.5 block text-[11px] text-zinc-400">
                   {t("settings.uiFont")}

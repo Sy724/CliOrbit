@@ -245,7 +245,10 @@ export function SessionList({
                   </span>
                 )}
               </div>
-              <h3 className="line-clamp-1 text-[13px] font-medium text-zinc-100">
+              <h3
+                style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
+                className="line-clamp-1 font-medium text-zinc-100"
+              >
                 {turn.prompt}
               </h3>
             </div>
@@ -380,12 +383,18 @@ export function SessionList({
                   </div>
                 </div>
 
-                <h3 className="line-clamp-1 text-[13px] font-medium text-zinc-100">
+                <h3
+                  style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
+                  className="line-clamp-1 font-medium text-zinc-100"
+                >
                   {session.title}
                 </h3>
 
                 {session.preview && session.preview !== session.title && (
-                  <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-zinc-400">
+                  <p
+                    style={{ fontSize: "calc(var(--hub-font-size) - 2px)" }}
+                    className="mt-1 line-clamp-2 leading-relaxed text-zinc-400"
+                  >
                     {session.preview}
                   </p>
                 )}

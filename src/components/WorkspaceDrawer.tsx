@@ -1233,7 +1233,10 @@ export function WorkspaceDrawer({
 
               {/* Preview Body: Turn Diff Hunks OR Full Syntax-Highlighted Source */}
               {isDiffViewActive && selectedTurnChange ? (
-                <div className="flex-1 overflow-auto p-3 space-y-3 font-mono text-[11px] leading-relaxed">
+                <div
+                  style={{ fontSize: "var(--hub-preview-font-size)" }}
+                  className="flex-1 overflow-auto p-3 space-y-3 font-mono leading-relaxed"
+                >
                   {selectedTurnChange.hunks.map((hunk, hIdx) => {
                     const isHunkCollapsed = collapsedHunks.has(hIdx);
                     const removedLines = hunk.removed
@@ -1364,7 +1367,10 @@ export function WorkspaceDrawer({
                   })}
                 </div>
               ) : (
-                <div className="flex-1 overflow-auto bg-zinc-950 font-mono text-[11.5px] leading-relaxed">
+                <div
+                  style={{ fontSize: "var(--hub-preview-font-size)" }}
+                  className="flex-1 overflow-auto bg-zinc-950 font-mono leading-relaxed"
+                >
                   {previewLoading ? (
                     <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
                       {t("drawer.previewLoading")}
@@ -1436,12 +1442,18 @@ export function WorkspaceDrawer({
                                 : "hover:bg-zinc-900/60"
                             }`}
                           >
-                            <span className="mr-1 w-9 shrink-0 select-none text-right text-[10.5px] text-zinc-600">
+                            <span
+                              style={{
+                                fontSize:
+                                  "calc(var(--hub-preview-font-size) - 1.5px)",
+                              }}
+                              className="mr-1 w-10 shrink-0 select-none text-right text-zinc-500"
+                            >
                               {lineNo}
                             </span>
 
                             {/* Code folding gutter */}
-                            <span className="mr-1.5 flex h-[18px] w-4 shrink-0 items-center justify-center select-none">
+                            <span className="mr-1.5 flex h-[1.6em] w-4 shrink-0 items-center justify-center select-none">
                               {foldRange ? (
                                 <button
                                   type="button"

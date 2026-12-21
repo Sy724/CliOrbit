@@ -214,7 +214,8 @@ export function ChatComposer({
                 ? t("composer.placeholderRunning")
                 : t("composer.placeholderReady"))
             }
-            className="w-full resize-none bg-transparent pr-4 text-[13px] leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
+            style={{ fontSize: "var(--hub-font-size)" }}
+            className="w-full resize-none bg-transparent pr-4 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
           />
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">

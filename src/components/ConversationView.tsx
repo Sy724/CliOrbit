@@ -886,7 +886,7 @@ export function ConversationView({
         <header
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className="relative z-20 flex shrink-0 flex-col gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-5 pt-3.5 pb-3"
+          className="glass-chrome relative z-20 flex shrink-0 flex-col gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-5 pt-3.5 pb-3"
         >
           <div
             data-tauri-drag-region
@@ -991,14 +991,25 @@ export function ConversationView({
               <Tooltip content={t("conv.btnFilesTooltip")}>
                 <button
                   onClick={() => toggleDrawer("files")}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition ${
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
                     drawerTab === "files"
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-zinc-100"
+                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
                   }`}
                 >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span className="text-caption">{touchedFiles.length}</span>
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("conv.btnFiles")}</span>
+                  {touchedFiles.length > 0 && (
+                    <span
+                      className={`inline-flex items-center rounded px-1 py-0.5 font-mono text-micro leading-none ${
+                        drawerTab === "files"
+                          ? "bg-indigo-500/25 text-indigo-200"
+                          : "bg-zinc-800 text-zinc-400"
+                      }`}
+                    >
+                      {touchedFiles.length}
+                    </span>
+                  )}
                 </button>
               </Tooltip>
 
@@ -1006,14 +1017,14 @@ export function ConversationView({
                 <Tooltip content={t("conv.btnGitTooltip")}>
                   <button
                     onClick={() => toggleDrawer("git")}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition ${
+                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
                       drawerTab === "git"
                         ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-zinc-100"
+                        : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
                     }`}
                   >
-                    <GitBranch className="h-3.5 w-3.5" />
-                    <span className="text-caption">{t("conv.btnGit")}</span>
+                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("conv.btnGit")}</span>
                   </button>
                 </Tooltip>
               )}
@@ -1029,7 +1040,7 @@ export function ConversationView({
                 <button
                   type="button"
                   onClick={onToggleTerminal}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
                     terminalOpen
                       ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                       : terminalRunningCount > 0
@@ -1037,13 +1048,13 @@ export function ConversationView({
                       : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
                   }`}
                 >
-                  <Terminal className="h-3.5 w-3.5" />
+                  <Terminal className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden xl:inline">
                     {t("conv.btnTerminal")}
                   </span>
                   {terminalTabCount > 0 && (
                     <span
-                      className={`inline-flex items-center gap-1 rounded px-1 font-mono text-micro ${
+                      className={`inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono text-micro leading-none ${
                         terminalRunningCount > 0
                           ? "bg-emerald-500/20 text-emerald-300"
                           : "bg-zinc-800 text-zinc-400"
@@ -1061,9 +1072,9 @@ export function ConversationView({
               <Tooltip content={t("conv.btnHandoffTooltip")}>
                 <button
                   onClick={() => onOpenHandoff(summary.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-1.5 text-xs font-medium text-violet-300 transition hover:bg-violet-500/25"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 text-xs font-medium text-violet-300 transition hover:bg-violet-500/25"
                 >
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden xl:inline">
                     {t("conv.btnHandoff")}
                   </span>
@@ -1210,7 +1221,7 @@ export function ConversationView({
         )}
 
         {/* Direct In-App Reply Composer (aligned with message area when TurnMinimap rail is visible) */}
-        <div className="flex shrink-0 bg-zinc-950/95">
+        <div className="glass-chrome flex shrink-0 bg-zinc-950/95">
           {turnNodes.length > 0 && (
             <div className="w-6 shrink-0" aria-hidden="true" />
           )}

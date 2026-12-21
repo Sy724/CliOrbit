@@ -23,10 +23,12 @@ use session_hub_runner::{
     discover_models_for_source, extract_touched_files, ChatManager, ChatRequest, ChatStreamEvent,
     CliModelOption, HandoffDraft,
 };
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 pub struct AppState {
     pub index: Arc<SessionIndex>,
@@ -36,6 +38,8 @@ pub struct AppState {
     pub terminal_manager: Arc<TerminalManager>,
     pub updater_manager: Arc<UpdaterManager>,
     pub close_to_tray: Arc<AtomicBool>,
+    pub notification_sessions: Arc<Mutex<HashMap<i32, String>>>,
+    pub next_notification_id: Arc<AtomicI32>,
 }
 
 #[tauri::command]
@@ -496,22 +500,52 @@ async fn pick_directory() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn send_notification(title: String, body: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || macos::send_notification(&title, &body))
-        .await
-        .map_err(|e| e.to_string())?
+async fn send_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: String,
+    body: String,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let notif_id = state.next_notification_id.fetch_add(1, Ordering::Relaxed);
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        if let Ok(mut map) = state.notification_sessions.lock() {
+            if map.len() > 200 {
+                map.clear();
+            }
+            map.insert(notif_id, sid);
+        }
+    }
+
+    app.notification()
+        .builder()
+        .id(notif_id)
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("发送通知失败: {e}"))
 }
 
 #[tauri::command]
 async fn open_in_terminal(
+    app: AppHandle,
     command: String,
     terminal_app: Option<String>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    let hint = tokio::task::spawn_blocking(move || {
         macos::open_in_terminal(&command, terminal_app.as_deref())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    if let Some(body) = hint {
+        let _ = app
+            .notification()
+            .builder()
+            .title("CliOrbit")
+            .body(body)
+            .show();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -652,6 +686,26 @@ fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
+fn tray_get_running_count(state: State<'_, AppState>) -> usize {
+    state.chat_manager.active_count()
+}
+
+#[tauri::command]
+fn tray_action(app: AppHandle, action: String) {
+    tray::handle_tray_action(&app, &action);
+}
+
+#[tauri::command]
+fn tray_hide_popover(app: AppHandle) {
+    tray::hide_popover(&app);
+}
+
+#[tauri::command]
+fn tray_resize_popover(app: AppHandle, height: f64) {
+    tray::resize_popover(&app, height);
+}
+
+#[tauri::command]
 async fn terminal_create(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -742,16 +796,21 @@ pub fn run() {
     let terminal_manager = Arc::new(TerminalManager::new());
     let updater_manager = Arc::new(UpdaterManager::default());
     let close_to_tray = Arc::new(AtomicBool::new(true));
+    let notification_sessions: Arc<Mutex<HashMap<i32, String>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let next_notification_id = Arc::new(AtomicI32::new(1));
 
     let watcher_index = index.clone();
     let watcher_adapters = adapters.clone();
     let watcher_clis = last_clis.clone();
     let close_flag_win = close_to_tray.clone();
+    let notif_map_for_setup = notification_sessions.clone();
     let exit_chat_manager = chat_manager.clone();
     let exit_terminal_manager = terminal_manager.clone();
     let exit_updater_manager = updater_manager.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             index,
             adapters,
@@ -760,12 +819,50 @@ pub fn run() {
             terminal_manager,
             updater_manager,
             close_to_tray,
+            notification_sessions,
+            next_notification_id,
         })
         .setup(move |app| {
-            let today = watcher_index.compute_token_stats(Some(1)).ok();
-            let init_tokens = today.as_ref().map(|t| t.total_tokens).unwrap_or(0);
-            let init_cost = today.as_ref().map(|t| t.estimated_cost_usd).unwrap_or(0.0);
-            let _ = tray::setup_tray(app.handle(), init_tokens, init_cost);
+            let app_handle = app.handle().clone();
+            let notif_map = notif_map_for_setup.clone();
+            let _ = app.notification().on_action(move |action| {
+                let target_sid = action
+                    .notification()
+                    .map(|n| n.id())
+                    .and_then(|id| notif_map.lock().ok().and_then(|mut m| m.remove(&id)));
+                tray::show_main_window(&app_handle);
+                if let Some(sid) = target_sid {
+                    let _ = app_handle.emit("notification-clicked", sid);
+                }
+            });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = main_win.set_effects(tauri::utils::config::WindowEffectsConfig {
+                        effects: vec![
+                            tauri::window::Effect::LiquidGlassRegular,
+                            tauri::window::Effect::Sidebar,
+                        ],
+                        state: Some(tauri::window::EffectState::Active),
+                        radius: None,
+                        color: None,
+                        interactive: false,
+                    });
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = main_win.set_effects(tauri::utils::config::WindowEffectsConfig {
+                        effects: vec![tauri::window::Effect::Mica],
+                        state: None,
+                        radius: None,
+                        color: None,
+                        interactive: false,
+                    });
+                }
+            }
+
+            let _ = tray::setup_tray(app.handle());
             let guard = watcher::start_watchers(
                 app.handle().clone(),
                 watcher_index,
@@ -775,23 +872,28 @@ pub fn run() {
             app.manage(guard);
             Ok(())
         })
-        .on_window_event(move |window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                if close_flag_win.load(Ordering::Relaxed) {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else {
+        .on_window_event(move |window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if close_flag_win.load(Ordering::Relaxed) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        exit_chat_manager.cancel_all();
+                        exit_terminal_manager.close_all();
+                        exit_updater_manager.cancel_background_update();
+                    }
+                }
+                WindowEvent::Destroyed => {
                     exit_chat_manager.cancel_all();
                     exit_terminal_manager.close_all();
                     exit_updater_manager.cancel_background_update();
                 }
+                _ => {}
             }
-            WindowEvent::Destroyed => {
-                exit_chat_manager.cancel_all();
-                exit_terminal_manager.close_all();
-                exit_updater_manager.cancel_background_update();
-            }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             detect_clis,
@@ -829,6 +931,10 @@ pub fn run() {
             git_checkout_branch,
             update_tray_status,
             set_close_to_tray,
+            tray_get_running_count,
+            tray_action,
+            tray_hide_popover,
+            tray_resize_popover,
             terminal_create,
             terminal_write,
             terminal_resize,

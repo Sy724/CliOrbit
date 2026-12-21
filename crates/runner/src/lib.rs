@@ -449,8 +449,20 @@ fn format_preview(bin: &str, args: &[String]) -> String {
 
 type AgyModelsCacheEntry = Option<(Instant, Vec<CliModelOption>)>;
 static AGY_MODELS_CACHE: OnceLock<RwLock<AgyModelsCacheEntry>> = OnceLock::new();
+static AGY_DYNAMIC_EFFORT_FAMILIES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
 const EFFORT_SUFFIXES: &[&str] = &["-xhigh", "-high", "-medium", "-low"];
+
+fn record_agy_effort_families(models: &[CliModelOption]) {
+    let lock = AGY_DYNAMIC_EFFORT_FAMILIES.get_or_init(|| Mutex::new(BTreeSet::new()));
+    if let Ok(mut guard) = lock.lock() {
+        for m in models {
+            if !m.supported_efforts.is_empty() {
+                guard.insert(m.id.clone());
+            }
+        }
+    }
+}
 
 fn has_effort_suffix(id: &str) -> bool {
     EFFORT_SUFFIXES.iter().any(|s| id.ends_with(s))
@@ -477,6 +489,13 @@ fn strip_effort_label(label: &str) -> String {
 }
 
 fn is_agy_effort_family(id: &str) -> bool {
+    if let Some(lock) = AGY_DYNAMIC_EFFORT_FAMILIES.get() {
+        if let Ok(guard) = lock.lock() {
+            if guard.contains(id) {
+                return true;
+            }
+        }
+    }
     matches!(
         id,
         "gemini-4-neon"
@@ -492,8 +511,30 @@ fn resolve_agy_model_with_effort(model: &str, effort: Option<&str>) -> String {
     let (base, existing_eff) = strip_effort_suffix(model);
     if existing_eff.is_some() || is_agy_effort_family(base) {
         let mut chosen = effort.or(existing_eff).unwrap_or("high");
-        // Models without an xhigh variant clamp cleanly to high
-        if chosen == "xhigh"
+        // Clamp to a supported effort if live model metadata is available
+        let supported_from_cache = AGY_MODELS_CACHE
+            .get()
+            .and_then(|l| l.try_read().ok())
+            .and_then(|g| {
+                g.as_ref().and_then(|(_, list)| {
+                    list.iter()
+                        .find(|m| m.id == base)
+                        .map(|m| m.supported_efforts.clone())
+                })
+            });
+        if let Some(supported) = supported_from_cache {
+            if !supported.is_empty() && !supported.iter().any(|s| s == chosen) {
+                chosen = if chosen == "xhigh" && supported.iter().any(|s| s == "high") {
+                    "high"
+                } else if supported.iter().any(|s| s == "high") {
+                    "high"
+                } else if supported.iter().any(|s| s == "medium") {
+                    "medium"
+                } else {
+                    existing_eff.unwrap_or("high")
+                };
+            }
+        } else if chosen == "xhigh"
             && matches!(
                 base,
                 "gemini-4-carbon" | "claude-opus-5-5" | "claude-sonnet-5-5"
@@ -678,6 +719,7 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
 
     let parsed = group_agy_models(raw_pairs);
     if !parsed.is_empty() {
+        record_agy_effort_families(&parsed);
         *lock.write().await = Some((Instant::now(), parsed.clone()));
     }
     parsed

@@ -88,6 +88,16 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort>("default");
+  const composerPrefsRef = useRef<
+    Record<
+      string,
+      {
+        model: string;
+        reasoningEffort: ReasoningEffort;
+        executionMode: ExecutionMode;
+      }
+    >
+  >({});
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("sessions");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -176,12 +186,20 @@ export default function App() {
     () => allTurns.filter((t) => t.status === "running"),
     [allTurns]
   );
+  const sessionIdSet = useMemo(
+    () => new Set(sessions.map((s) => s.id)),
+    [sessions]
+  );
   const draftTurns = useMemo(
     () =>
       allTurns
-        .filter((t) => t.key.startsWith("draft:"))
+        .filter(
+          (t) =>
+            t.key.startsWith("draft:") &&
+            (!t.resolvedSessionId || !sessionIdSet.has(t.resolvedSessionId))
+        )
         .sort((a, b) => b.startedAt - a.startedAt),
-    [allTurns]
+    [allTurns, sessionIdSet]
   );
   const runningSessionIds = useMemo(() => {
     const s = new Set<string>();
@@ -192,7 +210,11 @@ export default function App() {
     return s;
   }, [runningTurns]);
 
-  const currentTurn = selectedKey ? turnsByKey[selectedKey] ?? null : null;
+  const currentTurn = useMemo(() => {
+    if (!selectedKey) return null;
+    if (turnsByKey[selectedKey]) return turnsByKey[selectedKey];
+    return allTurns.find((t) => t.resolvedSessionId === selectedKey) ?? null;
+  }, [selectedKey, turnsByKey, allTurns]);
 
   const { mergedWorkspaces, customOnlyWorkspaces } = useMemo(() => {
     const byPath = new Map<string, WorkspaceStat>();
@@ -569,6 +591,17 @@ export default function App() {
     }) => {
       const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const turnKey = params.targetSessionId ?? `draft:${runId}`;
+      const normalizedModel = params.model?.trim() ?? "";
+
+      // Persist chosen model/effort/mode immediately so the new conversation composer inherits them
+      composerPrefsRef.current[turnKey] = {
+        model: normalizedModel,
+        reasoningEffort: params.reasoningEffort,
+        executionMode: params.executionMode,
+      };
+      setSelectedModel(normalizedModel);
+      setReasoningEffort(params.reasoningEffort);
+      setExecutionMode(params.executionMode);
 
       setActiveTab("sessions");
       setComposeTarget(null);
@@ -791,6 +824,8 @@ export default function App() {
       setSelectedKey(null);
       setDetail(null);
       setSelectedModel("");
+      setReasoningEffort("default");
+      setExecutionMode(stateRef.current.settings.defaultExecutionMode);
       setComposeTarget({
         source: selectedSource,
         workspacePath: selectedWorkspace,
@@ -1084,6 +1119,11 @@ export default function App() {
 
         for (const item of completedToClean) {
           if (item.oldKey !== item.sessionId) {
+            const draftPref = composerPrefsRef.current[item.oldKey];
+            if (draftPref) {
+              composerPrefsRef.current[item.sessionId] = draftPref;
+              delete composerPrefsRef.current[item.oldKey];
+            }
             setMigratedTerminalSession({ from: item.oldKey, to: item.sessionId });
             setTerminalOpenBySession((prev) => {
               if (!(item.oldKey in prev)) return prev;
@@ -1134,6 +1174,18 @@ export default function App() {
         setActiveTab("analytics");
       }
     });
+
+    const unlistenNotification = listen<string>(
+      "notification-clicked",
+      (event) => {
+        const sid = event.payload;
+        if (!sid) return;
+        setActiveTab("sessions");
+        setComposeTarget(null);
+        setArchivedOnly(false);
+        setSelectedKey(sid);
+      }
+    );
 
     const unlistenChat = listen<ChatStreamEvent>("chat-stream", (event) => {
       const ev = event.payload;
@@ -1190,7 +1242,11 @@ export default function App() {
               }),
             };
             break;
-          case "session_resolved":
+          case "session_resolved": {
+            const draftPref = composerPrefsRef.current[k];
+            if (draftPref && k !== ev.sessionId) {
+              composerPrefsRef.current[ev.sessionId] = draftPref;
+            }
             updated = {
               ...t,
               resolvedSessionId: ev.sessionId,
@@ -1205,6 +1261,7 @@ export default function App() {
               }),
             };
             break;
+          }
           case "status": {
             const stage =
               ev.stage === "connected" ||
@@ -1361,6 +1418,13 @@ export default function App() {
       });
 
       if (ev.type === "completed") {
+        const resolvedSid = ev.sessionId ?? origTurn?.resolvedSessionId ?? null;
+        if (origTurnKey && resolvedSid && origTurnKey !== resolvedSid) {
+          const draftPref = composerPrefsRef.current[origTurnKey];
+          if (draftPref) {
+            composerPrefsRef.current[resolvedSid] = draftPref;
+          }
+        }
         if (curSnapshot.settings.notifyOnComplete && origTurn) {
           const cliLabel = SOURCE_META[origTurn.source].label;
           const body = ev.error
@@ -1372,10 +1436,13 @@ export default function App() {
                 cli: cliLabel,
                 prompt: origTurn.prompt.slice(0, 48),
               });
-          void api.sendNotification("CliOrbit", body).catch(() => {});
+          const targetSessionId =
+            resolvedSid ?? origTurn.targetSessionId ?? origTurnKey;
+          void api
+            .sendNotification("CliOrbit", body, targetSessionId)
+            .catch(() => {});
         }
 
-        const resolvedSid = ev.sessionId ?? origTurn?.resolvedSessionId ?? null;
         if (!ev.error && resolvedSid) {
           const sid = resolvedSid;
           setTimeout(() => {
@@ -1411,6 +1478,7 @@ export default function App() {
       void unlistenSessions.then((fn) => fn());
       void unlistenClis.then((fn) => fn());
       void unlistenTray.then((fn) => fn());
+      void unlistenNotification.then((fn) => fn());
       void unlistenChat.then((fn) => fn());
     };
   }, [loadSessions, loadStats, notify, refreshTraySummary]);
@@ -1448,8 +1516,40 @@ export default function App() {
   }, [activeTab, statsDays, loadStats]);
 
   useEffect(() => {
-    setSelectedModel("");
-    if (!selectedKey || selectedKey.startsWith("draft:")) {
+    if (!selectedKey) {
+      setDetail(null);
+      return;
+    }
+
+    const savedPref = composerPrefsRef.current[selectedKey];
+    if (savedPref) {
+      setSelectedModel(savedPref.model);
+      setReasoningEffort(savedPref.reasoningEffort);
+      setExecutionMode(savedPref.executionMode);
+    } else {
+      const turnForKey =
+        stateRef.current.turnsByKey[selectedKey] ??
+        Object.values(stateRef.current.turnsByKey).find(
+          (t) => t.resolvedSessionId === selectedKey
+        );
+      if (turnForKey) {
+        const model = turnForKey.model ?? "";
+        composerPrefsRef.current[selectedKey] = {
+          model,
+          reasoningEffort: turnForKey.reasoningEffort,
+          executionMode: turnForKey.executionMode,
+        };
+        setSelectedModel(model);
+        setReasoningEffort(turnForKey.reasoningEffort);
+        setExecutionMode(turnForKey.executionMode);
+      } else {
+        setSelectedModel("");
+        setReasoningEffort("default");
+        setExecutionMode(stateRef.current.settings.defaultExecutionMode);
+      }
+    }
+
+    if (selectedKey.startsWith("draft:")) {
       setDetail(null);
       return;
     }
@@ -1555,7 +1655,7 @@ export default function App() {
         setSettings((prev) => ({ ...prev, locale: loc }))
       }
     >
-      <div className="relative flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
+      <div className="app-shell relative flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <CollapsiblePanel
         collapsed={settings.sidebarCollapsed}
         width={SIDEBAR_WIDTH}
@@ -1627,6 +1727,7 @@ export default function App() {
                 draftTurns={draftTurns}
                 runningSessionIds={runningSessionIds}
                 selectedKey={selectedKey}
+                activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
                 selectedSource={selectedSource}
                 selectedWorkspace={selectedWorkspace}
                 archivedOnly={archivedOnly}
@@ -1727,9 +1828,39 @@ export default function App() {
                     : { ...prev, drawerTreeWidth: w }
                 )
               }
-              onChangeModel={setSelectedModel}
-              onChangeMode={setExecutionMode}
-              onChangeEffort={setReasoningEffort}
+              onChangeModel={(model) => {
+                setSelectedModel(model);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model,
+                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                    executionMode: prev?.executionMode ?? executionMode,
+                  };
+                }
+              }}
+              onChangeMode={(mode) => {
+                setExecutionMode(mode);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model: prev?.model ?? selectedModel,
+                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                    executionMode: mode,
+                  };
+                }
+              }}
+              onChangeEffort={(effort) => {
+                setReasoningEffort(effort);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model: prev?.model ?? selectedModel,
+                    reasoningEffort: effort,
+                    executionMode: prev?.executionMode ?? executionMode,
+                  };
+                }
+              }}
               onSendFollowUp={handleSendFollowUp}
               onStartComposedChat={handleStartComposedChat}
               onCancelTurn={(id) => void handleCancelTurn(id)}

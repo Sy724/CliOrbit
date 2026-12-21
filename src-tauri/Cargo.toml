@@ -23,5 +23,6 @@ session-hub-adapters = { path = "../crates/adapters" }
 session-hub-core = { path = "../crates/core" }
 session-hub-indexer = { path = "../crates/indexer" }
 session-hub-runner = { path = "../crates/runner" }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
 tokio.workspace = true

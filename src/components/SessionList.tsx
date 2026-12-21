@@ -32,6 +32,7 @@ interface SessionListProps {
   draftTurns: ActiveChatTurn[];
   runningSessionIds: Set<string>;
   selectedKey: string | null;
+  activeTurnResolvedId?: string | null;
   selectedSource: CliSource | null;
   selectedWorkspace: string | null;
   archivedOnly: boolean;
@@ -57,6 +58,7 @@ export function SessionList({
   draftTurns,
   runningSessionIds,
   selectedKey,
+  activeTurnResolvedId = null,
   selectedSource,
   selectedWorkspace,
   archivedOnly,
@@ -108,7 +110,7 @@ export function SessionList({
   return (
     <section
       style={{ width }}
-      className="flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/40"
+      className="session-list-pane flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/40"
     >
       {/* Search header + quick new chat + collapse controls */}
       <div
@@ -291,7 +293,10 @@ export function SessionList({
         ) : (
           sessions.map((session) => {
             const meta = SOURCE_META[session.source];
-            const active = session.id === selectedKey;
+            const active =
+              session.id === selectedKey ||
+              (activeTurnResolvedId !== null &&
+                session.id === activeTurnResolvedId);
             const isRunning = runningSessionIds.has(session.id);
             const tok = totalTokens(session.usage);
             const wsName = session.workspacePath

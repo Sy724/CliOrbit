@@ -6,6 +6,7 @@ import {
   getExecutionModeOptions,
 } from "../api";
 import { useI18n } from "../i18n";
+import { isImeComposingKeyEvent } from "../utils/ime";
 import { SelectField } from "./SelectField";
 import { Tooltip } from "./Tooltip";
 import type {
@@ -52,6 +53,7 @@ export function ChatComposer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [models, setModels] = useState<CliModelOption[]>([]);
   const composingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -115,7 +117,7 @@ export function ChatComposer({
   };
 
   return (
-    <div className="shrink-0 bg-zinc-950/95 px-6 pt-1 pb-3.5">
+    <div className="glass-chrome shrink-0 bg-zinc-950/95 px-6 pt-1 pb-3.5">
       <div className="relative mx-auto max-w-4xl">
         {/* Slash Prompt Palette */}
         {showSlashMenu && (
@@ -151,7 +153,7 @@ export function ChatComposer({
           </div>
         )}
 
-        <div className="relative rounded-xl border border-zinc-800 bg-zinc-900/85 p-2.5 transition focus-within:border-indigo-500/60 focus-within:ring-1 focus-within:ring-indigo-500/30">
+        <div className="relative rounded-xl border border-zinc-800 bg-zinc-900/85 p-2.5 transition focus-within:border-zinc-700">
           <textarea
             ref={textareaRef}
             value={text}
@@ -164,15 +166,21 @@ export function ChatComposer({
             }}
             onCompositionEnd={() => {
               composingRef.current = false;
+              lastCompositionEndRef.current = performance.now();
             }}
             onKeyDown={(e) => {
+              const imeActive = isImeComposingKeyEvent(
+                e,
+                composingRef.current,
+                lastCompositionEndRef.current
+              );
               if (showSlashMenu) {
-                if (e.key === "ArrowDown") {
+                if (e.key === "ArrowDown" && !imeActive) {
                   e.preventDefault();
                   setSlashIndex((i) => (i + 1) % matchedTemplates.length);
                   return;
                 }
-                if (e.key === "ArrowUp") {
+                if (e.key === "ArrowUp" && !imeActive) {
                   e.preventDefault();
                   setSlashIndex(
                     (i) =>
@@ -183,25 +191,20 @@ export function ChatComposer({
                 }
                 if (
                   (e.key === "Enter" || e.key === "Tab") &&
-                  !composingRef.current
+                  !imeActive
                 ) {
                   e.preventDefault();
                   applyTemplate(matchedTemplates[safeIndex]);
                   return;
                 }
-                if (e.key === "Escape") {
+                if (e.key === "Escape" && !imeActive) {
                   e.preventDefault();
                   setText("");
                   return;
                 }
               }
 
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !composingRef.current &&
-                !e.nativeEvent.isComposing
-              ) {
+              if (e.key === "Enter" && !e.shiftKey && !imeActive) {
                 e.preventDefault();
                 submit();
               }
@@ -215,7 +218,7 @@ export function ChatComposer({
                 : t("composer.placeholderReady"))
             }
             style={{ fontSize: "var(--hub-font-size)" }}
-            className="w-full resize-none bg-transparent pr-4 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
+            className="composer-textarea w-full resize-none border-none bg-transparent pr-4 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
           />
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-caption text-zinc-500">

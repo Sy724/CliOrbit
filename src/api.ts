@@ -65,8 +65,12 @@ export const api = {
   cancelChat: (runId: string) => invoke<boolean>("cancel_chat", { runId }),
   getHomeDir: () => invoke<string>("get_home_dir"),
   pickDirectory: () => invoke<string | null>("pick_directory"),
-  sendNotification: (title: string, body: string) =>
-    invoke<void>("send_notification", { title, body }),
+  sendNotification: (title: string, body: string, sessionId?: string | null) =>
+    invoke<void>("send_notification", {
+      title,
+      body,
+      sessionId: sessionId ?? null,
+    }),
   openInTerminal: (command: string, terminalApp?: TerminalApp) =>
     invoke<void>("open_in_terminal", {
       command,
@@ -125,6 +129,12 @@ export const api = {
     }),
   setCloseToTray: (enabled: boolean) =>
     invoke<void>("set_close_to_tray", { enabled }),
+  trayGetRunningCount: () => invoke<number>("tray_get_running_count"),
+  trayAction: (action: "show" | "new-chat" | "analytics-today" | "quit") =>
+    invoke<void>("tray_action", { action }),
+  trayHidePopover: () => invoke<void>("tray_hide_popover"),
+  trayResizePopover: (height: number) =>
+    invoke<void>("tray_resize_popover", { height }),
   terminalCreate: (id: string, cwd: string | null, cols: number, rows: number) =>
     invoke<TerminalInfo>("terminal_create", { id, cwd, cols, rows }),
   terminalWrite: (id: string, data: string) =>

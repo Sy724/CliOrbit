@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { isImeComposingKeyEvent } from "../utils/ime";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tooltip } from "./Tooltip";
 import type {
@@ -1132,6 +1133,7 @@ export function WorkspaceDrawer({
                       value={findQuery}
                       onChange={(e) => setFindQuery(e.target.value)}
                       onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e, false, 0)) return;
                         if (e.key === "Enter") {
                           e.preventDefault();
                           navigateMatch(e.shiftKey ? -1 : 1);
@@ -1636,6 +1638,7 @@ export function WorkspaceDrawer({
                         value={newBranchName}
                         onChange={(e) => setNewBranchName(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e, false, 0)) return;
                           if (e.key === "Enter" && newBranchName.trim()) {
                             e.preventDefault();
                             void handleSwitchBranch(newBranchName, true);

@@ -284,17 +284,8 @@ end try"#;
     }
 }
 
-/// Send a native macOS Notification Center notification.
-pub fn send_notification(title: &str, body: &str) -> Result<(), String> {
-    let t = escape_applescript(title);
-    let b = escape_applescript(body);
-    let script = format!("display notification \"{b}\" with title \"{t}\"");
-    let _ = Command::new("osascript").arg("-e").arg(&script).status();
-    Ok(())
-}
-
 /// Open and run a shell command in the user's preferred macOS terminal app.
-pub fn open_in_terminal(command: &str, terminal_app: Option<&str>) -> Result<(), String> {
+pub fn open_in_terminal(command: &str, terminal_app: Option<&str>) -> Result<Option<String>, String> {
     let app = terminal_app.unwrap_or("Terminal");
     let escaped = escape_applescript(command);
 
@@ -313,7 +304,7 @@ pub fn open_in_terminal(command: &str, terminal_app: Option<&str>) -> Result<(),
     end try
 end tell"#
             );
-            run_osascript(&script)
+            run_osascript(&script).map(|()| None)
         }
         "Ghostty" => {
             // Launch Ghostty running an interactive login shell executing the command
@@ -322,7 +313,7 @@ end tell"#
                 .status()
                 .map_err(|e| format!("启动 Ghostty 失败: {e}"))?;
             if status.success() {
-                Ok(())
+                Ok(None)
             } else {
                 Err("启动 Ghostty 失败，请确认已安装 Ghostty".into())
             }
@@ -333,7 +324,7 @@ end tell"#
                 .status()
                 .map_err(|e| format!("启动 WezTerm 失败: {e}"))?;
             if status.success() {
-                Ok(())
+                Ok(None)
             } else {
                 Err("启动 WezTerm 失败，请确认已安装 WezTerm".into())
             }
@@ -346,8 +337,7 @@ end tell"#
                 .status()
                 .map_err(|e| format!("启动 Warp 失败: {e}"))?;
             if status.success() {
-                let _ = send_notification("CliOrbit", "恢复命令已复制到剪贴板，在 Warp 中粘贴即可执行");
-                Ok(())
+                Ok(Some("恢复命令已复制到剪贴板，在 Warp 中粘贴即可执行".to_string()))
             } else {
                 Err("启动 Warp 失败，请确认已安装 Warp".into())
             }
@@ -356,7 +346,7 @@ end tell"#
             let script = format!(
                 "tell application \"Terminal\"\nactivate\ndo script \"{escaped}\"\nend tell"
             );
-            run_osascript(&script)
+            run_osascript(&script).map(|()| None)
         }
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, Brain, Cpu, FileCode2, Send, Shield, X } from "lucide-react";
 import {
   api,
@@ -7,6 +7,7 @@ import {
   SOURCE_META,
 } from "../api";
 import { useI18n } from "../i18n";
+import { isImeComposingKeyEvent } from "../utils/ime";
 import { SelectField } from "./SelectField";
 import type {
   CliModelOption,
@@ -54,6 +55,8 @@ export function HandoffModal({
   const [model, setModel] = useState("");
   const [models, setModels] = useState<CliModelOption[]>([]);
   const [prompt, setPrompt] = useState(draft.prompt);
+  const composingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
 
   useEffect(() => {
     setModel("");
@@ -242,8 +245,24 @@ export function HandoffModal({
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              lastCompositionEndRef.current = performance.now();
+            }}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && prompt.trim()) {
+              if (
+                (e.metaKey || e.ctrlKey) &&
+                e.key === "Enter" &&
+                !isImeComposingKeyEvent(
+                  e,
+                  composingRef.current,
+                  lastCompositionEndRef.current
+                ) &&
+                prompt.trim()
+              ) {
                 e.preventDefault();
                 onConfirm({
                   targetSource,

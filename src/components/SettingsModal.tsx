@@ -12,6 +12,8 @@ import {
   Sparkles,
   Sun,
   Terminal,
+  Palette,
+  Info,
   Trash2,
   Type,
   X,
@@ -47,6 +49,20 @@ const TERMINALS: { value: TerminalApp; label: string }[] = [
   { value: "WezTerm", label: "WezTerm" },
 ];
 
+type SettingsTab = "general" | "appearance" | "terminal" | "templates" | "about";
+const TABS: {
+  id: SettingsTab;
+  icon: typeof Settings2;
+  zh: string;
+  en: string;
+}[] = [
+  { id: "general", icon: Settings2, zh: "通用", en: "General" },
+  { id: "appearance", icon: Palette, zh: "外观", en: "Appearance" },
+  { id: "terminal", icon: Terminal, zh: "终端与执行", en: "Terminal" },
+  { id: "templates", icon: Slash, zh: "Prompt 模板", en: "Templates" },
+  { id: "about", icon: Info, zh: "关于与更新", en: "About" },
+];
+
 export function SettingsModal({
   settings,
   updaterState,
@@ -57,6 +73,7 @@ export function SettingsModal({
   onNotify,
 }: SettingsModalProps) {
   const { locale, t } = useI18n();
+  const [tab, setTab] = useState<SettingsTab>("general");
   const [autostart, setAutostart] = useState(false);
   const [loadingAuto, setLoadingAuto] = useState(true);
 
@@ -116,30 +133,54 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[86vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+        className="flex h-[min(620px,86vh)] w-full max-w-3xl overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl"
       >
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <nav className="flex w-48 shrink-0 flex-col gap-0.5 border-r border-zinc-800/70 bg-zinc-950/50 p-3">
+          <div className="mb-3 flex items-center gap-2 px-2 pt-1">
             <Settings2 className="h-4 w-4 text-indigo-400" />
-            <h2 className="text-sm font-semibold text-zinc-100">
-              CliOrbit · {t("settings.title")}
+            <h2 className="text-[13px] font-semibold text-zinc-100">
+              {t("settings.title")}
             </h2>
           </div>
+          {TABS.map(({ id, icon: Icon, zh, en }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                tab === id
+                  ? "bg-indigo-500 text-white shadow-xs"
+                  : "text-zinc-300 hover:bg-zinc-800/70"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {locale === "en" ? en : zh}
+            </button>
+          ))}
+        </nav>
+
+        <div className="relative flex min-w-0 flex-1 flex-col">
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="absolute right-3 top-3 z-10 rounded-full p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
-
-        <div className="flex-1 space-y-5 overflow-y-auto pr-1 text-xs">
+          <div className="flex-1 space-y-5 overflow-y-auto p-6 pt-5 text-xs">
+            <h3 className="text-lg font-semibold tracking-tight text-zinc-100">
+              {(() => {
+                const cur = TABS.find((x) => x.id === tab)!;
+                return locale === "en" ? cur.en : cur.zh;
+              })()}
+            </h3>
           {/* Language */}
+          {tab === "general" && (
+
           <section className="space-y-2">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Languages className="h-3.5 w-3.5" />
@@ -169,8 +210,11 @@ export function SettingsModal({
               {t("settings.languageHint")}
             </p>
           </section>
+          )}
 
           {/* Theme */}
+          {tab === "appearance" && (
+
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               {t("settings.theme")}
@@ -202,8 +246,11 @@ export function SettingsModal({
               ))}
             </div>
           </section>
+          )}
 
           {/* Typography */}
+          {tab === "appearance" && (
+
           <section className="space-y-3">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Type className="h-3.5 w-3.5" />
@@ -298,8 +345,11 @@ export function SettingsModal({
               </div>
             </div>
           </section>
+          )}
 
           {/* Terminal & Default Execution Mode */}
+          {tab === "terminal" && (
+
           <section className="space-y-3">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Terminal className="h-3.5 w-3.5" />
@@ -346,8 +396,11 @@ export function SettingsModal({
               </div>
             </div>
           </section>
+          )}
 
           {/* macOS Integration */}
+          {tab === "general" && (
+
           <section className="space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Bell className="h-3.5 w-3.5" />
@@ -405,8 +458,11 @@ export function SettingsModal({
               />
             </label>
           </section>
+          )}
 
           {/* Slash Prompt Templates */}
+          {tab === "templates" && (
+
           <section className="space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Slash className="h-3.5 w-3.5" />
@@ -478,8 +534,11 @@ export function SettingsModal({
               </button>
             </div>
           </section>
+          )}
 
           {/* Version & Updates */}
+          {tab === "about" && (
+
           <section className="space-y-2">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Sparkles className="h-3.5 w-3.5" />
@@ -558,6 +617,8 @@ export function SettingsModal({
               </div>
             </div>
           </section>
+          )}
+          </div>
         </div>
       </div>
     </div>

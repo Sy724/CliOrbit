@@ -108,7 +108,7 @@ export function SessionList({
   return (
     <section
       style={{ width }}
-      className="flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/60"
+      className="flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/40"
     >
       {/* Search header + quick new chat + collapse controls */}
       <div
@@ -137,7 +137,7 @@ export function SessionList({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("sessionList.searchPlaceholder")}
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-900/90 py-1.5 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
+            className="w-full rounded-lg border border-transparent bg-zinc-800/60 py-1.5 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
           />
           {search && (
             <button
@@ -193,7 +193,7 @@ export function SessionList({
       )}
 
       {/* List */}
-      <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/50">
+      <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
         {/* In-flight brand-new conversations */}
         {visibleDrafts.map((turn) => {
           const meta = SOURCE_META[turn.source];
@@ -202,14 +202,14 @@ export function SessionList({
             <div
               key={turn.key}
               onClick={() => onSelect(turn.key)}
-              className={`group cursor-pointer px-3.5 py-3 text-left transition ${
+              className={`group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
                 active ? "bg-zinc-800/80" : "bg-indigo-950/15 hover:bg-zinc-900/70"
               }`}
             >
               <div className="mb-1 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <span
-                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
                   >
                     {meta.short}
                   </span>
@@ -302,14 +302,14 @@ export function SessionList({
               <div
                 key={session.id}
                 onClick={() => onSelect(session.id)}
-                className={`group cursor-pointer px-3.5 py-3 text-left transition ${
-                  active ? "bg-zinc-800/80" : "hover:bg-zinc-900/70"
+                className={`group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
+                  active ? "bg-indigo-500/20 shadow-xs" : "hover:bg-zinc-800/50"
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${meta.badgeClass}`}
+                      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${meta.badgeClass}`}
                     >
                       {meta.short}
                     </span>

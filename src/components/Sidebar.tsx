@@ -109,35 +109,9 @@ export function Sidebar({
       <div
         data-tauri-drag-region
         onMouseDown={handleTitlebarMouseDown}
-        className="flex h-12 shrink-0 items-center justify-end border-b border-zinc-800/60 pl-[84px] pr-2.5"
+        className="flex h-12 shrink-0 items-center justify-end pl-[84px] pr-2.5"
       >
         <div className="flex items-center gap-0.5">
-          <Tooltip content={t("sidebar.languageTooltip")}>
-            <button
-              onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
-              className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <Languages className="h-3 w-3" />
-              <span>{locale === "zh" ? "中" : "EN"}</span>
-            </button>
-          </Tooltip>
-          <Tooltip content={t("sidebar.rescanTooltip")}>
-            <button
-              onClick={onSync}
-              disabled={syncing}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-            </button>
-          </Tooltip>
-          <Tooltip content={t("sidebar.settingsTooltip")}>
-            <button
-              onClick={onOpenSettings}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
           <Tooltip content={t("layout.collapseSidebar")} shortcut="⌘B">
             <button
               type="button"
@@ -151,14 +125,42 @@ export function Sidebar({
       </div>
 
       {/* Brand Header, Primary Action & View Switcher */}
-      <div className="space-y-2 border-b border-zinc-800/60 p-2.5">
-        <div className="flex items-center gap-2 px-1 pb-0.5">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white shadow-xs">
-            <Orbit className="h-3.5 w-3.5" />
+      <div className="space-y-3 border-b border-zinc-800/60 px-3 pb-3 pt-1">
+        <div className="flex items-center gap-2 px-0.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-gradient-to-b from-indigo-400 to-indigo-500 text-white shadow-sm">
+            <Orbit className="h-4 w-4" />
           </div>
-          <span className="truncate text-[13.5px] font-semibold tracking-tight text-zinc-100">
+          <span className="flex-1 truncate text-[15px] font-semibold tracking-tight text-zinc-100">
             CliOrbit
           </span>
+          <div className="flex items-center gap-0.5">
+            <Tooltip content={t("sidebar.languageTooltip")}>
+              <button
+                onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
+                className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <Languages className="h-3 w-3" />
+                <span>{locale === "zh" ? "中" : "EN"}</span>
+              </button>
+            </Tooltip>
+            <Tooltip content={t("sidebar.rescanTooltip")}>
+              <button
+                onClick={onSync}
+                disabled={syncing}
+                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              </button>
+            </Tooltip>
+            <Tooltip content={t("sidebar.settingsTooltip")}>
+              <button
+                onClick={onOpenSettings}
+                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          </div>
         </div>
 
         <button

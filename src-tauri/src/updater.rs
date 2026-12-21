@@ -272,17 +272,27 @@ fn enriched_path_env() -> String {
 
 fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
     let ua = format!("CliOrbit/{}", env!("CARGO_PKG_VERSION"));
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            &timeout_secs.to_string(),
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            &format!("User-Agent: {ua}"),
-            url,
-        ])
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        &timeout_secs.to_string(),
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "-H",
+        &format!("User-Agent: {ua}"),
+    ]);
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            cmd.args(["-H", &format!("Authorization: Bearer {trimmed}")]);
+        }
+    }
+    cmd.arg(url);
+
+    let out = cmd
         .output()
         .map_err(|e| format!("无法调用 curl 检查更新: {e}"))?;
 
@@ -300,11 +310,184 @@ fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
 
 fn fetch_remote_version(owner: &str, repo: &str, branch: &str) -> Option<String> {
     let url = format!("https://raw.githubusercontent.com/{owner}/{repo}/{branch}/package.json");
-    let raw = curl_get_text(&url, 6).ok()?;
+    let raw = curl_get_text(&url, 5).ok()?;
     let json: Value = serde_json::from_str(&raw).ok()?;
     json.get("version")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
+}
+
+fn git_ls_remote_sha(repo_url: &str, branch: &str, path_env: &str) -> Result<String, String> {
+    let refs = [
+        format!("refs/heads/{branch}"),
+        format!("refs/tags/{branch}^{{}}"),
+        format!("refs/tags/{branch}"),
+    ];
+    let mut last_err = String::new();
+    for r in &refs {
+        let out = Command::new("git")
+            .env("PATH", path_env)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["ls-remote", repo_url, r])
+            .output()
+            .map_err(|e| format!("无法调用 git 检查更新: {e}"))?;
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(sha) = stdout
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().next())
+                .filter(|s| is_valid_git_sha(s))
+            {
+                return Ok(sha.to_string());
+            }
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if !stderr.is_empty() {
+                last_err = stderr;
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        format!("无法从远端解析分支/标签 {branch}")
+    } else {
+        last_err
+    })
+}
+
+fn check_updates_via_git(
+    current: AppVersionInfo,
+    owner_repo: Option<(String, String)>,
+    checked_at: i64,
+) -> Result<UpdateCheckResult, String> {
+    let path_env = enriched_path_env();
+    let latest_sha = git_ls_remote_sha(&current.repo_url, &current.branch, &path_env)?;
+    let latest_short = short_sha(&latest_sha);
+
+    let same_commit = is_valid_git_sha(&current.git_sha)
+        && (latest_sha.starts_with(&current.git_sha) || current.git_sha.starts_with(&latest_sha));
+    let has_update = !same_commit;
+
+    let mut latest_version: Option<String> = None;
+    let mut commits: Vec<UpdateCommitItem> = Vec::new();
+    let mut ahead_by: usize = if has_update { 1 } else { 0 };
+
+    // When an update exists and local source cache is present, fetch metadata without touching
+    // the working tree so we can still display version & real commit changelog even without GitHub API.
+    let src_git = Path::new(&current.src_dir).join(".git");
+    if has_update && src_git.is_dir() {
+        let _ = Command::new("git")
+            .env("PATH", &path_env)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-C",
+                &current.src_dir,
+                "fetch",
+                "--quiet",
+                "--depth",
+                "25",
+                "origin",
+                &current.branch,
+            ])
+            .status();
+
+        if let Ok(pkg_out) = Command::new("git")
+            .env("PATH", &path_env)
+            .args(["-C", &current.src_dir, "show", "FETCH_HEAD:package.json"])
+            .output()
+        {
+            if pkg_out.status.success() {
+                if let Ok(json) = serde_json::from_slice::<Value>(&pkg_out.stdout) {
+                    latest_version = json
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                }
+            }
+        }
+
+        let range_spec = if is_valid_git_sha(&current.git_sha) {
+            format!("{}..FETCH_HEAD", current.git_sha)
+        } else {
+            "FETCH_HEAD".to_string()
+        };
+
+        let log_out = Command::new("git")
+            .env("PATH", &path_env)
+            .args([
+                "-C",
+                &current.src_dir,
+                "log",
+                "--format=%h%x1f%s%x1f%aI%x1f%an",
+                "-n",
+                "20",
+                &range_spec,
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+            .or_else(|| {
+                Command::new("git")
+                    .env("PATH", &path_env)
+                    .args([
+                        "-C",
+                        &current.src_dir,
+                        "log",
+                        "--format=%h%x1f%s%x1f%aI%x1f%an",
+                        "-n",
+                        "10",
+                        "FETCH_HEAD",
+                    ])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+            });
+
+        if let Some(out) = log_out {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let mut parts = line.split('\x1f');
+                let sha = parts.next().unwrap_or("").trim().to_string();
+                let message = parts.next().unwrap_or("").trim().to_string();
+                let date = parts.next().unwrap_or("").trim().to_string();
+                let author = parts.next().unwrap_or("").trim().to_string();
+                if !sha.is_empty() {
+                    commits.push(UpdateCommitItem {
+                        sha,
+                        message,
+                        date,
+                        author,
+                    });
+                }
+            }
+            if !commits.is_empty() {
+                ahead_by = commits.len();
+            }
+        }
+    }
+
+    let compare_url = owner_repo.map(|(owner, repo)| {
+        if is_valid_git_sha(&current.git_sha) && has_update {
+            format!(
+                "https://github.com/{owner}/{repo}/compare/{}...{}",
+                current.git_short_sha, latest_short
+            )
+        } else {
+            format!("https://github.com/{owner}/{repo}/commits/{}", current.branch)
+        }
+    });
+
+    Ok(UpdateCheckResult {
+        current,
+        has_update,
+        latest_version,
+        latest_short_sha: latest_short,
+        latest_sha,
+        ahead_by,
+        commits,
+        compare_url,
+        checked_at,
+    })
 }
 
 pub fn get_app_version_info() -> AppVersionInfo {
@@ -406,102 +589,114 @@ pub fn get_app_version_info() -> AppVersionInfo {
 
 pub fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let current = get_app_version_info();
-    let (owner, repo) = extract_github_owner_repo(&current.repo_url)
-        .ok_or_else(|| format!("无法从仓库地址解析 GitHub 仓库: {}", current.repo_url))?;
+    let owner_repo = extract_github_owner_repo(&current.repo_url);
     let checked_at = chrono::Utc::now().timestamp_millis();
 
-    let latest_version = fetch_remote_version(&owner, &repo, &current.branch);
+    // 1. Prefer GitHub compare API when available (single lightweight HTTP call with rich commit list)
+    if let Some((ref owner, ref repo)) = owner_repo {
+        if is_valid_git_sha(&current.git_sha) {
+            let compare_api = format!(
+                "https://api.github.com/repos/{owner}/{repo}/compare/{}...{}",
+                current.git_sha, current.branch
+            );
+            if let Ok(raw) = curl_get_text(&compare_api, 8) {
+                if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                    let status = json
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("identical");
+                    let ahead_by = json
+                        .get("ahead_by")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as usize;
+                    let compare_url = json
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
 
-    // Prefer GitHub compare API when we know the local commit SHA so we can show real changelog commits
-    if is_valid_git_sha(&current.git_sha) {
-        let compare_api = format!(
-            "https://api.github.com/repos/{owner}/{repo}/compare/{}...{}",
-            current.git_sha, current.branch
-        );
-        if let Ok(raw) = curl_get_text(&compare_api, 12) {
-            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                let status = json
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("identical");
-                let ahead_by = json
-                    .get("ahead_by")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as usize;
-                let compare_url = json
-                    .get("html_url")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
+                    let mut commits: Vec<UpdateCommitItem> = Vec::new();
+                    let mut latest_sha = current.git_sha.clone();
 
-                let mut commits: Vec<UpdateCommitItem> = Vec::new();
-                let mut latest_sha = current.git_sha.clone();
+                    if let Some(arr) = json.get("commits").and_then(|v| v.as_array()) {
+                        if let Some(last_sha) = arr
+                            .last()
+                            .and_then(|c| c.get("sha"))
+                            .and_then(|s| s.as_str())
+                        {
+                            latest_sha = last_sha.to_string();
+                        }
 
-                if let Some(arr) = json.get("commits").and_then(|v| v.as_array()) {
-                    if let Some(last_sha) = arr
-                        .last()
-                        .and_then(|c| c.get("sha"))
-                        .and_then(|s| s.as_str())
-                    {
-                        latest_sha = last_sha.to_string();
-                    }
-
-                    for item in arr.iter().rev().take(20) {
-                        let sha = item
-                            .get("sha")
-                            .and_then(|s| s.as_str())
-                            .map(short_sha)
-                            .unwrap_or_default();
-                        let full_msg = item
-                            .pointer("/commit/message")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("");
-                        let message = full_msg.lines().next().unwrap_or("").trim().to_string();
-                        let date = item
-                            .pointer("/commit/committer/date")
-                            .or_else(|| item.pointer("/commit/author/date"))
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let author = item
-                            .pointer("/commit/author/name")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if !sha.is_empty() {
-                            commits.push(UpdateCommitItem {
-                                sha,
-                                message,
-                                date,
-                                author,
-                            });
+                        for item in arr.iter().rev().take(20) {
+                            let sha = item
+                                .get("sha")
+                                .and_then(|s| s.as_str())
+                                .map(short_sha)
+                                .unwrap_or_default();
+                            let full_msg = item
+                                .pointer("/commit/message")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("");
+                            let message = full_msg.lines().next().unwrap_or("").trim().to_string();
+                            let date = item
+                                .pointer("/commit/committer/date")
+                                .or_else(|| item.pointer("/commit/author/date"))
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let author = item
+                                .pointer("/commit/author/name")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if !sha.is_empty() {
+                                commits.push(UpdateCommitItem {
+                                    sha,
+                                    message,
+                                    date,
+                                    author,
+                                });
+                            }
                         }
                     }
+
+                    let has_update =
+                        ahead_by > 0 || (status == "diverged" && latest_sha != current.git_sha);
+                    let latest_version = if has_update {
+                        fetch_remote_version(owner, repo, &current.branch)
+                    } else {
+                        Some(current.version.clone())
+                    };
+
+                    return Ok(UpdateCheckResult {
+                        current,
+                        has_update,
+                        latest_version,
+                        latest_short_sha: short_sha(&latest_sha),
+                        latest_sha,
+                        ahead_by,
+                        commits,
+                        compare_url,
+                        checked_at,
+                    });
                 }
-
-                let has_update =
-                    ahead_by > 0 || (status == "diverged" && latest_sha != current.git_sha);
-
-                return Ok(UpdateCheckResult {
-                    current,
-                    has_update,
-                    latest_version,
-                    latest_short_sha: short_sha(&latest_sha),
-                    latest_sha,
-                    ahead_by,
-                    commits,
-                    compare_url,
-                    checked_at,
-                });
             }
         }
     }
 
-    // Fallback: query branch tip commit directly
+    // 2. Resilient fallback via `git ls-remote` (+ local git cache changelog if available):
+    // immune to GitHub REST API 403 rate limits and api.github.com proxy blocks.
+    if let Ok(git_res) = check_updates_via_git(current.clone(), owner_repo.clone(), checked_at) {
+        return Ok(git_res);
+    }
+
+    // 3. Final fallback: query branch tip commit via GitHub API
+    let (owner, repo) = owner_repo
+        .ok_or_else(|| format!("无法从仓库地址解析 GitHub 仓库: {}", current.repo_url))?;
     let tip_url = format!(
         "https://api.github.com/repos/{owner}/{repo}/commits/{}",
         current.branch
     );
-    let raw = curl_get_text(&tip_url, 12)?;
+    let raw = curl_get_text(&tip_url, 10)?;
     let json: Value =
         serde_json::from_str(&raw).map_err(|e| format!("解析 GitHub 提交信息失败: {e}"))?;
 
@@ -513,6 +708,11 @@ pub fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let latest_short = short_sha(&latest_sha);
     let has_update = !is_valid_git_sha(&current.git_sha)
         || !latest_sha.starts_with(&current.git_sha) && !current.git_sha.starts_with(&latest_sha);
+    let latest_version = if has_update {
+        fetch_remote_version(&owner, &repo, &current.branch)
+    } else {
+        Some(current.version.clone())
+    };
 
     let mut commits = Vec::new();
     if has_update {

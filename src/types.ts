@@ -127,6 +127,13 @@ export interface DirEntryItem {
   isDir: boolean;
 }
 
+export interface SearchFileItem {
+  name: string;
+  path: string;
+  relativePath: string;
+  isDir: boolean;
+}
+
 export interface SessionDetail {
   summary: SessionSummary;
   messages: SessionMessage[];

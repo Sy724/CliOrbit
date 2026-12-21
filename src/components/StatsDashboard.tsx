@@ -50,8 +50,8 @@ export default function StatsDashboard({
     { label: t("stats.rangeAll"), value: null },
   ];
   const isLight = effectiveTheme === "light";
-  const gridStroke = isLight ? "#e4e4e7" : "#27272a";
-  const tickColor = isLight ? "#71717a" : "#71717a";
+  const gridStroke = isLight ? "#e4e4e7" : "#303440";
+  const tickColor = isLight ? "#71717a" : "#878ea0";
   const tooltipStyle = isLight
     ? {
         backgroundColor: "#ffffff",
@@ -62,8 +62,8 @@ export default function StatsDashboard({
         boxShadow: "0 8px 24px rgba(0,0,0,0.08)",
       }
     : {
-        backgroundColor: "#18181b",
-        borderColor: "#3f3f46",
+        backgroundColor: "#23262e",
+        borderColor: "#434857",
         color: "#f4f4f5",
         borderRadius: "10px",
         fontSize: "12px",

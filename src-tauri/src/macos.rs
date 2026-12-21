@@ -115,6 +115,131 @@ pub fn list_directory(path: &str) -> Result<Vec<DirEntryItem>, String> {
     Ok(items)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchFileItem {
+    pub name: String,
+    pub path: String,
+    pub relative_path: String,
+    pub is_dir: bool,
+}
+
+/// Recursively search files under `root_path` by case-insensitive whitespace-separated tokens,
+/// skipping heavy build/VCS directories and symlink loops.
+pub fn search_workspace_files(
+    root_path: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchFileItem>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let root = Path::new(root_path);
+    if !root.is_dir() {
+        return Err(format!("目录不存在: {root_path}"));
+    }
+
+    let q_lower = trimmed.to_lowercase();
+    let tokens: Vec<String> = q_lower
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let max_results = limit.clamp(1, 300);
+    let max_depth = 14usize;
+    let max_visited = 20_000usize;
+    let max_candidates = (max_results * 5).max(500);
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0usize));
+
+    let mut visited = 0usize;
+    let mut scored: Vec<(u8, usize, String, SearchFileItem)> = Vec::new();
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth > max_depth || visited >= max_visited || scored.len() >= max_candidates {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited >= max_visited {
+                break;
+            }
+
+            let name = entry.file_name().to_string_lossy().to_string();
+            if IGNORED_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+
+            let p = entry.path();
+            if ft.is_dir() {
+                if depth + 1 <= max_depth {
+                    queue.push_back((p, depth + 1));
+                }
+                continue;
+            }
+
+            let rel = p
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| name.clone());
+            let rel_lower = rel.to_lowercase();
+
+            if !tokens.iter().all(|tok| rel_lower.contains(tok.as_str())) {
+                continue;
+            }
+
+            let name_lower = name.to_lowercase();
+            let rank = if name_lower == q_lower {
+                0
+            } else if name_lower.starts_with(&q_lower) {
+                1
+            } else if tokens.iter().all(|tok| name_lower.contains(tok.as_str())) {
+                2
+            } else {
+                3
+            };
+
+            let rel_len = rel.len();
+            scored.push((
+                rank,
+                rel_len,
+                rel_lower,
+                SearchFileItem {
+                    name,
+                    path: p.to_string_lossy().to_string(),
+                    relative_path: rel,
+                    is_dir: false,
+                },
+            ));
+
+            if scored.len() >= max_candidates {
+                break;
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    scored.truncate(max_results);
+    Ok(scored.into_iter().map(|(_, _, _, item)| item).collect())
+}
+
 pub fn open_external_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("仅支持打开 http/https 链接".into());

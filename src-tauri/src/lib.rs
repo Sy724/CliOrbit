@@ -6,7 +6,7 @@ mod tray;
 mod watcher;
 
 use git::GitStatusReport;
-use macos::{DirEntryItem, FilePreview};
+use macos::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use session_hub_adapters::{
     adapter_for, default_adapters, promote_codex_exec_thread_to_interactive,
@@ -540,6 +540,18 @@ async fn list_directory(path: String) -> Result<Vec<DirEntryItem>, String> {
 }
 
 #[tauri::command]
+async fn search_workspace_files(
+    root_path: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchFileItem>, String> {
+    let max_items = limit.unwrap_or(150);
+    tokio::task::spawn_blocking(move || macos::search_workspace_files(&root_path, &query, max_items))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || macos::open_external_url(&url))
         .await
@@ -765,6 +777,7 @@ pub fn run() {
             open_in_editor,
             read_file_preview,
             list_directory,
+            search_workspace_files,
             open_external_url,
             get_autostart,
             set_autostart,

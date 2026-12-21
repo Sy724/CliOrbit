@@ -11,6 +11,7 @@ import type {
   GitStatusReport,
   HandoffDraft,
   ReasoningEffort,
+  SearchFileItem,
   SessionDetail,
   SessionQuery,
   SessionSummary,
@@ -77,6 +78,12 @@ export const api = {
     invoke<FilePreview>("read_file_preview", { path }),
   listDirectory: (path: string) =>
     invoke<DirEntryItem[]>("list_directory", { path }),
+  searchWorkspaceFiles: (rootPath: string, query: string, limit?: number) =>
+    invoke<SearchFileItem[]>("search_workspace_files", {
+      rootPath,
+      query,
+      limit,
+    }),
   openExternalUrl: (url: string) =>
     invoke<void>("open_external_url", { url }),
   getAutostart: () => invoke<boolean>("get_autostart"),

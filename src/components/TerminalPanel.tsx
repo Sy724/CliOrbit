@@ -48,12 +48,12 @@ interface TerminalPanelProps {
 }
 
 const DARK_THEME = {
-  background: "#09090b",
+  background: "#1b1d23",
   foreground: "#e4e4e7",
   cursor: "#818cf8",
-  cursorAccent: "#09090b",
+  cursorAccent: "#1b1d23",
   selectionBackground: "rgba(99, 102, 241, 0.35)",
-  black: "#18181b",
+  black: "#23262e",
   red: "#f87171",
   green: "#34d399",
   yellow: "#fbbf24",
@@ -61,7 +61,7 @@ const DARK_THEME = {
   magenta: "#c084fc",
   cyan: "#22d3ee",
   white: "#e4e4e7",
-  brightBlack: "#52525b",
+  brightBlack: "#606778",
   brightRed: "#fca5a5",
   brightGreen: "#6ee7b7",
   brightYellow: "#fcd34d",

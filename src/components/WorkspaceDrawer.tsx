@@ -7,6 +7,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   FileCode2,
   FileDiff,
@@ -16,6 +19,7 @@ import {
   GitCommitHorizontal,
   Plus,
   RefreshCw,
+  Search,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -37,6 +41,14 @@ import {
   WorkspaceDirTree,
 } from "./FileTree";
 import type { FilePreviewTarget } from "./MarkdownRenderer";
+import {
+  computeFoldRanges,
+  computeHiddenLineSet,
+  findAncestorFoldStarts,
+  findMatchesInLines,
+  highlightHtmlWithMatches,
+  splitPlainLineWithMatches,
+} from "../utils/codePreview";
 
 export type DrawerTab = "files" | "git";
 
@@ -140,7 +152,20 @@ export function WorkspaceDrawer({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
-  const targetLineRef = useRef<HTMLDivElement>(null);
+
+  // Preview code folding & in-file search state
+  const [foldedLines, setFoldedLines] = useState<Set<number>>(() => new Set());
+  const [collapsedHunks, setCollapsedHunks] = useState<Set<number>>(
+    () => new Set()
+  );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findRegex, setFindRegex] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const sourceLineRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const diffLineRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   // Git state
   const [gitInfo, setGitInfo] = useState<GitStatusReport | null>(null);
@@ -199,6 +224,32 @@ export function WorkspaceDrawer({
     }
   }, [previewTarget, selectedTurnChange]);
 
+  // Reset folding & match index when switching previewed files
+  useEffect(() => {
+    setFoldedLines(new Set());
+    setCollapsedHunks(new Set());
+    setActiveMatchIdx(0);
+    sourceLineRefs.current.clear();
+    diffLineRefs.current.clear();
+  }, [previewTarget?.path]);
+
+  // Cmd+F / Ctrl+F opens in-file search when preview pane is visible
+  useEffect(() => {
+    if (tab !== "files" || !previewTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tab, previewTarget]);
+
   // Load full file source when previewTarget changes
   useEffect(() => {
     if (!previewTarget) {
@@ -234,22 +285,25 @@ export function WorkspaceDrawer({
     };
   }, [previewTarget?.path, onNotify]);
 
-  useEffect(() => {
-    if (preview && previewView === "source" && previewTarget?.lineStart) {
-      setTimeout(() => {
-        targetLineRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      }, 40);
-    }
-  }, [preview, previewView, previewTarget?.lineStart]);
+  const sourceLines = useMemo(() => {
+    if (!preview || preview.isBinary) return [];
+    return preview.content.split("\n");
+  }, [preview]);
+
+  const foldRanges = useMemo(() => {
+    if (!preview || preview.isBinary) return new Map();
+    return computeFoldRanges(sourceLines, preview.extension);
+  }, [preview, sourceLines]);
+
+  const hiddenLines = useMemo(
+    () => computeHiddenLineSet(foldedLines, foldRanges),
+    [foldedLines, foldRanges]
+  );
 
   const highlightedLines = useMemo(() => {
     if (!preview || preview.isBinary) return [];
-    const lines = preview.content.split("\n");
     const lang = EXT_LANG_MAP[preview.extension];
-    return lines.map((line) => {
+    return sourceLines.map((line) => {
       if (!line) return "";
       try {
         if (lang && hljs.getLanguage(lang)) {
@@ -260,7 +314,174 @@ export function WorkspaceDrawer({
       }
       return null;
     });
-  }, [preview]);
+  }, [preview, sourceLines]);
+
+  // Flatten diff hunks for in-diff search & navigation
+  const diffFlat = useMemo(() => {
+    const lines: string[] = [];
+    const hunkOfLine: number[] = [];
+    const offsets: { removedStart: number; addedStart: number }[] = [];
+    if (!selectedTurnChange) {
+      return { lines, hunkOfLine, offsets };
+    }
+    selectedTurnChange.hunks.forEach((hunk, hIdx) => {
+      const removedStart = lines.length;
+      if (hunk.removed) {
+        for (const l of hunk.removed.split("\n")) {
+          lines.push(l);
+          hunkOfLine.push(hIdx);
+        }
+      }
+      const addedStart = lines.length;
+      if (hunk.added) {
+        for (const l of hunk.added.split("\n")) {
+          lines.push(l);
+          hunkOfLine.push(hIdx);
+        }
+      }
+      offsets.push({ removedStart, addedStart });
+    });
+    return { lines, hunkOfLine, offsets };
+  }, [selectedTurnChange]);
+
+  const isDiffViewActive =
+    previewView === "diff" &&
+    selectedTurnChange !== null &&
+    selectedTurnChange.hunks.length > 0;
+
+  const previewSearch = useMemo(() => {
+    if (!findOpen || !findQuery) {
+      return {
+        matches: [],
+        matchesByLine: new Map(),
+        regexError: false,
+      };
+    }
+    const targetLines = isDiffViewActive ? diffFlat.lines : sourceLines;
+    return findMatchesInLines(targetLines, findQuery, {
+      caseSensitive: findCaseSensitive,
+      useRegex: findRegex,
+    });
+  }, [
+    findOpen,
+    findQuery,
+    findCaseSensitive,
+    findRegex,
+    isDiffViewActive,
+    diffFlat.lines,
+    sourceLines,
+  ]);
+
+  const totalMatches = previewSearch.matches.length;
+  const clampedActiveMatchIdx =
+    totalMatches > 0 ? activeMatchIdx % totalMatches : 0;
+  const activeMatch =
+    totalMatches > 0 ? previewSearch.matches[clampedActiveMatchIdx] : null;
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [findQuery, findCaseSensitive, findRegex, isDiffViewActive]);
+
+  const navigateMatch = useCallback(
+    (delta: number) => {
+      if (totalMatches === 0) return;
+      setActiveMatchIdx(
+        (prev) => (((prev + delta) % totalMatches) + totalMatches) % totalMatches
+      );
+    },
+    [totalMatches]
+  );
+
+  // Auto-unfold ancestor blocks & scroll when jumping to previewTarget.lineStart
+  useEffect(() => {
+    if (preview && previewView === "source" && previewTarget?.lineStart) {
+      const lineIdx = previewTarget.lineStart - 1;
+      const toUnfold = findAncestorFoldStarts(lineIdx, foldedLines, foldRanges);
+      if (toUnfold.length > 0) {
+        setFoldedLines((prev) => {
+          const next = new Set(prev);
+          for (const k of toUnfold) next.delete(k);
+          return next;
+        });
+      }
+      setTimeout(() => {
+        sourceLineRefs.current.get(lineIdx)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 40);
+    }
+  }, [preview, previewView, previewTarget?.lineStart, foldRanges]);
+
+  // Auto-unfold and scroll to the active in-file search match
+  useEffect(() => {
+    if (!findOpen || !activeMatch) return;
+    if (isDiffViewActive) {
+      const hIdx = diffFlat.hunkOfLine[activeMatch.lineIndex];
+      if (hIdx !== undefined && collapsedHunks.has(hIdx)) {
+        setCollapsedHunks((prev) => {
+          const next = new Set(prev);
+          next.delete(hIdx);
+          return next;
+        });
+      }
+      const timer = window.setTimeout(() => {
+        diffLineRefs.current.get(activeMatch.lineIndex)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 20);
+      return () => window.clearTimeout(timer);
+    } else {
+      const toUnfold = findAncestorFoldStarts(
+        activeMatch.lineIndex,
+        foldedLines,
+        foldRanges
+      );
+      if (toUnfold.length > 0) {
+        setFoldedLines((prev) => {
+          const next = new Set(prev);
+          for (const k of toUnfold) next.delete(k);
+          return next;
+        });
+      }
+      const timer = window.setTimeout(() => {
+        sourceLineRefs.current.get(activeMatch.lineIndex)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 20);
+      return () => window.clearTimeout(timer);
+    }
+  }, [findOpen, activeMatch, isDiffViewActive, foldRanges, diffFlat.hunkOfLine]);
+
+  const toggleFoldLine = useCallback((startLine: number) => {
+    setFoldedLines((prev) => {
+      const next = new Set(prev);
+      if (next.has(startLine)) next.delete(startLine);
+      else next.add(startLine);
+      return next;
+    });
+  }, []);
+
+  const toggleCollapseHunk = useCallback((hIdx: number) => {
+    setCollapsedHunks((prev) => {
+      const next = new Set(prev);
+      if (next.has(hIdx)) next.delete(hIdx);
+      else next.add(hIdx);
+      return next;
+    });
+  }, []);
+
+  const allSourceFolded =
+    foldRanges.size > 0 && foldedLines.size >= foldRanges.size;
+  const anySourceFolded = foldedLines.size > 0;
+  const allHunksCollapsed =
+    isDiffViewActive &&
+    selectedTurnChange !== null &&
+    selectedTurnChange.hunks.length > 0 &&
+    collapsedHunks.size >= selectedTurnChange.hunks.length;
+  const anyHunksCollapsed = isDiffViewActive && collapsedHunks.size > 0;
 
   const sessionTreeEntries = useMemo(() => {
     if (sessionScope === "turn" && activeTurnObj) {
@@ -399,10 +620,59 @@ export function WorkspaceDrawer({
   };
 
   const isSplitPreview = tab === "files" && previewTarget !== null;
-  const activeDrawerWidth = isSplitPreview ? drawerPreviewWidth : drawerWidth;
-  const clampedTreeWidth = Math.min(
+  const prevSplitPreviewRef = useRef(isSplitPreview);
+  const MIN_PREVIEW_PANE_WIDTH = 220;
+  const IDEAL_PREVIEW_PANE_WIDTH = 360;
+
+  // When entering split preview from single-column Files view, preserve the exact
+  // manually dragged file bar width instead of shrinking back to an old tree width.
+  useEffect(() => {
+    const wasSplit = prevSplitPreviewRef.current;
+    prevSplitPreviewRef.current = isSplitPreview;
+    if (!wasSplit && isSplitPreview) {
+      const targetTreeWidth = Math.max(150, Math.min(720, drawerWidth));
+      if (drawerTreeWidth !== targetTreeWidth) {
+        onChangeDrawerTreeWidth(targetTreeWidth);
+      }
+      const maxViewportDrawer = Math.min(
+        1400,
+        Math.max(680, window.innerWidth - 360)
+      );
+      const minNeededTotal = Math.min(
+        maxViewportDrawer,
+        targetTreeWidth + IDEAL_PREVIEW_PANE_WIDTH
+      );
+      if (drawerPreviewWidth < minNeededTotal) {
+        onChangeDrawerPreviewWidth(Math.round(minNeededTotal));
+      }
+    }
+  }, [
+    isSplitPreview,
+    drawerWidth,
     drawerTreeWidth,
-    Math.max(160, activeDrawerWidth - 220)
+    drawerPreviewWidth,
+    onChangeDrawerTreeWidth,
+    onChangeDrawerPreviewWidth,
+  ]);
+
+  // On the exact render where split preview first opens, use drawerWidth synchronously
+  // so there is zero one-frame shrink flicker before the effect syncs state.
+  const effectiveTreeWidth =
+    !prevSplitPreviewRef.current && isSplitPreview
+      ? drawerWidth
+      : drawerTreeWidth;
+  const minTotalForTree = Math.min(
+    Math.max(680, window.innerWidth - 360),
+    effectiveTreeWidth + IDEAL_PREVIEW_PANE_WIDTH
+  );
+  const activeDrawerWidth = isSplitPreview
+    ? !prevSplitPreviewRef.current
+      ? Math.max(drawerPreviewWidth, minTotalForTree)
+      : drawerPreviewWidth
+    : drawerWidth;
+  const clampedTreeWidth = Math.min(
+    effectiveTreeWidth,
+    Math.max(160, activeDrawerWidth - MIN_PREVIEW_PANE_WIDTH)
   );
 
   return (
@@ -415,7 +685,7 @@ export function WorkspaceDrawer({
         onDragMove={(dx) => {
           const maxAllowed = Math.max(
             isSplitPreview ? 460 : 320,
-            window.innerWidth - 520
+            window.innerWidth - 360
           );
           const minAllowed = isSplitPreview ? 420 : 240;
           const next = Math.round(
@@ -428,13 +698,21 @@ export function WorkspaceDrawer({
             onChangeDrawerPreviewWidth(next);
           } else {
             onChangeDrawerWidth(next);
+            if (tab === "files") {
+              onChangeDrawerTreeWidth(Math.min(720, next));
+            }
           }
         }}
         onReset={() => {
           if (isSplitPreview) {
-            onChangeDrawerPreviewWidth(680);
+            onChangeDrawerPreviewWidth(
+              Math.max(680, effectiveTreeWidth + IDEAL_PREVIEW_PANE_WIDTH)
+            );
           } else {
             onChangeDrawerWidth(320);
+            if (tab === "files") {
+              onChangeDrawerTreeWidth(320);
+            }
           }
         }}
       />
@@ -653,15 +931,19 @@ export function WorkspaceDrawer({
               }}
               onDragMove={(dx) => {
                 const maxTree = Math.min(
-                  420,
-                  Math.max(180, activeDrawerWidth - 220)
+                  720,
+                  Math.max(180, activeDrawerWidth - MIN_PREVIEW_PANE_WIDTH)
                 );
                 const next = Math.round(
                   Math.max(150, Math.min(maxTree, dragStartTreeWidthRef.current + dx))
                 );
                 onChangeDrawerTreeWidth(next);
+                onChangeDrawerWidth(Math.max(240, next));
               }}
-              onReset={() => onChangeDrawerTreeWidth(230)}
+              onReset={() => {
+                onChangeDrawerTreeWidth(320);
+                onChangeDrawerWidth(320);
+              }}
             />
           )}
 
@@ -719,6 +1001,82 @@ export function WorkspaceDrawer({
                     </div>
                   )}
 
+                  {/* In-file search toggle */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFindOpen((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          requestAnimationFrame(() => {
+                            findInputRef.current?.focus();
+                            findInputRef.current?.select();
+                          });
+                        }
+                        return next;
+                      });
+                    }}
+                    title={t("drawer.previewFindTooltip")}
+                    className={`rounded border p-1 transition ${
+                      findOpen
+                        ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
+                        : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100"
+                    }`}
+                  >
+                    <Search className="h-3 w-3" />
+                  </button>
+
+                  {/* Fold all / Unfold all controls */}
+                  {isDiffViewActive && selectedTurnChange && selectedTurnChange.hunks.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={allHunksCollapsed}
+                        onClick={() =>
+                          setCollapsedHunks(
+                            new Set(selectedTurnChange.hunks.map((_, i) => i))
+                          )
+                        }
+                        title={t("drawer.previewFoldAllTooltip")}
+                        className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-zinc-100 disabled:opacity-35"
+                      >
+                        <ChevronsDownUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!anyHunksCollapsed}
+                        onClick={() => setCollapsedHunks(new Set())}
+                        title={t("drawer.previewUnfoldAllTooltip")}
+                        className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-zinc-100 disabled:opacity-35"
+                      >
+                        <ChevronsUpDown className="h-3 w-3" />
+                      </button>
+                    </>
+                  ) : !isDiffViewActive && foldRanges.size > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={allSourceFolded}
+                        onClick={() =>
+                          setFoldedLines(new Set(foldRanges.keys()))
+                        }
+                        title={t("drawer.previewFoldAllTooltip")}
+                        className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-zinc-100 disabled:opacity-35"
+                      >
+                        <ChevronsDownUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!anySourceFolded}
+                        onClick={() => setFoldedLines(new Set())}
+                        title={t("drawer.previewUnfoldAllTooltip")}
+                        className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-zinc-100 disabled:opacity-35"
+                      >
+                        <ChevronsUpDown className="h-3 w-3" />
+                      </button>
+                    </>
+                  ) : null}
+
                   <button
                     onClick={async () => {
                       await navigator.clipboard.writeText(previewTarget.path);
@@ -759,41 +1117,251 @@ export function WorkspaceDrawer({
                 </div>
               </div>
 
-              {/* Preview Body: Turn Diff Hunks OR Full Syntax-Highlighted Source */}
-              {previewView === "diff" &&
-              selectedTurnChange &&
-              selectedTurnChange.hunks.length > 0 ? (
-                <div className="flex-1 overflow-auto p-3 space-y-3 font-mono text-[11px] leading-relaxed">
-                  {selectedTurnChange.hunks.map((hunk, hIdx) => (
-                    <div
-                      key={hIdx}
-                      className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+              {/* In-File Search Bar */}
+              {findOpen && (
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800/70 bg-zinc-900/70 px-2.5 py-1.5 text-[11px]">
+                  <div className="relative flex min-w-[140px] flex-1 items-center">
+                    <Search className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500" />
+                    <input
+                      ref={findInputRef}
+                      type="text"
+                      value={findQuery}
+                      onChange={(e) => setFindQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          navigateMatch(e.shiftKey ? -1 : 1);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFindOpen(false);
+                        }
+                      }}
+                      placeholder={t("drawer.previewFindPlaceholder")}
+                      className={`h-7 w-full rounded-md border bg-zinc-950/90 pr-6 pl-6.5 font-mono text-[11.5px] text-zinc-100 placeholder-zinc-500 outline-none transition ${
+                        previewSearch.regexError
+                          ? "border-rose-500/70 focus:border-rose-500"
+                          : "border-zinc-800 focus:border-indigo-500/60"
+                      }`}
+                    />
+                    {findQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFindQuery("");
+                          findInputRef.current?.focus();
+                        }}
+                        title={t("common.clear")}
+                        className="absolute right-1.5 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setFindCaseSensitive((v) => !v)}
+                    title={t("drawer.previewFindCaseTooltip")}
+                    className={`h-7 rounded-md border px-1.5 font-mono text-[10.5px] font-semibold transition ${
+                      findCaseSensitive
+                        ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
+                        : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Aa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFindRegex((v) => !v)}
+                    title={t("drawer.previewFindRegexTooltip")}
+                    className={`h-7 rounded-md border px-1.5 font-mono text-[10.5px] font-semibold transition ${
+                      findRegex
+                        ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-200"
+                        : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    .*
+                  </button>
+
+                  <span
+                    className={`min-w-[56px] text-center font-mono text-[10.5px] ${
+                      previewSearch.regexError || (findQuery && totalMatches === 0)
+                        ? "text-rose-400"
+                        : "text-zinc-400"
+                    }`}
+                  >
+                    {previewSearch.regexError
+                      ? t("drawer.previewFindInvalidRegex")
+                      : !findQuery
+                      ? ""
+                      : totalMatches === 0
+                      ? t("drawer.previewFindNoMatch")
+                      : `${clampedActiveMatchIdx + 1} / ${totalMatches}`}
+                  </span>
+
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={totalMatches === 0}
+                      onClick={() => navigateMatch(-1)}
+                      title={t("conv.findPrev")}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
                     >
-                      <div className="border-b border-zinc-800/70 bg-zinc-900/60 px-2.5 py-1 text-[10px] text-zinc-400">
-                        {locale === "en" ? `Hunk #${hIdx + 1}` : `改动块 #${hIdx + 1}`}
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={totalMatches === 0}
+                      onClick={() => navigateMatch(1)}
+                      title={t("conv.findNext")}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFindOpen(false)}
+                      title={t("common.close")}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Preview Body: Turn Diff Hunks OR Full Syntax-Highlighted Source */}
+              {isDiffViewActive && selectedTurnChange ? (
+                <div className="flex-1 overflow-auto p-3 space-y-3 font-mono text-[11px] leading-relaxed">
+                  {selectedTurnChange.hunks.map((hunk, hIdx) => {
+                    const isHunkCollapsed = collapsedHunks.has(hIdx);
+                    const removedLines = hunk.removed
+                      ? hunk.removed.split("\n")
+                      : [];
+                    const addedLines = hunk.added ? hunk.added.split("\n") : [];
+                    const hunkOffsets = diffFlat.offsets[hIdx] ?? {
+                      removedStart: 0,
+                      addedStart: 0,
+                    };
+                    const activeGlobal = activeMatch?.globalIndex ?? -1;
+
+                    return (
+                      <div
+                        key={hIdx}
+                        className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapseHunk(hIdx)}
+                          className="flex w-full items-center justify-between border-b border-zinc-800/70 bg-zinc-900/60 px-2.5 py-1 text-left text-[10px] text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-200"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            {isHunkCollapsed ? (
+                              <ChevronRight className="h-3 w-3 text-zinc-500" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3 text-zinc-500" />
+                            )}
+                            {locale === "en"
+                              ? `Hunk #${hIdx + 1}`
+                              : `改动块 #${hIdx + 1}`}
+                          </span>
+                          <span className="flex items-center gap-1.5 font-mono text-[10px]">
+                            {removedLines.length > 0 && (
+                              <span className="text-rose-400">
+                                -{removedLines.length}
+                              </span>
+                            )}
+                            {addedLines.length > 0 && (
+                              <span className="text-emerald-400">
+                                +{addedLines.length}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        {!isHunkCollapsed && (
+                          <div className="overflow-x-auto py-1.5">
+                            {removedLines.map((line, i) => {
+                              const flatIdx = hunkOffsets.removedStart + i;
+                              const lineMatches =
+                                previewSearch.matchesByLine.get(flatIdx);
+                              const segments = splitPlainLineWithMatches(
+                                line,
+                                lineMatches,
+                                activeGlobal
+                              );
+                              return (
+                                <div
+                                  key={`r-${i}`}
+                                  ref={(el) => {
+                                    if (el) diffLineRefs.current.set(flatIdx, el);
+                                    else diffLineRefs.current.delete(flatIdx);
+                                  }}
+                                  className="bg-rose-500/12 px-2.5 text-rose-300 whitespace-pre"
+                                >
+                                  -{" "}
+                                  {segments.map((seg, sIdx) =>
+                                    seg.isMatch ? (
+                                      <mark
+                                        key={sIdx}
+                                        className={
+                                          seg.isActive
+                                            ? "preview-find-match-active"
+                                            : "preview-find-match"
+                                        }
+                                      >
+                                        {seg.text}
+                                      </mark>
+                                    ) : (
+                                      <span key={sIdx}>{seg.text}</span>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {addedLines.map((line, i) => {
+                              const flatIdx = hunkOffsets.addedStart + i;
+                              const lineMatches =
+                                previewSearch.matchesByLine.get(flatIdx);
+                              const segments = splitPlainLineWithMatches(
+                                line,
+                                lineMatches,
+                                activeGlobal
+                              );
+                              return (
+                                <div
+                                  key={`a-${i}`}
+                                  ref={(el) => {
+                                    if (el) diffLineRefs.current.set(flatIdx, el);
+                                    else diffLineRefs.current.delete(flatIdx);
+                                  }}
+                                  className="bg-emerald-500/12 px-2.5 text-emerald-300 whitespace-pre"
+                                >
+                                  +{" "}
+                                  {segments.map((seg, sIdx) =>
+                                    seg.isMatch ? (
+                                      <mark
+                                        key={sIdx}
+                                        className={
+                                          seg.isActive
+                                            ? "preview-find-match-active"
+                                            : "preview-find-match"
+                                        }
+                                      >
+                                        {seg.text}
+                                      </mark>
+                                    ) : (
+                                      <span key={sIdx}>{seg.text}</span>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                      <div className="overflow-x-auto py-1.5">
-                        {hunk.removed &&
-                          hunk.removed.split("\n").map((line, i) => (
-                            <div
-                              key={`r-${i}`}
-                              className="bg-rose-500/12 px-2.5 text-rose-300 whitespace-pre"
-                            >
-                              - {line}
-                            </div>
-                          ))}
-                        {hunk.added &&
-                          hunk.added.split("\n").map((line, i) => (
-                            <div
-                              key={`a-${i}`}
-                              className="bg-emerald-500/12 px-2.5 text-emerald-300 whitespace-pre"
-                            >
-                              + {line}
-                            </div>
-                          ))}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="flex-1 overflow-auto bg-zinc-950 font-mono text-[11.5px] leading-relaxed">
@@ -819,41 +1387,133 @@ export function WorkspaceDrawer({
                     </div>
                   ) : preview ? (
                     <div className="py-2">
-                      {preview.content.split("\n").map((rawLine, idx) => {
+                      {sourceLines.map((rawLine, idx) => {
+                        if (hiddenLines.has(idx)) return null;
+
                         const lineNo = idx + 1;
                         const inRange =
                           previewTarget.lineStart !== undefined &&
                           lineNo >= previewTarget.lineStart &&
                           lineNo <=
                             (previewTarget.lineEnd ?? previewTarget.lineStart);
-                        const isFirstTarget =
-                          lineNo === previewTarget.lineStart;
-                        const html = highlightedLines[idx];
+                        const foldRange = foldRanges.get(idx);
+                        const isFolded =
+                          foldRange !== undefined && foldedLines.has(idx);
+                        const foldedCount = foldRange
+                          ? foldRange.endLine - foldRange.startLine
+                          : 0;
+
+                        const lineMatches =
+                          findOpen && findQuery
+                            ? previewSearch.matchesByLine.get(idx)
+                            : undefined;
+                        const hasActiveMatchOnLine =
+                          activeMatch?.lineIndex === idx;
+                        const activeGlobal = activeMatch?.globalIndex ?? -1;
+
+                        const baseHtml = highlightedLines[idx];
+                        const finalHtml =
+                          baseHtml !== null && baseHtml !== undefined
+                            ? highlightHtmlWithMatches(
+                                baseHtml,
+                                lineMatches,
+                                activeGlobal
+                              )
+                            : null;
 
                         return (
                           <div
                             key={lineNo}
-                            ref={isFirstTarget ? targetLineRef : undefined}
-                            className={`flex px-3 ${
+                            ref={(el) => {
+                              if (el) sourceLineRefs.current.set(idx, el);
+                              else sourceLineRefs.current.delete(idx);
+                            }}
+                            className={`group flex items-start px-2 ${
                               inRange
                                 ? "bg-indigo-500/20"
+                                : hasActiveMatchOnLine
+                                ? "bg-amber-500/10"
                                 : "hover:bg-zinc-900/60"
                             }`}
                           >
-                            <span className="mr-3 w-9 shrink-0 select-none text-right text-[10.5px] text-zinc-600">
+                            <span className="mr-1 w-9 shrink-0 select-none text-right text-[10.5px] text-zinc-600">
                               {lineNo}
                             </span>
-                            {html !== null && html !== undefined ? (
+
+                            {/* Code folding gutter */}
+                            <span className="mr-1.5 flex h-[18px] w-4 shrink-0 items-center justify-center select-none">
+                              {foldRange ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFoldLine(idx)}
+                                  title={
+                                    isFolded
+                                      ? t("drawer.previewUnfoldLineTooltip")
+                                      : t("drawer.previewFoldLineTooltip")
+                                  }
+                                  className={`flex h-4 w-4 items-center justify-center rounded transition ${
+                                    isFolded
+                                      ? "bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35"
+                                      : "text-zinc-600 opacity-50 group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-200"
+                                  }`}
+                                >
+                                  {isFolded ? (
+                                    <ChevronRight className="h-3 w-3" />
+                                  ) : (
+                                    <ChevronDown className="h-3 w-3" />
+                                  )}
+                                </button>
+                              ) : null}
+                            </span>
+
+                            {finalHtml !== null ? (
                               <span
                                 className="hljs whitespace-pre"
                                 dangerouslySetInnerHTML={{
-                                  __html: html || " ",
+                                  __html: finalHtml || " ",
                                 }}
                               />
+                            ) : lineMatches && lineMatches.length > 0 ? (
+                              <span className="hljs whitespace-pre">
+                                {splitPlainLineWithMatches(
+                                  rawLine,
+                                  lineMatches,
+                                  activeGlobal
+                                ).map((seg, sIdx) =>
+                                  seg.isMatch ? (
+                                    <mark
+                                      key={sIdx}
+                                      className={
+                                        seg.isActive
+                                          ? "preview-find-match-active"
+                                          : "preview-find-match"
+                                      }
+                                    >
+                                      {seg.text}
+                                    </mark>
+                                  ) : (
+                                    <span key={sIdx}>{seg.text}</span>
+                                  )
+                                )}
+                              </span>
                             ) : (
                               <span className="hljs whitespace-pre">
                                 {rawLine || " "}
                               </span>
+                            )}
+
+                            {isFolded && (
+                              <button
+                                type="button"
+                                onClick={() => toggleFoldLine(idx)}
+                                title={t("drawer.previewUnfoldLineTooltip")}
+                                className="ml-2 shrink-0 rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 py-0 text-[10px] leading-4 text-zinc-300 transition hover:border-indigo-500/60 hover:bg-indigo-500/20 hover:text-indigo-200"
+                              >
+                                ⋯{" "}
+                                {t("drawer.previewFoldedLines", {
+                                  count: foldedCount,
+                                })}
+                              </button>
                             )}
                           </div>
                         );

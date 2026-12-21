@@ -96,7 +96,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionListWidth: 300,
   drawerWidth: 320,
   drawerPreviewWidth: 680,
-  drawerTreeWidth: 230,
+  drawerTreeWidth: 320,
   terminalHeight: 240,
 };
 
@@ -134,13 +134,13 @@ export function loadSettings(): AppSettings {
       drawerPreviewWidth:
         typeof parsed.drawerPreviewWidth === "number" &&
         parsed.drawerPreviewWidth >= 420 &&
-        parsed.drawerPreviewWidth <= 1200
+        parsed.drawerPreviewWidth <= 1400
           ? parsed.drawerPreviewWidth
           : DEFAULT_SETTINGS.drawerPreviewWidth,
       drawerTreeWidth:
         typeof parsed.drawerTreeWidth === "number" &&
         parsed.drawerTreeWidth >= 150 &&
-        parsed.drawerTreeWidth <= 420
+        parsed.drawerTreeWidth <= 720
           ? parsed.drawerTreeWidth
           : DEFAULT_SETTINGS.drawerTreeWidth,
       terminalHeight:

@@ -1,0 +1,264 @@
+name: Build & Publish macOS Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: |
+          if ! CI=true pnpm install --frozen-lockfile; then
+            CI=true pnpm install --no-frozen-lockfile
+          fi
+
+      - name: Build CliOrbit.app (${{ matrix.arch }})
+        run: pnpm tauri build --bundles app --target ${{ matrix.target }}
+
+      - name: Package CliOrbit.app tarball & checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_PATH="target/${{ matrix.target }}/release/bundle/macos/CliOrbit.app"
+          if [ ! -d "$BUNDLE_PATH" ]; then
+            BUNDLE_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/CliOrbit.app"
+          fi
+          test -d "$BUNDLE_PATH"
+
+          # Ad-hoc sign so Apple Silicon & Intel macOS run cleanly without Developer ID notarization
+          xattr -cr "$BUNDLE_PATH" || true
+          codesign --force --deep --sign - "$BUNDLE_PATH"
+
+          mkdir -p dist-release
+          ARCHIVE="CliOrbit-macos-${{ matrix.arch }}.app.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "dist-release/$ARCHIVE" -C "$(dirname "$BUNDLE_PATH")" CliOrbit.app
+          (cd dist-release && shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256")
+          ls -lh dist-release/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cliorbit-macos-${{ matrix.arch }}
+          path: dist-release/*
+          retention-days: 5
+
+  publish:
+    name: Publish GitHub Release & latest.json
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and latest.json
+        shell: bash
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_SHA_FULL: ${{ github.sha }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_REF_TYPE_VAL: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          cp artifacts/*.tar.gz release-files/
+
+          # Determine release tag (rolling 'latest' on main, or version tag vX.Y.Z)
+          if [ "$GITHUB_REF_TYPE_VAL" = "tag" ]; then
+            RELEASE_TAG="$GITHUB_REF_NAME_VAL"
+            BRANCH_NAME="main"
+          else
+            RELEASE_TAG="latest"
+            BRANCH_NAME="$GITHUB_REF_NAME_VAL"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+
+          (cd release-files && sha256sum *.tar.gz > SHA256SUMS.txt)
+
+          python3 - <<'PY'
+          import json, os, subprocess, datetime, hashlib
+
+          repo = os.environ["GITHUB_REPO"]
+          sha = os.environ["GITHUB_SHA_FULL"]
+          short_sha = sha[:7]
+          ref_type = os.environ["GITHUB_REF_TYPE_VAL"]
+          ref_name = os.environ["GITHUB_REF_NAME_VAL"]
+          release_tag = ref_name if ref_type == "tag" else "latest"
+          branch = "main" if ref_type == "tag" else ref_name
+
+          pkg = json.load(open("package.json"))
+          version = pkg.get("version", "0.1.1")
+
+          # Recent commits for in-app changelog display (zero GitHub API calls needed!)
+          log_out = subprocess.check_output(
+              ["git", "log", "-n", "20", "--format=%h%x1f%s%x1f%aI%x1f%an"],
+              text=True,
+          )
+          commits = []
+          for line in log_out.splitlines():
+              parts = line.split("\x1f")
+              if len(parts) >= 4 and parts[0].strip():
+                  commits.append({
+                      "sha": parts[0].strip(),
+                      "message": parts[1].strip(),
+                      "date": parts[2].strip(),
+                      "author": parts[3].strip(),
+                  })
+
+          assets = {}
+          for arch in ("arm64", "x64"):
+              name = f"CliOrbit-macos-{arch}.app.tar.gz"
+              path = os.path.join("release-files", name)
+              if not os.path.isfile(path):
+                  continue
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              assets[arch] = {
+                  "name": name,
+                  "url": f"https://github.com/{repo}/releases/download/{release_tag}/{name}",
+                  "sha256": h.hexdigest(),
+                  "size": os.path.getsize(path),
+              }
+
+          manifest = {
+              "version": version,
+              "commit": sha,
+              "shortCommit": short_sha,
+              "branch": branch,
+              "tag": release_tag,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "commits": commits,
+              "assets": assets,
+          }
+
+          with open("release-files/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+          # Release notes markdown
+          notes = [
+              f"## CliOrbit v{version} (`{short_sha}`)",
+              "",
+              "### Zero-Rust One-Line Install / Update (macOS)",
+              "```sh",
+              f"curl -fsSL https://raw.githubusercontent.com/{repo}/main/scripts/install.sh | sh",
+              "```",
+              "",
+              "### Recent Changes",
+          ]
+          for c in commits[:12]:
+              notes.append(f"- `{c['sha']}` {c['message']}")
+          with open("release-notes.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(notes) + "\n")
+
+          print("Generated latest.json:")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publish rolling latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Move/push the rolling 'latest' tag to the current commit
+          if [ "$RELEASE_TAG" = "latest" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${{ github.sha }}"
+            git push -f origin refs/tags/latest
+
+            if gh release view latest >/dev/null 2>&1; then
+              gh release edit latest \
+                --title "CliOrbit Latest (${GITHUB_SHA:0:7})" \
+                --notes-file release-notes.md \
+                --latest
+              gh release upload latest release-files/* --clobber
+            else
+              gh release create latest release-files/* \
+                --title "CliOrbit Latest (${GITHUB_SHA:0:7})" \
+                --notes-file release-notes.md \
+                --latest
+            fi
+          else
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release edit "$RELEASE_TAG" \
+                --title "CliOrbit $RELEASE_TAG" \
+                --notes-file release-notes.md \
+                --latest
+              gh release upload "$RELEASE_TAG" release-files/* --clobber
+            else
+              gh release create "$RELEASE_TAG" release-files/* \
+                --title "CliOrbit $RELEASE_TAG" \
+                --notes-file release-notes.md \
+                --latest
+            fi
+
+            # Also keep rolling 'latest' manifest & assets in sync for tag releases
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${{ github.sha }}"
+            git push -f origin refs/tags/latest
+            if gh release view latest >/dev/null 2>&1; then
+              gh release upload latest release-files/* --clobber
+            else
+              gh release create latest release-files/* \
+                --title "CliOrbit Latest ($RELEASE_TAG)" \
+                --notes-file release-notes.md
+            fi
+          fi

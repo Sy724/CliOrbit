@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use session_hub_runner::ChatManager;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +13,7 @@ use crate::terminal::TerminalManager;
 
 const DEFAULT_REPO_URL: &str = "https://github.com/Sy724/CliOrbit.git";
 const DEFAULT_BRANCH: &str = "main";
+const DEFAULT_RELEASE_TAG: &str = "latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,12 +21,35 @@ struct InstallMetaFile {
     install_mode: Option<String>,
     repo: Option<String>,
     branch: Option<String>,
+    release_tag: Option<String>,
     version: Option<String>,
     commit: Option<String>,
     short_commit: Option<String>,
     src_dir: Option<String>,
     install_dir: Option<String>,
     installed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseAsset {
+    name: String,
+    url: String,
+    sha256: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseManifest {
+    version: String,
+    commit: String,
+    short_commit: Option<String>,
+    #[serde(default)]
+    commits: Vec<UpdateCommitItem>,
+    #[serde(default)]
+    assets: HashMap<String, ReleaseAsset>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,12 +68,14 @@ pub struct AppVersionInfo {
     pub cannot_update_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCommitItem {
     pub sha: String,
     pub message: String,
+    #[serde(default)]
     pub date: String,
+    #[serde(default)]
     pub author: String,
 }
 
@@ -85,9 +112,11 @@ struct ReadyUpdate {
     built_commit: String,
     built_short_commit: String,
     built_version: String,
+    install_mode: String,
     repo_url: String,
     branch: String,
     src_dir: String,
+    temp_dir: Option<String>,
 }
 
 #[derive(Default)]
@@ -100,6 +129,14 @@ struct UpdaterInner {
 #[derive(Default)]
 pub struct UpdaterManager {
     inner: Mutex<UpdaterInner>,
+}
+
+fn host_arch_key() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
 }
 
 fn default_src_dir() -> String {
@@ -184,28 +221,6 @@ fn short_sha(s: &str) -> String {
     }
 }
 
-fn is_working_cargo_dir(dir: &Path) -> bool {
-    let cargo = dir.join("cargo");
-    let rustc = dir.join("rustc");
-    if !cargo.is_file() || !rustc.is_file() {
-        return false;
-    }
-    Command::new(&cargo)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        && Command::new(&rustc)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-}
-
 fn enriched_path_env() -> String {
     let mut paths: Vec<String> = Vec::new();
     let mut push_if_exists = |p: String| {
@@ -213,21 +228,6 @@ fn enriched_path_env() -> String {
             paths.push(p);
         }
     };
-
-    // Place the first actually-working Rust toolchain bin directory at the very front of PATH
-    let mut rust_candidates: Vec<PathBuf> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        rust_candidates.push(home.join(".cargo/bin"));
-    }
-    rust_candidates.push(PathBuf::from("/opt/homebrew/opt/rustup/bin"));
-    rust_candidates.push(PathBuf::from("/opt/homebrew/bin"));
-    rust_candidates.push(PathBuf::from("/usr/local/bin"));
-    for cand in &rust_candidates {
-        if is_working_cargo_dir(cand) {
-            push_if_exists(cand.to_string_lossy().to_string());
-            break;
-        }
-    }
 
     push_if_exists("/opt/homebrew/bin".to_string());
     push_if_exists("/usr/local/bin".to_string());
@@ -241,18 +241,6 @@ fn enriched_path_env() -> String {
             ".asdf/shims",
         ] {
             push_if_exists(home.join(rel).to_string_lossy().to_string());
-        }
-        // Pick up latest nvm node bin if present
-        let nvm_dir = home.join(".nvm/versions/node");
-        if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
-            let mut versions: Vec<String> = entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect();
-            versions.sort();
-            if let Some(latest) = versions.last() {
-                push_if_exists(nvm_dir.join(latest).join("bin").to_string_lossy().to_string());
-            }
         }
     }
     if let Ok(existing) = std::env::var("PATH") {
@@ -270,7 +258,7 @@ fn enriched_path_env() -> String {
     paths.join(":")
 }
 
-fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
+fn curl_get_text(url: &str, timeout_secs: u32, github_api: bool) -> Result<String, String> {
     let ua = format!("CliOrbit/{}", env!("CARGO_PKG_VERSION"));
     let mut cmd = Command::new("curl");
     cmd.args([
@@ -278,16 +266,20 @@ fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
         "--max-time",
         &timeout_secs.to_string(),
         "-H",
-        "Accept: application/vnd.github+json",
-        "-H",
-        "X-GitHub-Api-Version: 2022-11-28",
-        "-H",
         &format!("User-Agent: {ua}"),
     ]);
-    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
-        let trimmed = token.trim();
-        if !trimmed.is_empty() {
-            cmd.args(["-H", &format!("Authorization: Bearer {trimmed}")]);
+    if github_api {
+        cmd.args([
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+        ]);
+        if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+            let trimmed = token.trim();
+            if !trimmed.is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {trimmed}")]);
+            }
         }
     }
     cmd.arg(url);
@@ -299,7 +291,7 @@ fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("请求远端版本失败 (HTTP/curl error, status {:?})", out.status.code())
+            format!("请求远端版本失败 (status {:?})", out.status.code())
         } else {
             stderr
         });
@@ -308,13 +300,11 @@ fn curl_get_text(url: &str, timeout_secs: u32) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| format!("解析响应编码失败: {e}"))
 }
 
-fn fetch_remote_version(owner: &str, repo: &str, branch: &str) -> Option<String> {
-    let url = format!("https://raw.githubusercontent.com/{owner}/{repo}/{branch}/package.json");
-    let raw = curl_get_text(&url, 5).ok()?;
-    let json: Value = serde_json::from_str(&raw).ok()?;
-    json.get("version")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+fn fetch_release_manifest(owner: &str, repo: &str, tag: &str) -> Result<ReleaseManifest, String> {
+    let url = format!("https://github.com/{owner}/{repo}/releases/download/{tag}/latest.json");
+    let raw = curl_get_text(&url, 12, false)?;
+    serde_json::from_str::<ReleaseManifest>(&raw)
+        .map_err(|e| format!("解析更新清单 latest.json 失败: {e}"))
 }
 
 fn git_ls_remote_sha(repo_url: &str, branch: &str, path_env: &str) -> Result<String, String> {
@@ -368,104 +358,6 @@ fn check_updates_via_git(
         && (latest_sha.starts_with(&current.git_sha) || current.git_sha.starts_with(&latest_sha));
     let has_update = !same_commit;
 
-    let mut latest_version: Option<String> = None;
-    let mut commits: Vec<UpdateCommitItem> = Vec::new();
-    let mut ahead_by: usize = if has_update { 1 } else { 0 };
-
-    // When an update exists and local source cache is present, fetch metadata without touching
-    // the working tree so we can still display version & real commit changelog even without GitHub API.
-    let src_git = Path::new(&current.src_dir).join(".git");
-    if has_update && src_git.is_dir() {
-        let _ = Command::new("git")
-            .env("PATH", &path_env)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
-                "-C",
-                &current.src_dir,
-                "fetch",
-                "--quiet",
-                "--depth",
-                "25",
-                "origin",
-                &current.branch,
-            ])
-            .status();
-
-        if let Ok(pkg_out) = Command::new("git")
-            .env("PATH", &path_env)
-            .args(["-C", &current.src_dir, "show", "FETCH_HEAD:package.json"])
-            .output()
-        {
-            if pkg_out.status.success() {
-                if let Ok(json) = serde_json::from_slice::<Value>(&pkg_out.stdout) {
-                    latest_version = json
-                        .get("version")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                }
-            }
-        }
-
-        let range_spec = if is_valid_git_sha(&current.git_sha) {
-            format!("{}..FETCH_HEAD", current.git_sha)
-        } else {
-            "FETCH_HEAD".to_string()
-        };
-
-        let log_out = Command::new("git")
-            .env("PATH", &path_env)
-            .args([
-                "-C",
-                &current.src_dir,
-                "log",
-                "--format=%h%x1f%s%x1f%aI%x1f%an",
-                "-n",
-                "20",
-                &range_spec,
-            ])
-            .output()
-            .ok()
-            .filter(|o| o.status.success() && !o.stdout.is_empty())
-            .or_else(|| {
-                Command::new("git")
-                    .env("PATH", &path_env)
-                    .args([
-                        "-C",
-                        &current.src_dir,
-                        "log",
-                        "--format=%h%x1f%s%x1f%aI%x1f%an",
-                        "-n",
-                        "10",
-                        "FETCH_HEAD",
-                    ])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-            });
-
-        if let Some(out) = log_out {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let mut parts = line.split('\x1f');
-                let sha = parts.next().unwrap_or("").trim().to_string();
-                let message = parts.next().unwrap_or("").trim().to_string();
-                let date = parts.next().unwrap_or("").trim().to_string();
-                let author = parts.next().unwrap_or("").trim().to_string();
-                if !sha.is_empty() {
-                    commits.push(UpdateCommitItem {
-                        sha,
-                        message,
-                        date,
-                        author,
-                    });
-                }
-            }
-            if !commits.is_empty() {
-                ahead_by = commits.len();
-            }
-        }
-    }
-
     let compare_url = owner_repo.map(|(owner, repo)| {
         if is_valid_git_sha(&current.git_sha) && has_update {
             format!(
@@ -480,11 +372,11 @@ fn check_updates_via_git(
     Ok(UpdateCheckResult {
         current,
         has_update,
-        latest_version,
+        latest_version: None,
         latest_short_sha: latest_short,
         latest_sha,
-        ahead_by,
-        commits,
+        ahead_by: if has_update { 1 } else { 0 },
+        commits: Vec::new(),
         compare_url,
         checked_at,
     })
@@ -543,7 +435,7 @@ pub fn get_app_version_info() -> AppVersionInfo {
             let mode = meta
                 .as_ref()
                 .and_then(|m| m.install_mode.clone())
-                .unwrap_or_else(|| "script-source".to_string());
+                .unwrap_or_else(|| "prebuilt-release".to_string());
             if cfg!(target_os = "macos") {
                 if is_dir_writable(parent) {
                     (mode, true, None)
@@ -592,111 +484,79 @@ pub fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let owner_repo = extract_github_owner_repo(&current.repo_url);
     let checked_at = chrono::Utc::now().timestamp_millis();
 
-    // 1. Prefer GitHub compare API when available (single lightweight HTTP call with rich commit list)
+    // 1. Primary: GitHub Releases static `latest.json` (served via CDN — zero api.github.com 403 rate limit!)
     if let Some((ref owner, ref repo)) = owner_repo {
-        if is_valid_git_sha(&current.git_sha) {
-            let compare_api = format!(
-                "https://api.github.com/repos/{owner}/{repo}/compare/{}...{}",
-                current.git_sha, current.branch
-            );
-            if let Ok(raw) = curl_get_text(&compare_api, 8) {
-                if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                    let status = json
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("identical");
-                    let ahead_by = json
-                        .get("ahead_by")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as usize;
-                    let compare_url = json
-                        .get("html_url")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
+        if let Ok(manifest) = fetch_release_manifest(owner, repo, DEFAULT_RELEASE_TAG) {
+            let latest_sha = manifest.commit.clone();
+            let latest_short = manifest
+                .short_commit
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| short_sha(&latest_sha));
 
-                    let mut commits: Vec<UpdateCommitItem> = Vec::new();
-                    let mut latest_sha = current.git_sha.clone();
+            let same_commit = is_valid_git_sha(&current.git_sha)
+                && (latest_sha.starts_with(&current.git_sha)
+                    || current.git_sha.starts_with(&latest_sha));
+            let has_update = !same_commit;
 
-                    if let Some(arr) = json.get("commits").and_then(|v| v.as_array()) {
-                        if let Some(last_sha) = arr
-                            .last()
-                            .and_then(|c| c.get("sha"))
-                            .and_then(|s| s.as_str())
-                        {
-                            latest_sha = last_sha.to_string();
-                        }
-
-                        for item in arr.iter().rev().take(20) {
-                            let sha = item
-                                .get("sha")
-                                .and_then(|s| s.as_str())
-                                .map(short_sha)
-                                .unwrap_or_default();
-                            let full_msg = item
-                                .pointer("/commit/message")
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("");
-                            let message = full_msg.lines().next().unwrap_or("").trim().to_string();
-                            let date = item
-                                .pointer("/commit/committer/date")
-                                .or_else(|| item.pointer("/commit/author/date"))
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            let author = item
-                                .pointer("/commit/author/name")
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            if !sha.is_empty() {
-                                commits.push(UpdateCommitItem {
-                                    sha,
-                                    message,
-                                    date,
-                                    author,
-                                });
-                            }
-                        }
+            // Slice commits up to the currently installed commit so only new changes are shown
+            let mut new_commits: Vec<UpdateCommitItem> = Vec::new();
+            if has_update {
+                for c in manifest.commits {
+                    if is_valid_git_sha(&current.git_short_sha)
+                        && (c.sha.starts_with(&current.git_short_sha)
+                            || current.git_short_sha.starts_with(&c.sha))
+                    {
+                        break;
                     }
-
-                    let has_update =
-                        ahead_by > 0 || (status == "diverged" && latest_sha != current.git_sha);
-                    let latest_version = if has_update {
-                        fetch_remote_version(owner, repo, &current.branch)
-                    } else {
-                        Some(current.version.clone())
-                    };
-
-                    return Ok(UpdateCheckResult {
-                        current,
-                        has_update,
-                        latest_version,
-                        latest_short_sha: short_sha(&latest_sha),
-                        latest_sha,
-                        ahead_by,
-                        commits,
-                        compare_url,
-                        checked_at,
-                    });
+                    new_commits.push(c);
                 }
             }
+
+            let ahead_by = if !has_update {
+                0
+            } else if !new_commits.is_empty() {
+                new_commits.len()
+            } else {
+                1
+            };
+
+            let compare_url = if is_valid_git_sha(&current.git_short_sha) && has_update {
+                Some(format!(
+                    "https://github.com/{owner}/{repo}/compare/{}...{}",
+                    current.git_short_sha, latest_short
+                ))
+            } else {
+                Some(format!("https://github.com/{owner}/{repo}/releases/tag/{DEFAULT_RELEASE_TAG}"))
+            };
+
+            return Ok(UpdateCheckResult {
+                current,
+                has_update,
+                latest_version: Some(manifest.version),
+                latest_short_sha: latest_short,
+                latest_sha,
+                ahead_by,
+                commits: new_commits,
+                compare_url,
+                checked_at,
+            });
         }
     }
 
-    // 2. Resilient fallback via `git ls-remote` (+ local git cache changelog if available):
-    // immune to GitHub REST API 403 rate limits and api.github.com proxy blocks.
+    // 2. Fallback: `git ls-remote` (also immune to api.github.com 403 rate limits)
     if let Ok(git_res) = check_updates_via_git(current.clone(), owner_repo.clone(), checked_at) {
         return Ok(git_res);
     }
 
-    // 3. Final fallback: query branch tip commit via GitHub API
+    // 3. Final fallback: GitHub compare / commits API
     let (owner, repo) = owner_repo
         .ok_or_else(|| format!("无法从仓库地址解析 GitHub 仓库: {}", current.repo_url))?;
     let tip_url = format!(
         "https://api.github.com/repos/{owner}/{repo}/commits/{}",
         current.branch
     );
-    let raw = curl_get_text(&tip_url, 10)?;
+    let raw = curl_get_text(&tip_url, 10, true)?;
     let json: Value =
         serde_json::from_str(&raw).map_err(|e| format!("解析 GitHub 提交信息失败: {e}"))?;
 
@@ -707,57 +567,20 @@ pub fn check_for_updates() -> Result<UpdateCheckResult, String> {
         .to_string();
     let latest_short = short_sha(&latest_sha);
     let has_update = !is_valid_git_sha(&current.git_sha)
-        || !latest_sha.starts_with(&current.git_sha) && !current.git_sha.starts_with(&latest_sha);
-    let latest_version = if has_update {
-        fetch_remote_version(&owner, &repo, &current.branch)
-    } else {
-        Some(current.version.clone())
-    };
-
-    let mut commits = Vec::new();
-    if has_update {
-        let message = json
-            .pointer("/commit/message")
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let date = json
-            .pointer("/commit/committer/date")
-            .or_else(|| json.pointer("/commit/author/date"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string();
-        let author = json
-            .pointer("/commit/author/name")
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string();
-        commits.push(UpdateCommitItem {
-            sha: latest_short.clone(),
-            message,
-            date,
-            author,
-        });
-    }
-
-    let compare_url = json
-        .get("html_url")
-        .and_then(|s| s.as_str())
-        .map(|s| s.to_string());
+        || (!latest_sha.starts_with(&current.git_sha) && !current.git_sha.starts_with(&latest_sha));
 
     Ok(UpdateCheckResult {
         current,
         has_update,
-        latest_version,
+        latest_version: None,
         latest_short_sha: latest_short,
         latest_sha,
         ahead_by: if has_update { 1 } else { 0 },
-        commits,
-        compare_url,
+        commits: Vec::new(),
+        compare_url: json
+            .get("html_url")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string()),
         checked_at,
     })
 }
@@ -770,80 +593,28 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn sync_source_repo_for_script(
-    repo_url: &str,
-    branch: &str,
-    src_dir: &str,
-    path_env: &str,
-) -> Result<(), String> {
-    let src_path = Path::new(src_dir);
-    if src_path.join(".git").is_dir() {
-        let _ = Command::new("git")
-            .env("PATH", path_env)
-            .args(["-C", src_dir, "remote", "set-url", "origin", repo_url])
-            .output();
-        let fetch = Command::new("git")
-            .env("PATH", path_env)
-            .args(["-C", src_dir, "fetch", "--depth", "1", "origin", branch])
-            .output()
-            .map_err(|e| format!("拉取源码失败: {e}"))?;
-        if !fetch.status.success() {
-            return Err(format!(
-                "git fetch 失败: {}",
-                String::from_utf8_lossy(&fetch.stderr).trim()
-            ));
-        }
-        let checkout = Command::new("git")
-            .env("PATH", path_env)
-            .args(["-C", src_dir, "checkout", "-q", "-B", branch, "FETCH_HEAD"])
-            .output()
-            .map_err(|e| format!("切换分支失败: {e}"))?;
-        if !checkout.status.success() {
-            return Err(format!(
-                "git checkout 失败: {}",
-                String::from_utf8_lossy(&checkout.stderr).trim()
-            ));
-        }
-        let reset = Command::new("git")
-            .env("PATH", path_env)
-            .args(["-C", src_dir, "reset", "--hard", "-q", "FETCH_HEAD"])
-            .output()
-            .map_err(|e| format!("同步工作树失败: {e}"))?;
-        if !reset.status.success() {
-            return Err(format!(
-                "git reset 失败: {}",
-                String::from_utf8_lossy(&reset.stderr).trim()
-            ));
-        }
-    } else {
-        if let Some(parent) = src_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建源码缓存目录失败: {e}"))?;
-        }
-        if src_path.exists() {
-            let _ = std::fs::remove_dir_all(src_path);
-        }
-        let clone = Command::new("git")
-            .env("PATH", path_env)
-            .args([
-                "clone", "--depth", "1", "--branch", branch, repo_url, src_dir,
-            ])
-            .output()
-            .map_err(|e| format!("克隆仓库失败: {e}"))?;
-        if !clone.status.success() {
-            return Err(format!(
-                "git clone 失败: {}",
-                String::from_utf8_lossy(&clone.stderr).trim()
-            ));
-        }
+fn compute_file_sha256(path: &Path) -> Result<String, String> {
+    let out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("无法调用 shasum 校验安装包: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "shasum 校验失败: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    Ok(())
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .split_whitespace()
+        .next()
+        .map(|s| s.to_lowercase())
+        .ok_or_else(|| "无法解析 shasum 输出".to_string())
 }
 
 impl UpdaterManager {
-    pub fn start_background_update(
-        self: &Arc<Self>,
-        app: AppHandle,
-    ) -> Result<(), String> {
+    pub fn start_background_update(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
         let info = get_app_version_info();
         if !info.can_auto_update {
             return Err(info
@@ -854,7 +625,7 @@ impl UpdaterManager {
         {
             let mut guard = self.inner.lock().expect("updater mutex poisoned");
             if guard.running_pid.is_some() {
-                return Err("后台更新构建正在进行中，请稍候…".to_string());
+                return Err("后台更新正在进行中，请稍候…".to_string());
             }
             guard.cancelled = false;
             guard.ready = None;
@@ -862,37 +633,25 @@ impl UpdaterManager {
 
         let manager = Arc::clone(self);
         std::thread::spawn(move || {
-            manager.run_build_worker(app, info);
+            manager.run_prebuilt_update_worker(app, info);
         });
 
         Ok(())
     }
 
-    fn run_build_worker(self: Arc<Self>, app: AppHandle, info: AppVersionInfo) {
-        let path_env = enriched_path_env();
+    fn is_cancelled(&self) -> bool {
+        self.inner.lock().expect("updater mutex poisoned").cancelled
+    }
 
-        emit_progress(
-            &app,
-            UpdateProgressEvent {
-                stage: "syncing".to_string(),
-                message: format!("正在同步最新源码 ({})…", info.branch),
-                log_line: Some(format!("==> Syncing {} ({}) into {}", info.repo_url, info.branch, info.src_dir)),
-                built_app_path: None,
-                built_commit: None,
-                built_short_commit: None,
-                built_version: None,
-                error: None,
-            },
-        );
-
-        if let Err(err) =
-            sync_source_repo_for_script(&info.repo_url, &info.branch, &info.src_dir, &path_env)
-        {
+    fn run_prebuilt_update_worker(self: Arc<Self>, app: AppHandle, info: AppVersionInfo) {
+        let arch = host_arch_key();
+        let Some((owner, repo)) = extract_github_owner_repo(&info.repo_url) else {
+            let err = format!("无法从仓库地址解析 GitHub 仓库: {}", info.repo_url);
             emit_progress(
                 &app,
                 UpdateProgressEvent {
                     stage: "error".to_string(),
-                    message: "同步源码失败".to_string(),
+                    message: "更新配置无效".to_string(),
                     log_line: Some(err.clone()),
                     built_app_path: None,
                     built_commit: None,
@@ -902,9 +661,49 @@ impl UpdaterManager {
                 },
             );
             return;
-        }
+        };
 
-        if self.inner.lock().expect("updater mutex poisoned").cancelled {
+        // Stage 1: Fetch latest.json release manifest
+        emit_progress(
+            &app,
+            UpdateProgressEvent {
+                stage: "syncing".to_string(),
+                message: format!("正在获取预编译更新清单 (macOS {arch})…"),
+                log_line: Some(format!(
+                    "==> Fetching https://github.com/{owner}/{repo}/releases/download/{DEFAULT_RELEASE_TAG}/latest.json"
+                )),
+                built_app_path: None,
+                built_commit: None,
+                built_short_commit: None,
+                built_version: None,
+                error: None,
+            },
+        );
+
+        let manifest = match fetch_release_manifest(&owner, &repo, DEFAULT_RELEASE_TAG) {
+            Ok(m) => m,
+            Err(err) => {
+                let full_err = format!(
+                    "获取预编译更新清单失败: {err}\n（若刚刚推送了新代码，请等待 GitHub Actions 构建完成后重试）"
+                );
+                emit_progress(
+                    &app,
+                    UpdateProgressEvent {
+                        stage: "error".to_string(),
+                        message: "获取预编译更新清单失败".to_string(),
+                        log_line: Some(full_err.clone()),
+                        built_app_path: None,
+                        built_commit: None,
+                        built_short_commit: None,
+                        built_version: None,
+                        error: Some(full_err),
+                    },
+                );
+                return;
+            }
+        };
+
+        if self.is_cancelled() {
             emit_progress(
                 &app,
                 UpdateProgressEvent {
@@ -921,14 +720,46 @@ impl UpdaterManager {
             return;
         }
 
-        let script_path = Path::new(&info.src_dir).join("scripts/install.sh");
-        if !script_path.is_file() {
-            let err = format!("未找到构建脚本: {}", script_path.display());
+        let Some(asset) = manifest.assets.get(arch) else {
+            let err = format!(
+                "最新 Release 清单中未包含 macOS ({arch}) 预编译包，请稍后重试。"
+            );
             emit_progress(
                 &app,
                 UpdateProgressEvent {
                     stage: "error".to_string(),
-                    message: "构建脚本缺失".to_string(),
+                    message: "未找到对应架构的安装包".to_string(),
+                    log_line: Some(err.clone()),
+                    built_app_path: None,
+                    built_commit: None,
+                    built_short_commit: None,
+                    built_version: None,
+                    error: Some(err),
+                },
+            );
+            return;
+        };
+
+        let commit = manifest.commit.clone();
+        let short = manifest
+            .short_commit
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| short_sha(&commit));
+        let version = manifest.version.clone();
+
+        let stamp = chrono::Utc::now().timestamp_millis();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "cliorbit-update-{}-{stamp}",
+            std::process::id()
+        ));
+        if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
+            let err = format!("创建临时更新目录失败: {e}");
+            emit_progress(
+                &app,
+                UpdateProgressEvent {
+                    stage: "error".to_string(),
+                    message: "准备临时目录失败".to_string(),
                     log_line: Some(err.clone()),
                     built_app_path: None,
                     built_commit: None,
@@ -940,37 +771,59 @@ impl UpdaterManager {
             return;
         }
 
-        // Run install.sh --build-only with stderr merged into stdout so we get chronological logs
-        let cmd_str = format!(
-            "exec /bin/sh {} --build-only --branch {} --dir {} 2>&1",
-            shell_quote(&script_path.to_string_lossy()),
-            shell_quote(&info.branch),
-            shell_quote(&info.src_dir),
+        let archive_path = tmp_dir.join(&asset.name);
+        let size_mb = if asset.size > 0 {
+            format!(" ({:.1} MB)", asset.size as f64 / (1024.0 * 1024.0))
+        } else {
+            String::new()
+        };
+
+        // Stage 2: Download prebuilt tarball via curl (no browser quarantine xattr, zero Rust needed!)
+        emit_progress(
+            &app,
+            UpdateProgressEvent {
+                stage: "deps".to_string(),
+                message: format!("正在下载预编译包 v{version} ({short}){size_mb}…"),
+                log_line: Some(format!("==> Downloading {}", asset.url)),
+                built_app_path: None,
+                built_commit: None,
+                built_short_commit: None,
+                built_version: None,
+                error: None,
+            },
         );
 
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", &cmd_str])
-            .env("PATH", &path_env)
-            .env("CLIORBIT_REPO", &info.repo_url)
-            .env("CI", "true")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        let mut dl_cmd = Command::new("curl");
+        dl_cmd
+            .args([
+                "-fSL",
+                "--max-time",
+                "180",
+                "--retry",
+                "2",
+                &asset.url,
+                "-o",
+            ])
+            .arg(&archive_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
 
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
+            dl_cmd.process_group(0);
         }
 
-        let mut child = match cmd.spawn() {
+        let mut child = match dl_cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let err = format!("启动更新构建进程失败: {e}");
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                let err = format!("启动下载进程失败: {e}");
                 emit_progress(
                     &app,
                     UpdateProgressEvent {
                         stage: "error".to_string(),
-                        message: "启动构建失败".to_string(),
+                        message: "下载安装包失败".to_string(),
                         log_line: Some(err.clone()),
                         built_app_path: None,
                         built_commit: None,
@@ -983,95 +836,26 @@ impl UpdaterManager {
             }
         };
 
-        let child_pid = child.id();
         {
             let mut guard = self.inner.lock().expect("updater mutex poisoned");
-            guard.running_pid = Some(child_pid);
+            guard.running_pid = Some(child.id());
         }
 
-        let mut current_stage = "syncing".to_string();
-        let mut built_app_path: Option<String> = None;
-        let mut built_commit: Option<String> = None;
-        let mut built_short_commit: Option<String> = None;
-        let mut built_version: Option<String> = None;
-        let mut last_error_lines: Vec<String> = Vec::new();
-
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
+        let mut dl_err_lines = Vec::new();
+        if let Some(stderr) = child.stderr.take() {
+            let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
                 let trimmed = line.trim();
-                if let Some(st) = trimmed.strip_prefix("CLIORBIT_STAGE:") {
-                    current_stage = st.trim().to_string();
-                    let msg = match current_stage.as_str() {
-                        "syncing" => "正在同步最新源码…",
-                        "deps" => "正在同步前端依赖…",
-                        "building" => "正在后台增量编译 CliOrbit.app…",
-                        "ready" => "新版 CliOrbit.app 已构建就绪",
-                        _ => "正在准备更新…",
-                    };
-                    if current_stage != "ready" {
-                        emit_progress(
-                            &app,
-                            UpdateProgressEvent {
-                                stage: current_stage.clone(),
-                                message: msg.to_string(),
-                                log_line: None,
-                                built_app_path: None,
-                                built_commit: None,
-                                built_short_commit: None,
-                                built_version: None,
-                                error: None,
-                            },
-                        );
+                if !trimmed.is_empty() && !trimmed.starts_with('%') {
+                    if dl_err_lines.len() >= 6 {
+                        dl_err_lines.remove(0);
                     }
-                    continue;
+                    dl_err_lines.push(trimmed.to_string());
                 }
-                if let Some(v) = trimmed.strip_prefix("CLIORBIT_BUILT_APP:") {
-                    built_app_path = Some(v.trim().to_string());
-                    continue;
-                }
-                if let Some(v) = trimmed.strip_prefix("CLIORBIT_BUILT_COMMIT:") {
-                    built_commit = Some(v.trim().to_string());
-                    continue;
-                }
-                if let Some(v) = trimmed.strip_prefix("CLIORBIT_BUILT_SHORT_COMMIT:") {
-                    built_short_commit = Some(v.trim().to_string());
-                    continue;
-                }
-                if let Some(v) = trimmed.strip_prefix("CLIORBIT_BUILT_VERSION:") {
-                    built_version = Some(v.trim().to_string());
-                    continue;
-                }
-
-                if !trimmed.is_empty() {
-                    if last_error_lines.len() >= 8 {
-                        last_error_lines.remove(0);
-                    }
-                    last_error_lines.push(line.clone());
-                }
-
-                emit_progress(
-                    &app,
-                    UpdateProgressEvent {
-                        stage: current_stage.clone(),
-                        message: match current_stage.as_str() {
-                            "deps" => "正在同步前端依赖…",
-                            "building" => "正在后台增量编译 CliOrbit.app…",
-                            _ => "正在同步最新源码…",
-                        }
-                        .to_string(),
-                        log_line: Some(line),
-                        built_app_path: None,
-                        built_commit: None,
-                        built_short_commit: None,
-                        built_version: None,
-                        error: None,
-                    },
-                );
             }
         }
 
-        let status = child.wait();
+        let dl_status = child.wait();
         let was_cancelled = {
             let mut guard = self.inner.lock().expect("updater mutex poisoned");
             guard.running_pid = None;
@@ -1079,11 +863,12 @@ impl UpdaterManager {
         };
 
         if was_cancelled {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             emit_progress(
                 &app,
                 UpdateProgressEvent {
                     stage: "cancelled".to_string(),
-                    message: "已取消后台更新".to_string(),
+                    message: "已取消下载".to_string(),
                     log_line: None,
                     built_app_path: None,
                     built_commit: None,
@@ -1095,60 +880,190 @@ impl UpdaterManager {
             return;
         }
 
-        let exit_ok = status.map(|s| s.success()).unwrap_or(false);
-        if exit_ok {
-            if let Some(app_path) = built_app_path.filter(|p| Path::new(p).is_dir()) {
-                let commit = built_commit.unwrap_or_else(|| "unknown".to_string());
-                let short = built_short_commit.unwrap_or_else(|| short_sha(&commit));
-                let version = built_version.unwrap_or_else(|| info.version.clone());
-
-                {
-                    let mut guard = self.inner.lock().expect("updater mutex poisoned");
-                    guard.ready = Some(ReadyUpdate {
-                        built_app_path: app_path.clone(),
-                        built_commit: commit.clone(),
-                        built_short_commit: short.clone(),
-                        built_version: version.clone(),
-                        repo_url: info.repo_url.clone(),
-                        branch: info.branch.clone(),
-                        src_dir: info.src_dir.clone(),
-                    });
-                }
-
-                emit_progress(
-                    &app,
-                    UpdateProgressEvent {
-                        stage: "ready".to_string(),
-                        message: format!("新版本 v{version} ({short}) 已构建完成，点击重启即可生效"),
-                        log_line: None,
-                        built_app_path: Some(app_path),
-                        built_commit: Some(commit),
-                        built_short_commit: Some(short),
-                        built_version: Some(version),
-                        error: None,
-                    },
-                );
-                return;
-            }
+        if !dl_status.map(|s| s.success()).unwrap_or(false) || !archive_path.is_file() {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let err = if dl_err_lines.is_empty() {
+                "下载预编译安装包失败，请检查网络连接后重试".to_string()
+            } else {
+                format!("下载预编译安装包失败:\n{}", dl_err_lines.join("\n"))
+            };
+            emit_progress(
+                &app,
+                UpdateProgressEvent {
+                    stage: "error".to_string(),
+                    message: "下载更新包失败（当前版本未受影响）".to_string(),
+                    log_line: Some(err.clone()),
+                    built_app_path: None,
+                    built_commit: None,
+                    built_short_commit: None,
+                    built_version: None,
+                    error: Some(err),
+                },
+            );
+            return;
         }
 
-        let err_tail = if last_error_lines.is_empty() {
-            "后台编译失败，请查看构建日志".to_string()
-        } else {
-            last_error_lines.join("\n")
-        };
-
+        // Stage 3: Verify SHA-256 checksum & unpack CliOrbit.app & ad-hoc sign
         emit_progress(
             &app,
             UpdateProgressEvent {
-                stage: "error".to_string(),
-                message: "后台构建更新失败（当前版本未受影响）".to_string(),
-                log_line: None,
+                stage: "building".to_string(),
+                message: "正在校验 SHA-256 并解压安装包…".to_string(),
+                log_line: Some("==> Verifying SHA-256 checksum...".to_string()),
                 built_app_path: None,
                 built_commit: None,
                 built_short_commit: None,
                 built_version: None,
-                error: Some(err_tail),
+                error: None,
+            },
+        );
+
+        if !asset.sha256.trim().is_empty() {
+            match compute_file_sha256(&archive_path) {
+                Ok(actual) => {
+                    let expected = asset.sha256.trim().to_lowercase();
+                    if actual != expected {
+                        let _ = std::fs::remove_dir_all(&tmp_dir);
+                        let err = format!(
+                            "安装包 SHA-256 校验失败！\n期望: {expected}\n实际: {actual}"
+                        );
+                        emit_progress(
+                            &app,
+                            UpdateProgressEvent {
+                                stage: "error".to_string(),
+                                message: "安装包完整性校验失败".to_string(),
+                                log_line: Some(err.clone()),
+                                built_app_path: None,
+                                built_commit: None,
+                                built_short_commit: None,
+                                built_version: None,
+                                error: Some(err),
+                            },
+                        );
+                        return;
+                    }
+                    emit_progress(
+                        &app,
+                        UpdateProgressEvent {
+                            stage: "building".to_string(),
+                            message: "SHA-256 校验通过，正在解压…".to_string(),
+                            log_line: Some(format!(" ✓  SHA-256 verified ({actual})")),
+                            built_app_path: None,
+                            built_commit: None,
+                            built_short_commit: None,
+                            built_version: None,
+                            error: None,
+                        },
+                    );
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    emit_progress(
+                        &app,
+                        UpdateProgressEvent {
+                            stage: "error".to_string(),
+                            message: "校验 SHA-256 失败".to_string(),
+                            log_line: Some(err.clone()),
+                            built_app_path: None,
+                            built_commit: None,
+                            built_short_commit: None,
+                            built_version: None,
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+
+        let extract_dir = tmp_dir.join("extract");
+        if let Err(e) = std::fs::create_dir_all(&extract_dir) {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let err = format!("创建解压目录失败: {e}");
+            emit_progress(
+                &app,
+                UpdateProgressEvent {
+                    stage: "error".to_string(),
+                    message: "解压安装包失败".to_string(),
+                    log_line: Some(err.clone()),
+                    built_app_path: None,
+                    built_commit: None,
+                    built_short_commit: None,
+                    built_version: None,
+                    error: Some(err),
+                },
+            );
+            return;
+        }
+
+        let tar_out = Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&extract_dir)
+            .output();
+        let extracted_app = extract_dir.join("CliOrbit.app");
+        if !tar_out.as_ref().map(|o| o.status.success()).unwrap_or(false) || !extracted_app.is_dir()
+        {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let stderr = tar_out
+                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                .unwrap_or_else(|e| e.to_string());
+            let err = format!("解压 CliOrbit.app 失败: {stderr}");
+            emit_progress(
+                &app,
+                UpdateProgressEvent {
+                    stage: "error".to_string(),
+                    message: "解压安装包失败".to_string(),
+                    log_line: Some(err.clone()),
+                    built_app_path: None,
+                    built_commit: None,
+                    built_short_commit: None,
+                    built_version: None,
+                    error: Some(err),
+                },
+            );
+            return;
+        }
+
+        // Remove any quarantine xattrs & apply free local ad-hoc signature for Apple Silicon
+        let _ = Command::new("xattr")
+            .args(["-cr"])
+            .arg(&extracted_app)
+            .status();
+        let _ = Command::new("codesign")
+            .args(["--force", "--deep", "--sign", "-"])
+            .arg(&extracted_app)
+            .status();
+
+        let app_path_str = extracted_app.to_string_lossy().to_string();
+        let tmp_dir_str = tmp_dir.to_string_lossy().to_string();
+        {
+            let mut guard = self.inner.lock().expect("updater mutex poisoned");
+            guard.ready = Some(ReadyUpdate {
+                built_app_path: app_path_str.clone(),
+                built_commit: commit.clone(),
+                built_short_commit: short.clone(),
+                built_version: version.clone(),
+                install_mode: "prebuilt-release".to_string(),
+                repo_url: info.repo_url.clone(),
+                branch: info.branch.clone(),
+                src_dir: info.src_dir.clone(),
+                temp_dir: Some(tmp_dir_str),
+            });
+        }
+
+        emit_progress(
+            &app,
+            UpdateProgressEvent {
+                stage: "ready".to_string(),
+                message: format!("新版本 v{version} ({short}) 已准备就绪，点击重启即可生效"),
+                log_line: Some(format!(" ✓  CliOrbit v{version} ({short}) ready to apply")),
+                built_app_path: Some(app_path_str),
+                built_commit: Some(commit),
+                built_short_commit: Some(short),
+                built_version: Some(version),
+                error: None,
             },
         );
     }
@@ -1182,17 +1097,18 @@ impl UpdaterManager {
             let guard = self.inner.lock().expect("updater mutex poisoned");
             guard.ready.clone()
         }
-        .ok_or_else(|| "尚未构建就绪的新版本，请先执行后台更新构建。".to_string())?;
+        .ok_or_else(|| "尚未准备好新版本，请先下载更新包。".to_string())?;
 
         if !Path::new(&ready.built_app_path).is_dir() {
             return Err(format!(
-                "已构建的新版安装包不存在: {}",
+                "待替换的新版安装包不存在: {}",
                 ready.built_app_path
             ));
         }
 
-        let dest_app = detect_app_bundle_path()
-            .ok_or_else(|| "未检测到当前运行中的 CliOrbit.app 路径（开发模式不支持原地替换）。".to_string())?;
+        let dest_app = detect_app_bundle_path().ok_or_else(|| {
+            "未检测到当前运行中的 CliOrbit.app 路径（开发模式不支持原地替换）。".to_string()
+        })?;
         let dest_dir = dest_app
             .parent()
             .ok_or_else(|| "无法解析应用安装目录".to_string())?;
@@ -1214,12 +1130,17 @@ impl UpdaterManager {
             .join(".CliOrbit.app.bak")
             .to_string_lossy()
             .to_string();
+        let temp_cleanup_str = ready.temp_dir.clone().unwrap_or_default();
+        let repo_slug = extract_github_owner_repo(&ready.repo_url)
+            .map(|(o, r)| format!("{o}/{r}"))
+            .unwrap_or_else(|| "Sy724/CliOrbit".to_string());
 
         let installed_at = chrono::Utc::now().to_rfc3339();
         let meta_json = serde_json::json!({
-            "installMode": "script-source",
+            "installMode": ready.install_mode,
             "repo": ready.repo_url,
             "branch": ready.branch,
+            "releaseTag": DEFAULT_RELEASE_TAG,
             "version": ready.built_version,
             "commit": ready.built_commit,
             "shortCommit": ready.built_short_commit,
@@ -1241,7 +1162,8 @@ STAGE_APP={stage_app}
 BACKUP_APP={backup_app}
 SRC_DIR={src_dir}
 DEST_DIR={dest_dir}
-BRANCH={branch}
+REPO_SLUG={repo_slug}
+TEMP_CLEANUP={temp_cleanup}
 
 # Wait for the running CliOrbit process to exit cleanly (up to 12 seconds)
 waited=0
@@ -1256,6 +1178,10 @@ fi
 
 rm -rf "$STAGE_APP"
 cp -R "$BUILT_APP" "$STAGE_APP"
+xattr -cr "$STAGE_APP" 2>/dev/null || true
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$STAGE_APP" 2>/dev/null || true
+fi
 
 mkdir -p "$STAGE_APP/Contents/Resources"
 cat >"$STAGE_APP/Contents/Resources/install-meta.json" <<'CLIORBIT_META_EOF'
@@ -1276,10 +1202,10 @@ if mv "$STAGE_APP" "$DEST_APP"; then
   xattr -cr "$DEST_APP" 2>/dev/null || true
   if open -n "$DEST_APP" 2>/dev/null; then
     rm -rf "$BACKUP_APP"
-    if mkdir -p "$HOME/.local/bin" 2>/dev/null && [ -f "$SRC_DIR/scripts/install.sh" ]; then
+    if mkdir -p "$HOME/.local/bin" 2>/dev/null; then
       cat >"$HOME/.local/bin/cliorbit-update" <<CLIORBIT_HELPER_EOF
 #!/bin/sh
-exec sh "$SRC_DIR/scripts/install.sh" --dir "$SRC_DIR" --branch "$BRANCH" --install-dir "$DEST_DIR" "\$@"
+exec sh -c 'curl -fsSL "https://raw.githubusercontent.com/$REPO_SLUG/main/scripts/install.sh" | sh -s -- --install-dir "$DEST_DIR" "\$@"' -- "\$@"
 CLIORBIT_HELPER_EOF
       chmod +x "$HOME/.local/bin/cliorbit-update" 2>/dev/null || true
     fi
@@ -1298,6 +1224,9 @@ else
   rm -rf "$STAGE_APP"
 fi
 
+if [ -n "$TEMP_CLEANUP" ] && [ -d "$TEMP_CLEANUP" ]; then
+  rm -rf "$TEMP_CLEANUP" 2>/dev/null || true
+fi
 rm -f "$0"
 "#,
             old_pid = current_pid,
@@ -1307,7 +1236,8 @@ rm -f "$0"
             backup_app = shell_quote(&backup_app_str),
             src_dir = shell_quote(&ready.src_dir),
             dest_dir = shell_quote(&dest_dir_str),
-            branch = shell_quote(&ready.branch),
+            repo_slug = shell_quote(&repo_slug),
+            temp_cleanup = shell_quote(&temp_cleanup_str),
             meta_pretty = meta_pretty,
         );
 

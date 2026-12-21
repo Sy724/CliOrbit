@@ -192,11 +192,15 @@ fn enriched_path_env() -> String {
         }
     };
 
+    // Prioritize rustup (~/.cargo/bin) ahead of Homebrew so a broken Homebrew rust/llhttp dylib
+    // never shadows the self-contained rustup toolchain.
+    if let Some(home) = dirs::home_dir() {
+        push_if_exists(home.join(".cargo/bin").to_string_lossy().to_string());
+    }
     push_if_exists("/opt/homebrew/bin".to_string());
     push_if_exists("/usr/local/bin".to_string());
     if let Some(home) = dirs::home_dir() {
         for rel in [
-            ".cargo/bin",
             ".local/bin",
             ".local/share/pnpm",
             "Library/pnpm",

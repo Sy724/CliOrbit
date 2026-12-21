@@ -127,7 +127,6 @@ setup_path() {
   for dir in \
     /opt/homebrew/bin \
     /usr/local/bin \
-    "$HOME/.cargo/bin" \
     "$HOME/.local/bin" \
     "$HOME/.local/share/pnpm" \
     "$HOME/Library/pnpm" \
@@ -141,6 +140,12 @@ setup_path() {
       esac
     fi
   done
+
+  # Always keep rustup (~/.cargo/bin) ahead of Homebrew so Homebrew rust dylib mismatches
+  # (e.g. libllhttp) never shadow the self-contained rustup toolchain.
+  if [ -d "$HOME/.cargo/bin" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+  fi
 
   # Pick up latest nvm Node binary if nvm is installed and node is not yet on PATH
   if ! command -v node >/dev/null 2>&1 && [ -d "$HOME/.nvm/versions/node" ]; then
@@ -342,18 +347,38 @@ ensure_xcode_clt() {
 }
 
 ensure_rust() {
-  if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
-    ok "Rust detected ($(rustc --version))"
-    return
-  fi
-
   if [ -f "$HOME/.cargo/env" ]; then
     # shellcheck disable=SC1091
     . "$HOME/.cargo/env"
   fi
+  if [ -d "$HOME/.cargo/bin" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+  fi
+
   if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
-    ok "Rust detected ($(rustc --version))"
-    return
+    if cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1; then
+      ok "Rust detected ($(rustc --version), $(command -v cargo))"
+      return
+    fi
+
+    broken_cargo=$(command -v cargo)
+    warn "Detected broken cargo at $broken_cargo (likely a Homebrew dylib mismatch such as libllhttp)."
+    if [ -x "$HOME/.cargo/bin/cargo" ] && "$HOME/.cargo/bin/cargo" --version >/dev/null 2>&1; then
+      PATH="$HOME/.cargo/bin:$PATH"
+      export PATH
+      ok "Switched to rustup toolchain ($(rustc --version))"
+      return
+    fi
+
+    if command -v brew >/dev/null 2>&1; then
+      case "$broken_cargo" in
+        /opt/homebrew/*|/usr/local/*)
+          die "Homebrew's cargo ($broken_cargo) is broken (missing shared library). Run 'brew upgrade rust' (or 'brew reinstall rust', or switch to rustup via 'brew uninstall rust' then re-run this script)."
+          ;;
+      esac
+    fi
+    die "cargo at $broken_cargo failed to execute. Please repair your Rust installation (e.g. 'rustup update' or 'brew upgrade rust') and retry."
   fi
 
   info "Rust not found — installing stable Rust toolchain via rustup..."
@@ -362,7 +387,7 @@ ensure_rust() {
     # shellcheck disable=SC1091
     . "$HOME/.cargo/env"
   fi
-  command -v cargo >/dev/null 2>&1 || die "Rust installation finished but 'cargo' is still not on PATH."
+  command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1 || die "Rust installation finished but 'cargo' is still not usable."
   ok "Rust installed ($(rustc --version))"
 }
 

@@ -184,6 +184,28 @@ fn short_sha(s: &str) -> String {
     }
 }
 
+fn is_working_cargo_dir(dir: &Path) -> bool {
+    let cargo = dir.join("cargo");
+    let rustc = dir.join("rustc");
+    if !cargo.is_file() || !rustc.is_file() {
+        return false;
+    }
+    Command::new(&cargo)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+        && Command::new(&rustc)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
 fn enriched_path_env() -> String {
     let mut paths: Vec<String> = Vec::new();
     let mut push_if_exists = |p: String| {
@@ -192,15 +214,26 @@ fn enriched_path_env() -> String {
         }
     };
 
-    // Prioritize rustup (~/.cargo/bin) ahead of Homebrew so a broken Homebrew rust/llhttp dylib
-    // never shadows the self-contained rustup toolchain.
+    // Place the first actually-working Rust toolchain bin directory at the very front of PATH
+    let mut rust_candidates: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
-        push_if_exists(home.join(".cargo/bin").to_string_lossy().to_string());
+        rust_candidates.push(home.join(".cargo/bin"));
     }
+    rust_candidates.push(PathBuf::from("/opt/homebrew/opt/rustup/bin"));
+    rust_candidates.push(PathBuf::from("/opt/homebrew/bin"));
+    rust_candidates.push(PathBuf::from("/usr/local/bin"));
+    for cand in &rust_candidates {
+        if is_working_cargo_dir(cand) {
+            push_if_exists(cand.to_string_lossy().to_string());
+            break;
+        }
+    }
+
     push_if_exists("/opt/homebrew/bin".to_string());
     push_if_exists("/usr/local/bin".to_string());
     if let Some(home) = dirs::home_dir() {
         for rel in [
+            ".cargo/bin",
             ".local/bin",
             ".local/share/pnpm",
             "Library/pnpm",

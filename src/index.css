@@ -534,10 +534,10 @@ input, textarea { caret-color: var(--apple-blue); }
 /* Light theme: catch-all for any opacity variant (so new `bg-zinc-900/xx`
    classes don't need a hand-written override). Placed last-ish with the same
    specificity; explicit rules above still win where they differ. */
-:root[data-theme="light"] [class*="bg-zinc-950/"] { background-color: #f5f5f7 !important; }
-:root[data-theme="light"] [class*="bg-zinc-900/"] { background-color: #ffffff !important; }
-:root[data-theme="light"] [class*="border-zinc-800/"],
-:root[data-theme="light"] [class*="border-zinc-700/"] { border-color: rgba(60,60,67,.14) !important; }
+:root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]) { background-color: #f5f5f7 !important; }
+:root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) { background-color: #ffffff !important; }
+:root[data-theme="light"] :is([class^="border-zinc-800/"], [class*=" border-zinc-800/"]),
+:root[data-theme="light"] :is([class^="border-zinc-700/"], [class*=" border-zinc-700/"]) { border-color: rgba(60,60,67,.14) !important; }
 :root[data-theme="light"] [class*="text-amber-300/"],
 :root[data-theme="light"] [class*="text-amber-200/"] { color: #b45309 !important; }
 
@@ -583,4 +583,92 @@ body.window-blurred aside { opacity: .92; filter: saturate(.6); }
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
   }
+}
+
+/* ================= Glass compatibility layer =================
+   Remaps Tailwind zinc surfaces to translucent tints so light mode has no
+   opaque white blocks and dark mode has no opaque black blocks over the
+   native liquid-glass / vibrancy backdrop. Kept last so it wins over the
+   earlier flat-color overrides. */
+:root[data-theme="light"] {
+  --glass-fill: rgba(255, 255, 255, 0.34);
+  --glass-fill-strong: rgba(255, 255, 255, 0.58);
+  --glass-fill-hover: rgba(0, 0, 0, 0.055);
+  --glass-line: rgba(60, 60, 67, 0.16);
+}
+:root:not([data-theme="light"]) {
+  --glass-fill: rgba(255, 255, 255, 0.055);
+  --glass-fill-strong: rgba(255, 255, 255, 0.13);
+  --glass-fill-hover: rgba(255, 255, 255, 0.09);
+  --glass-line: rgba(255, 255, 255, 0.11);
+}
+
+/* base surfaces (opacity variants + solid 900) */
+:root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]),
+:root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
+:root[data-theme="light"] .bg-zinc-900,
+:root[data-theme="light"] .btn-icon,
+:root:not([data-theme="light"]) :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]),
+:root:not([data-theme="light"]) :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
+:root:not([data-theme="light"]) .bg-zinc-900,
+:root:not([data-theme="light"]) .btn-icon {
+  background-color: var(--glass-fill) !important;
+  border-color: var(--glass-line);
+}
+/* selected / raised pills (active tab, selected row) */
+:root[data-theme="light"] .bg-zinc-800,
+:root[data-theme="light"] :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
+:root[data-theme="light"] :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]),
+:root:not([data-theme="light"]) .bg-zinc-800,
+:root:not([data-theme="light"]) :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
+:root:not([data-theme="light"]) :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]) {
+  background-color: var(--glass-fill-strong) !important;
+}
+:root[data-theme="light"] .bg-zinc-800.shadow-xs {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+}
+:root[data-theme="light"] .bg-zinc-800\/60,
+:root[data-theme="light"] .bg-zinc-800\/70,
+:root:not([data-theme="light"]) .bg-zinc-800\/60,
+:root:not([data-theme="light"]) .bg-zinc-800\/70 {
+  background-color: var(--glass-fill) !important;
+}
+/* hovers */
+:root .hover\:bg-zinc-800:hover,
+:root .hover\:bg-zinc-900:hover,
+:root .hover\:bg-zinc-700:hover,
+:root .hover\:bg-zinc-800\/30:hover,
+:root .hover\:bg-zinc-800\/50:hover,
+:root .hover\:bg-zinc-800\/80:hover,
+:root .hover\:bg-zinc-900\/60:hover,
+:root .hover\:bg-zinc-900\/70:hover,
+:root .hover\:bg-zinc-900\/80:hover {
+  background-color: var(--glass-fill-hover) !important;
+}
+:root:not([data-theme="light"]) .bg-zinc-700 {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+}
+/* borders */
+:root:not([data-theme="light"]) :is([class^="border-zinc-800"], [class*=" border-zinc-800"]),
+:root:not([data-theme="light"]) :is([class^="border-zinc-700"], [class*=" border-zinc-700"]) {
+  border-color: var(--glass-line) !important;
+}
+:root[data-theme="light"] :is([class^="border-zinc-800"], [class*=" border-zinc-800"]),
+:root[data-theme="light"] :is([class^="border-zinc-700"], [class*=" border-zinc-700"]) {
+  border-color: var(--glass-line) !important;
+}
+/* conversation message cards: frosted rather than flat */
+:root[data-theme="light"] main :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
+:root[data-theme="light"] main :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]) {
+  background-color: rgba(255, 255, 255, 0.5) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+/* modal panels & code blocks keep a readable surface */
+:root[data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
+:root[data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+}
+:root:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
+:root:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(38, 38, 42, 0.94) !important;
 }

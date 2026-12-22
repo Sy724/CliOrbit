@@ -282,8 +282,8 @@ export function Sidebar({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        cli.installed ? meta.dotClass : "bg-zinc-700"
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15 ${
+                        cli.installed ? meta.dotClass : "bg-zinc-500/60"
                       }`}
                     />
                     <span className="truncate font-medium">{cli.displayName}</span>

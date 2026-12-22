@@ -11,13 +11,13 @@
 /* Apple-style dark theme: system grays, SF typography, system blue accent */
 :root:not([data-theme="light"]) {
   color-scheme: dark;
-  --color-zinc-950: #1c1c1e;
-  --color-zinc-900: #232326;
-  --color-zinc-800: #2c2c2e;
-  --color-zinc-700: #3a3a3c;
-  --color-zinc-600: #8e8e93;
-  --color-zinc-500: #a1a1a6;
-  --color-zinc-400: #c7c7cc;
+  --color-zinc-950: #141416;
+  --color-zinc-900: #1c1c1f;
+  --color-zinc-800: #28282b;
+  --color-zinc-700: #3a3a3f;
+  --color-zinc-600: #9a9aa2;
+  --color-zinc-500: #b2b2ba;
+  --color-zinc-400: #d1d1d6;
   --color-zinc-300: #e5e5ea;
   --color-zinc-200: #f2f2f7;
   --color-zinc-100: #f5f5f7;
@@ -519,7 +519,7 @@ input, textarea { caret-color: var(--apple-blue); }
   box-shadow: var(--shadow-sm);
 }
 :root[data-theme="light"] .btn-icon:hover {
-  background-color: #f2f2f7;
+  background-color: var(--glass-fill-hover);
   border-color: rgba(60, 60, 67, 0.22);
   color: #1d1d1f;
 }
@@ -553,27 +553,107 @@ body.window-blurred aside { opacity: .92; filter: saturate(.6); }
   background: transparent !important;
   background-color: transparent !important;
 }
-:root[data-native-glass="true"]:not([data-theme="light"]) aside {
-  background-color: rgba(28, 28, 30, 0.34) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+:root[data-native-glass="true"]:not([data-theme="light"]) {
+  --glass-tier-1: rgba(14, 16, 22, 0.48);
+  --glass-tier-2: rgba(14, 16, 22, 0.50);
+  --glass-tier-3: rgba(14, 16, 22, 0.50);
+  --glass-preview-overlay: rgba(0, 0, 0, 0.08);
+  --glass-terminal-overlay: rgba(0, 0, 0, 0.10);
+  --glass-edge: rgba(255, 255, 255, 0.13);
+  --glass-edge-soft: rgba(255, 255, 255, 0.09);
+  --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glass-card: rgba(16, 18, 24, 0.36);
+  --glass-card-strong: rgba(18, 20, 26, 0.44);
+  --glass-user-card: rgba(10, 132, 255, 0.18);
+  --glass-user-border: rgba(64, 156, 255, 0.32);
+  --glass-code-bg: rgba(10, 12, 18, 0.44);
+  --glass-selected-bg: rgba(10, 132, 255, 0.22);
+  --glass-selected-border: rgba(64, 156, 255, 0.38);
 }
-:root[data-native-glass="true"]:not([data-theme="light"]) .session-list-pane {
-  background-color: rgba(28, 28, 30, 0.48) !important;
-  border-color: rgba(255, 255, 255, 0.08) !important;
+:root[data-native-glass="true"][data-theme="light"] {
+  --glass-tier-1: rgba(255, 255, 255, 0.28);
+  --glass-tier-2: rgba(255, 255, 255, 0.30);
+  --glass-tier-3: rgba(255, 255, 255, 0.24);
+  --glass-preview-overlay: rgba(255, 255, 255, 0.08);
+  --glass-terminal-overlay: rgba(255, 255, 255, 0.06);
+  --glass-edge: rgba(60, 60, 67, 0.14);
+  --glass-edge-soft: rgba(60, 60, 67, 0.10);
+  --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --glass-card: rgba(255, 255, 255, 0.14);
+  --glass-card-strong: rgba(255, 255, 255, 0.22);
+  --glass-user-card: rgba(0, 122, 255, 0.10);
+  --glass-user-border: rgba(0, 122, 255, 0.24);
+  --glass-code-bg: rgba(255, 255, 255, 0.22);
+  --glass-selected-bg: rgba(0, 122, 255, 0.15);
+  --glass-selected-border: rgba(0, 122, 255, 0.28);
 }
-:root[data-native-glass="true"]:not([data-theme="light"]) main {
-  background-color: rgba(24, 24, 27, 0.66) !important;
+/* Fallback tokens when native glass is unavailable */
+:root:not([data-native-glass="true"]):not([data-theme="light"]) {
+  --glass-edge: rgba(255, 255, 255, 0.10);
+  --glass-edge-soft: rgba(255, 255, 255, 0.07);
+  --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --glass-card: rgba(255, 255, 255, 0.04);
+  --glass-card-strong: rgba(255, 255, 255, 0.08);
+  --glass-user-card: rgba(10, 132, 255, 0.14);
+  --glass-user-border: rgba(64, 156, 255, 0.30);
+  --glass-code-bg: #111114;
+  --glass-selected-bg: rgba(10, 132, 255, 0.20);
+  --glass-selected-border: rgba(64, 156, 255, 0.32);
 }
-:root[data-native-glass="true"][data-theme="light"] aside {
-  background-color: rgba(255, 255, 255, 0.36) !important;
-  border-color: rgba(0, 0, 0, 0.08) !important;
+:root:not([data-native-glass="true"])[data-theme="light"] {
+  --glass-edge: rgba(60, 60, 67, 0.14);
+  --glass-edge-soft: rgba(60, 60, 67, 0.09);
+  --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --glass-card: rgba(255, 255, 255, 0.86);
+  --glass-card-strong: #ffffff;
+  --glass-user-card: rgba(0, 122, 255, 0.08);
+  --glass-user-border: rgba(0, 122, 255, 0.22);
+  --glass-code-bg: #f6f6f9;
+  --glass-selected-bg: rgba(0, 122, 255, 0.12);
+  --glass-selected-border: rgba(0, 122, 255, 0.24);
 }
-:root[data-native-glass="true"][data-theme="light"] .session-list-pane {
-  background-color: rgba(255, 255, 255, 0.52) !important;
-  border-color: rgba(0, 0, 0, 0.07) !important;
+
+/* All native Liquid Glass panes share the exact same vibrant sidebar material.
+   Use html:root[data-native-glass="true"] + explicit .bg-zinc-950 so these rules
+   always beat the legacy :root[data-theme="light"] .bg-zinc-950 (#f5f5f7 !important)
+   override (specificity 0,3,0). */
+html:root[data-native-glass="true"][data-theme] aside:not(.drawer-pane) {
+  background-color: var(--glass-tier-1) !important;
+  border-color: var(--glass-edge) !important;
 }
-:root[data-native-glass="true"][data-theme="light"] main {
-  background-color: rgba(255, 255, 255, 0.72) !important;
+html:root[data-native-glass="true"][data-theme] .session-list-pane,
+html:root[data-native-glass="true"][data-theme] aside.drawer-pane {
+  background-color: var(--glass-tier-2) !important;
+  border-color: var(--glass-edge) !important;
+  box-shadow: var(--glass-sheen);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  backdrop-filter: saturate(180%) blur(24px);
+}
+html:root[data-native-glass="true"][data-theme] main,
+html:root[data-native-glass="true"][data-theme] main.bg-zinc-950 {
+  background-color: var(--glass-tier-3) !important;
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  backdrop-filter: saturate(180%) blur(24px);
+}
+html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane {
+  background-color: var(--glass-preview-overlay) !important;
+  border-left: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-sheen);
+}
+/* Non-native-glass fallback for drawer/preview panes */
+:root:not([data-native-glass="true"]):not([data-theme="light"]) aside.drawer-pane {
+  background-color: var(--color-zinc-900);
+}
+:root:not([data-native-glass="true"]):not([data-theme="light"]) .preview-pane {
+  background-color: var(--color-zinc-950);
+  border-left: 1px solid var(--glass-edge);
+}
+:root:not([data-native-glass="true"])[data-theme="light"] aside.drawer-pane {
+  background-color: #f5f5f7;
+}
+:root:not([data-native-glass="true"])[data-theme="light"] .preview-pane {
+  background-color: #ffffff;
+  border-left: 1px solid var(--glass-edge);
 }
 
 /* Respect reduced-motion preferences */
@@ -593,24 +673,24 @@ body.window-blurred aside { opacity: .92; filter: saturate(.6); }
 :root[data-theme="light"] {
   --glass-fill: rgba(255, 255, 255, 0.34);
   --glass-fill-strong: rgba(255, 255, 255, 0.58);
-  --glass-fill-hover: rgba(0, 0, 0, 0.055);
-  --glass-line: rgba(60, 60, 67, 0.16);
+  --glass-fill-hover: rgba(0, 0, 0, 0.07);
+  --glass-line: rgba(60, 60, 67, 0.14);
 }
 :root:not([data-theme="light"]) {
-  --glass-fill: rgba(255, 255, 255, 0.055);
-  --glass-fill-strong: rgba(255, 255, 255, 0.13);
-  --glass-fill-hover: rgba(255, 255, 255, 0.09);
-  --glass-line: rgba(255, 255, 255, 0.11);
+  --glass-fill: rgba(255, 255, 255, 0.045);
+  --glass-fill-strong: rgba(255, 255, 255, 0.11);
+  --glass-fill-hover: rgba(255, 255, 255, 0.08);
+  --glass-line: rgba(255, 255, 255, 0.10);
 }
 
-/* base surfaces (opacity variants + solid 900) */
-:root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]),
-:root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
-:root[data-theme="light"] .bg-zinc-900,
+/* base surfaces (opacity variants + solid 900), excluding semantic glass panes/cards */
+:root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
+:root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
+:root[data-theme="light"] .bg-zinc-900:not(.glass-chrome),
 :root[data-theme="light"] .btn-icon,
-:root:not([data-theme="light"]) :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]),
-:root:not([data-theme="light"]) :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
-:root:not([data-theme="light"]) .bg-zinc-900,
+:root:not([data-theme="light"]) :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
+:root:not([data-theme="light"]) :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
+:root:not([data-theme="light"]) .bg-zinc-900:not(.glass-chrome),
 :root:not([data-theme="light"]) .btn-icon {
   background-color: var(--glass-fill) !important;
   border-color: var(--glass-line);
@@ -633,20 +713,23 @@ body.window-blurred aside { opacity: .92; filter: saturate(.6); }
 :root:not([data-theme="light"]) .bg-zinc-800\/70 {
   background-color: var(--glass-fill) !important;
 }
-/* hovers */
-:root .hover\:bg-zinc-800:hover,
-:root .hover\:bg-zinc-900:hover,
-:root .hover\:bg-zinc-700:hover,
-:root .hover\:bg-zinc-800\/30:hover,
-:root .hover\:bg-zinc-800\/50:hover,
-:root .hover\:bg-zinc-800\/80:hover,
-:root .hover\:bg-zinc-900\/60:hover,
-:root .hover\:bg-zinc-900\/70:hover,
-:root .hover\:bg-zinc-900\/80:hover {
+/* hovers — use [data-theme] specificity (0,4,0) so this beats the legacy
+   :root[data-theme="light"] hover rules (#f2f2f7/#e5e5ea) and covers /60 & /70 */
+:root[data-theme] .hover\:bg-zinc-700:hover,
+:root[data-theme] .hover\:bg-zinc-800:hover,
+:root[data-theme] .hover\:bg-zinc-900:hover,
+:root[data-theme] .hover\:bg-zinc-800\/30:hover,
+:root[data-theme] .hover\:bg-zinc-800\/50:hover,
+:root[data-theme] .hover\:bg-zinc-800\/60:hover,
+:root[data-theme] .hover\:bg-zinc-800\/70:hover,
+:root[data-theme] .hover\:bg-zinc-800\/80:hover,
+:root[data-theme] .hover\:bg-zinc-900\/60:hover,
+:root[data-theme] .hover\:bg-zinc-900\/70:hover,
+:root[data-theme] .hover\:bg-zinc-900\/80:hover {
   background-color: var(--glass-fill-hover) !important;
 }
 :root:not([data-theme="light"]) .bg-zinc-700 {
-  background-color: rgba(255, 255, 255, 0.2) !important;
+  background-color: rgba(255, 255, 255, 0.18) !important;
 }
 /* borders */
 :root:not([data-theme="light"]) :is([class^="border-zinc-800"], [class*=" border-zinc-800"]),
@@ -657,18 +740,96 @@ body.window-blurred aside { opacity: .92; filter: saturate(.6); }
 :root[data-theme="light"] :is([class^="border-zinc-700"], [class*=" border-zinc-700"]) {
   border-color: var(--glass-line) !important;
 }
-/* conversation message cards: frosted rather than flat */
-:root[data-theme="light"] main :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
-:root[data-theme="light"] main :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]) {
-  background-color: rgba(255, 255, 255, 0.5) !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+
+/* Keep glass-chrome containers inside main truly transparent */
+:root[data-native-glass="true"] main .glass-chrome {
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
 }
-/* modal panels & code blocks keep a readable surface */
+
+/* Unified Liquid Glass Session Cards */
+.session-card {
+  border: 1px solid transparent;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.session-card-active {
+  background-color: var(--glass-selected-bg) !important;
+  border-color: var(--glass-selected-border) !important;
+  box-shadow: var(--glass-sheen), 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+/* Unified Liquid Glass Conversation Message Cards */
+.msg-card {
+  background-color: var(--glass-card) !important;
+  border-color: var(--glass-edge) !important;
+  box-shadow: var(--glass-sheen), 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.msg-user-card {
+  background-color: var(--glass-user-card) !important;
+  border-color: var(--glass-user-border) !important;
+  box-shadow: var(--glass-sheen), 0 1px 4px rgba(10, 132, 255, 0.08);
+}
+.msg-tool-card {
+  background-color: var(--glass-card) !important;
+  border-color: var(--glass-edge-soft) !important;
+  opacity: 0.92;
+}
+.msg-card-selected {
+  background-color: var(--glass-selected-bg) !important;
+  border-color: var(--glass-selected-border) !important;
+  box-shadow: var(--glass-sheen), 0 2px 10px rgba(10, 132, 255, 0.12);
+}
+
+/* Markdown code blocks inside conversation messages */
+.md-code-block {
+  background-color: var(--glass-code-bg) !important;
+  border-color: var(--glass-edge) !important;
+  box-shadow: var(--glass-sheen);
+}
+
+/* Composer card: liquid glass input surface */
+.composer-card {
+  background-color: var(--glass-card-strong) !important;
+  border-color: var(--glass-edge) !important;
+  -webkit-backdrop-filter: saturate(170%) blur(22px);
+  backdrop-filter: saturate(170%) blur(22px);
+  box-shadow: var(--glass-sheen), 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+:root[data-theme="light"] .composer-card {
+  box-shadow: var(--glass-sheen), 0 4px 16px rgba(0, 0, 0, 0.06);
+}
+
+/* Terminal pane: compositing-aware glass dock with crisp top highlight */
+:root[data-native-glass="true"] .terminal-pane {
+  background-color: var(--glass-terminal-overlay) !important;
+  border-top-color: var(--glass-edge) !important;
+  box-shadow: var(--glass-sheen);
+}
+:root:not([data-native-glass="true"])[data-theme="light"] .terminal-pane {
+  background-color: rgba(246, 246, 249, 0.94) !important;
+}
+:root:not([data-native-glass="true"]):not([data-theme="light"]) .terminal-pane {
+  background-color: rgba(16, 17, 22, 0.94) !important;
+}
+:root[data-theme="light"] .terminal-pane-bar {
+  background-color: rgba(255, 255, 255, 0.22) !important;
+}
+:root:not([data-theme="light"]) .terminal-pane-bar {
+  background-color: rgba(255, 255, 255, 0.03) !important;
+}
+.terminal-pane .xterm,
+.terminal-pane .xterm-viewport,
+.terminal-pane .xterm-screen {
+  background-color: transparent !important;
+}
+
+/* Modal panels keep a high-readability frosted sheet surface */
 :root[data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
 :root[data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
   background-color: rgba(255, 255, 255, 0.92) !important;
 }
 :root:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
 :root:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
-  background-color: rgba(38, 38, 42, 0.94) !important;
+  background-color: rgba(26, 27, 32, 0.94) !important;
 }

@@ -155,8 +155,14 @@ function extractToolChanges(
   const obj = parsed as Record<string, unknown>;
 
   // Codex JSON-wrapped patch
-  if (typeof obj.patch === "string" && obj.patch.includes("*** ")) {
-    return parseCodexApplyPatch(obj.patch, baseDir).map((r) => ({
+  const maybePatch =
+    typeof obj.patch === "string"
+      ? obj.patch
+      : typeof obj.input === "string"
+      ? obj.input
+      : null;
+  if (maybePatch && maybePatch.includes("*** ")) {
+    return parseCodexApplyPatch(maybePatch, baseDir).map((r) => ({
       path: r.path,
       action: r.action,
       hunks: r.hunk.removed || r.hunk.added ? [r.hunk] : [],
@@ -170,6 +176,10 @@ function extractToolChanges(
     (typeof obj.filePath === "string" && obj.filePath) ||
     (typeof obj.TargetFile === "string" && obj.TargetFile) ||
     (typeof obj.target_file === "string" && obj.target_file) ||
+    (typeof obj.AbsolutePath === "string" && obj.AbsolutePath) ||
+    (typeof obj.absolute_path === "string" && obj.absolute_path) ||
+    (typeof obj.filename === "string" && obj.filename) ||
+    (typeof obj.file === "string" && obj.file) ||
     null;
 
   if (!rawPath || rawPath.includes("\n")) return [];
@@ -323,7 +333,28 @@ export function analyzeConversationTurns(
       }
     }
 
-    if (!current) return;
+    if (!current) {
+      const hasContent = msg.blocks.some(
+        (b) =>
+          b.type === "tool_call" ||
+          (b.type === "text" && b.text.trim().length > 0)
+      );
+      if (!hasContent) return;
+      const preview =
+        msg.blocks
+          .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
+          .map((b) => b.text.trim())
+          .filter(Boolean)
+          .join("\n") || "Session";
+      current = {
+        turnNumber: turns.length + 1,
+        startIndex: idx,
+        endIndex: idx,
+        userPrompt: preview,
+        timestamp: msg.timestamp,
+        changeMap: new Map(),
+      };
+    }
     current.endIndex = idx;
 
     for (const block of msg.blocks) {

@@ -162,10 +162,29 @@ pub fn extract_touched_files(
 }
 
 fn extract_file_paths_from_json(raw: &str, out: &mut BTreeSet<String>) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+    let trimmed = raw.trim();
+    if trimmed.contains("*** ") {
+        extract_paths_from_apply_patch(trimmed, out);
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         return;
     };
     collect_paths(&val, out);
+}
+
+fn extract_paths_from_apply_patch(patch: &str, out: &mut BTreeSet<String>) {
+    for line in patch.lines() {
+        let rest = line
+            .strip_prefix("*** Update File:")
+            .or_else(|| line.strip_prefix("*** Add File:"))
+            .or_else(|| line.strip_prefix("*** Delete File:"));
+        if let Some(path) = rest {
+            let t = path.trim();
+            if !t.is_empty() && t.len() < 240 && !t.contains('\n') {
+                out.insert(t.to_string());
+            }
+        }
+    }
 }
 
 fn collect_paths(val: &serde_json::Value, out: &mut BTreeSet<String>) {
@@ -175,12 +194,26 @@ fn collect_paths(val: &serde_json::Value, out: &mut BTreeSet<String>) {
                 let kl = k.to_lowercase();
                 if matches!(
                     kl.as_str(),
-                    "path" | "file_path" | "filepath" | "target_file" | "filename" | "file"
+                    "path"
+                        | "file_path"
+                        | "filepath"
+                        | "target_file"
+                        | "targetfile"
+                        | "absolute_path"
+                        | "absolutepath"
+                        | "filename"
+                        | "file"
                 ) {
                     if let Some(s) = v.as_str() {
                         let t = s.trim();
                         if !t.is_empty() && t.len() < 240 && !t.contains('\n') {
                             out.insert(t.to_string());
+                        }
+                    }
+                } else if kl == "patch" || kl == "input" {
+                    if let Some(s) = v.as_str() {
+                        if s.contains("*** ") {
+                            extract_paths_from_apply_patch(s, out);
                         }
                     }
                 } else {

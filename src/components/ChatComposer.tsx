@@ -56,6 +56,58 @@ export function ChatComposer({
   const lastCompositionEndRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const DEFAULT_HEIGHT = 64;
+  const MIN_HEIGHT = 48;
+  const MAX_HEIGHT = 420;
+  const [composerHeight, setComposerHeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("cliorbit.composerHeight"));
+      if (Number.isFinite(saved) && saved >= MIN_HEIGHT && saved <= MAX_HEIGHT) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_HEIGHT;
+  });
+  const [draggingHeight, setDraggingHeight] = useState(false);
+  const dragStartRef = useRef({ y: 0, h: DEFAULT_HEIGHT });
+
+  useEffect(() => {
+    if (!draggingHeight) return;
+    const onMove = (e: MouseEvent) => {
+      const dy = dragStartRef.current.y - e.clientY;
+      const next = Math.round(
+        Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, dragStartRef.current.h + dy))
+      );
+      setComposerHeight(next);
+    };
+    const onUp = () => {
+      setDraggingHeight(false);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+  }, [draggingHeight]);
+
+  useEffect(() => {
+    if (draggingHeight) return;
+    try {
+      localStorage.setItem("cliorbit.composerHeight", String(composerHeight));
+    } catch {
+      // ignore storage errors
+    }
+  }, [composerHeight, draggingHeight]);
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -153,7 +205,33 @@ export function ChatComposer({
           </div>
         )}
 
-        <div className="relative rounded-xl border border-zinc-800 bg-zinc-900/85 p-2.5 transition focus-within:border-zinc-700">
+        <div className="composer-card relative rounded-xl border border-zinc-800 bg-zinc-900/85 p-2.5 transition focus-within:border-zinc-700">
+          {/* Top vertical resize handle */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            title={
+              locale === "en"
+                ? "Drag to resize input height (double-click to reset)"
+                : "拖拽调整输入框高度（双击恢复默认）"
+            }
+            onMouseDown={(e) => {
+              e.preventDefault();
+              dragStartRef.current = { y: e.clientY, h: composerHeight };
+              setDraggingHeight(true);
+            }}
+            onDoubleClick={() => setComposerHeight(DEFAULT_HEIGHT)}
+            className="group absolute -top-1.5 right-3 left-3 z-20 flex h-3 cursor-row-resize items-center justify-center"
+          >
+            <div
+              className={`h-[3px] w-10 rounded-full transition-colors ${
+                draggingHeight
+                  ? "bg-indigo-500"
+                  : "bg-transparent group-hover:bg-indigo-500/60"
+              }`}
+            />
+          </div>
+
           <textarea
             ref={textareaRef}
             value={text}
@@ -209,7 +287,6 @@ export function ChatComposer({
                 submit();
               }
             }}
-            rows={2}
             disabled={isRunning || disabled}
             placeholder={
               placeholder ??
@@ -217,7 +294,7 @@ export function ChatComposer({
                 ? t("composer.placeholderRunning")
                 : t("composer.placeholderReady"))
             }
-            style={{ fontSize: "var(--hub-font-size)" }}
+            style={{ fontSize: "var(--hub-font-size)", height: composerHeight }}
             className="composer-textarea w-full resize-none border-none bg-transparent pr-4 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none disabled:opacity-60"
           />
 

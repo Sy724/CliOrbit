@@ -110,7 +110,7 @@ export function SessionList({
   return (
     <section
       style={{ width }}
-      className="session-list-pane flex h-full shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/40"
+      className="session-list-pane flex h-full shrink-0 flex-col border-r border-zinc-800/80"
     >
       {/* Search header + quick new chat + collapse controls */}
       <div
@@ -307,8 +307,8 @@ export function SessionList({
               <div
                 key={session.id}
                 onClick={() => onSelect(session.id)}
-                className={`group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
-                  active ? "bg-indigo-500/20 shadow-xs" : "hover:bg-zinc-800/50"
+                className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
+                  active ? "session-card-active" : "hover:bg-zinc-800/50"
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">

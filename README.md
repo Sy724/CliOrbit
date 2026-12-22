@@ -5,9 +5,9 @@
 # CliOrbit
 
 **面向 macOS 的一站式本地 AI CLI 统一工作台**  
-*A native macOS desktop hub to unify AI CLI sessions, track Token & API costs, run parallel chats, and work with an integrated PTY terminal & Git drawer.*
+*A native macOS Liquid Glass desktop hub to unify AI CLI sessions, track Token & API costs, run parallel chats, and work with an integrated PTY terminal & Git drawer.*
 
-[![Version](https://img.shields.io/badge/version-0.1.3-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
+[![Version](https://img.shields.io/badge/version-0.1.4-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/Sy724/CliOrbit)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
@@ -70,7 +70,7 @@
 ### 1. 跨 CLI 统一会话索引与全局检索
 - **实时增量同步**：基于 `SQLite + FTS5` 与 macOS 原生 `FSEvents` 文件监听，自动增量解析本地会话日志，无需手动刷新。
 - **全生命周期管理**：支持按 CLI 来源 / 项目目录筛选、**置顶**、**归档**，以及对**已归档会话的本地文件安全永久删除**（含二次确认与路径边界校验）。
-- **高效导航**：支持 `⌘K` 全局中英文全文检索，对话区左侧内置精准**对话轮次导航条（Turn Minimap）**，快速定位长会话任意轮次。
+- **高效导航**：支持 `⌘K` 全局中英文全文检索；对话区左侧内置精准**对话轮次导航条（Turn Minimap）**，全面兼容 **Claude Code / Codex CLI / Antigravity**，悬停实时预览提问摘要并点击直达。
 
 ### 2. 多会话并行对话与实时运行时观测
 - **并行执行**：支持同时在多个项目/多个 CLI 中并发发起或续聊对话，互不阻塞，支持随时中止与失败重试。
@@ -79,12 +79,12 @@
   - **Codex 写锁冲突自动处理**：当目标会话正被 VS Code Codex 插件占锁时，自动继承完整上下文执行 `codex exec fork` 无缝续聊并统一归并显示，同时将新建/分叉会话提升为交互式来源，使其在 VS Code 插件侧边栏可见。
   - **Antigravity Desktop ↔ CLI 续聊**：自动将 Desktop 会话 1:1 关联至 `agy` CLI 续聊轨迹，保持单一会话视图不产生重复条目。
   - **跨 CLI 上下文转交（Handoff）**：一键提炼当前会话摘要、改动文件与上下文，无缝转交给另一个 CLI 继续工作。
-- **精细控制**：支持按 CLI 动态拉取模型列表、按模型动态适配思考深度（Reasoning Effort）、切换执行权限模式（Default / Plan / Accept Edits / Auto）以及 `/` 快捷 Prompt 模板。
+- **精细控制与舒适输入**：支持按 CLI 动态拉取模型列表、按模型动态适配思考深度（Reasoning Effort）、切换执行权限模式（Default / Plan / Accept Edits / Auto）、`/` 快捷 Prompt 模板，以及**输入框顶部拖拽调整高度**（双击重置、自动记忆）。
 
 ### 3. 会话级内置真终端（PTY + xterm.js）
 - **原生 PTY 内核**：基于 Rust `portable-pty` 拉起系统登录 Shell（`$SHELL -l`），自动进入当前会话对应项目目录，完整支持 ANSI 256 色 / Truecolor、中文多字节流与交互式 CLI。
 - **与会话 1:1 绑定**：每个会话独立维护自己的多标签终端与展开/收起状态；切换会话或收起终端时，后台进程持续运行不中断。
-- **灵活收起与展开**：支持顶部拖拽调整高度、顶部按钮实时绿点角标提示、底部紧凑折叠展开条一键恢复，以及 `⌃\`` / `⌘J` 全局快捷键随时呼出。
+- **融合玻璃与灵活收起**：终端画布透明融合窗口液态玻璃背景，支持顶部拖拽调整高度（无残留黑边）、顶部按钮实时绿点角标提示、底部紧凑折叠展开条一键恢复，以及 `⌃\`` / `⌘J` 全局快捷键随时呼出。
 
 ### 4. 精准 Token 与费用统计看板
 - **按轮次精准记账**：解析每轮真实时间戳与模型，自动换算 API 等价成本与 Prompt 缓存命中率。
@@ -92,14 +92,14 @@
 - **macOS 菜单栏常驻**：系统托盘实时展示并行任务数、今日 Token 消耗与估算费用，支持关闭窗口最小化到托盘与开机自启（LaunchAgent）。
 
 ### 5. 右侧代码抽屉与 Git 工作台
-- **本轮改动追踪**：点击任意 Assistant 回复或「本轮改动」徽章，右侧抽屉自动聚焦该轮次读写/修改的文件列表与改动 Diff。
-- **完整项目浏览**：内置 VS Code 风格目录树与代码高亮预览，支持一键在 VS Code / Cursor / Finder 中打开。
+- **跨 CLI 本轮改动追踪**：点击任意 Assistant 回复或「本轮改动」徽章，右侧抽屉自动聚焦该轮次读写/修改的文件列表与改动 Diff（支持 Claude Code、Codex `apply_patch` 与 Antigravity 文件工具）。
+- **完整项目浏览与代码检索**：内置 VS Code 风格目录树（支持文件名快速搜索）与代码高亮预览（支持代码块折叠与页内查找），一键在 VS Code / Cursor / Finder 中打开。
 - **内建 Git 面板**：查看变更文件与单文件 Diff、切换或新建分支、一键 Stage & Commit、Pull 与 Push。
 
-### 6. 原生 macOS 体验与中英双语
-- 原生 macOS Overlay 标题栏与交通灯安全避让设计；
-- 左侧面板（`⌘B`）与会话列表（`⌘⇧B`）均可独立折叠，会话列表与右侧抽屉宽度支持拖拽调节与双击重置；
-- 完整适配 **深色 / 浅色 / 跟随系统** 三种主题，支持字号、UI 字体与等宽字体自定义，内置 **中文 / English** 一键切换。
+### 6. 原生 macOS 液态玻璃体验与中英双语
+- 原生 macOS Overlay 标题栏、交通灯安全避让与 **Liquid Glass 液态玻璃**多栏界面，窗口材质自动随应用主题同步；
+- 左侧面板（`⌘B`）与会话列表（`⌘⇧B`）均可独立折叠，会话列表、右侧抽屉、终端与输入框高度/宽度均支持拖拽调节与双击重置；
+- 完整适配 **深色 / 浅色 / 跟随系统** 三种主题，支持正文/预览/文件树字号与字体自定义，内置 **中文 / English** 一键切换。
 
 ---
 
@@ -177,21 +177,20 @@ CliOrbit/
 
 ## 🚀 本地构建与安装
 
-> **说明**：本项目为纯开源本地工具，未采购 Apple Developer 商业签名与公证证书，因此**统一采用本地源码构建安装**——既无需处理 macOS Gatekeeper 拦截，也能确保运行代码 100% 透明可控。
+> **说明**：本项目为纯开源本地工具，未采购 Apple Developer 商业签名与公证证书。推荐直接使用一键脚本从 GitHub Releases 下载预编译应用（无需本地安装 Rust），也支持本地源码构建安装；脚本会自动解除隔离属性并完成本地 ad-hoc 签名。
 
 ### 方式一：一行命令一键安装 / 升级（推荐）
 
-打开 macOS 终端直接运行（无需自定义域名，直接托管于本仓库 [scripts/install.sh](scripts/install.sh)）：
+打开 macOS 终端直接运行（直接托管于本仓库 [scripts/install.sh](scripts/install.sh)）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh
 ```
 
 脚本会自动完成以下全部流程：
-- 检查 macOS 环境与 Xcode Command Line Tools；
-- 自动检测并在缺失时安装 Rust (`rustup`)、Node.js（通过 Homebrew）与 `pnpm`；
-- 拉取或增量更新源码到 `~/.local/share/cliorbit-src`（再次执行同一条命令即可**一键增量升级**）；
-- 本地编译 `CliOrbit.app` 并自动安装到 `/Applications/CliOrbit.app`（无写权限时自动安装到 `~/Applications`）后启动应用。
+- 检查 macOS 环境与芯片架构（Apple Silicon / Intel）；
+- 优先从 GitHub Releases 拉取对应架构的预编译 `CliOrbit.app` 并自动安装到 `/Applications/CliOrbit.app`（无写权限时自动安装到 `~/Applications`）；
+- 如无可用预编译包或指定源码构建，自动回退到源码构建流程并支持通过再次执行命令**一键升级**（也可直接在应用内「设置 → 检查更新」升级）。
 
 常用可选参数：
 
@@ -342,7 +341,9 @@ pnpm build
 - [ ] 支持更多 CLI 适配器（Gemini CLI、OpenCode、Aider 等完整会话读写）
 - [ ] 支持对话标签分类与自定义分组
 - [ ] 内置终端支持快捷粘贴/发送选中代码块与恢复命令
-- [x] 一键本地构建与安装脚本（`scripts/install.sh`）
+- [x] 原生 macOS Liquid Glass 液态玻璃双主题与透明 PTY 终端
+- [x] 跨 Claude Code / Codex CLI / Antigravity 的轮次导航与本轮改动追踪
+- [x] 一键安装脚本（`scripts/install.sh`）与预编译发布 / 应用内检查更新
 
 ---
 

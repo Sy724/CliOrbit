@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatTimestamp } from "../api";
 import { useI18n } from "../i18n";
 
@@ -95,27 +96,29 @@ export function TurnMinimap({
         </div>
       </nav>
 
-      {/* Fixed-position hover tooltip so it is never clipped by scroll containers */}
-      {hovered && (
-        <div
-          style={{ top: hovered.top, left: hovered.left }}
-          className="pointer-events-none fixed z-50 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900/95 px-3 py-2.5 shadow-2xl backdrop-blur-xs"
-        >
-          <div className="mb-1 flex items-center justify-between text-micro text-zinc-400">
-            <span className="font-semibold text-indigo-400">
-              #{hovered.node.turnNumber} {t("minimap.turnLabel", { n: hovered.node.turnNumber })}
-            </span>
-            {hovered.node.timestamp && (
-              <span className="font-mono text-micro text-zinc-500">
-                {formatTimestamp(hovered.node.timestamp, locale)}
+      {/* Portal to body so backdrop-filter/transform on ancestors cannot shift fixed coordinates */}
+      {hovered &&
+        createPortal(
+          <div
+            style={{ top: hovered.top, left: hovered.left }}
+            className="pointer-events-none fixed z-50 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900/95 px-3 py-2.5 shadow-2xl backdrop-blur-xs"
+          >
+            <div className="mb-1 flex items-center justify-between text-micro text-zinc-400">
+              <span className="font-semibold text-indigo-400">
+                #{hovered.node.turnNumber} {t("minimap.turnLabel", { n: hovered.node.turnNumber })}
               </span>
-            )}
-          </div>
-          <p className="line-clamp-4 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">
-            {hovered.node.preview}
-          </p>
-        </div>
-      )}
+              {hovered.node.timestamp && (
+                <span className="font-mono text-micro text-zinc-500">
+                  {formatTimestamp(hovered.node.timestamp, locale)}
+                </span>
+              )}
+            </div>
+            <p className="line-clamp-4 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">
+              {hovered.node.preview}
+            </p>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

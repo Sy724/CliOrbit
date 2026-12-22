@@ -1337,12 +1337,12 @@ const MessageCard = memo(function MessageCard({
         highlighted
           ? "border-amber-400 ring-2 ring-amber-400/35 bg-amber-950/15"
           : turnSelected
-          ? "border-indigo-400/70 bg-indigo-950/30 ring-1 ring-indigo-500/30"
+          ? "msg-card-selected border-indigo-400/70 ring-1 ring-indigo-500/30"
           : isUser
-          ? "border-indigo-500/25 bg-indigo-950/20"
+          ? "msg-user-card border-indigo-500/25"
           : isTool
-          ? "border-zinc-800/60 bg-zinc-900/35"
-          : "border-zinc-800/80 bg-zinc-900/65 hover:border-zinc-700"
+          ? "msg-tool-card border-zinc-800/60"
+          : "msg-card border-zinc-800/80 hover:border-zinc-700"
       }`}
     >
       <div className="mb-2 flex items-center justify-between text-caption text-zinc-400">

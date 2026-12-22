@@ -132,6 +132,7 @@ impl CodexAdapter {
         let mut messages: Vec<SessionMessage> = Vec::new();
         let mut message_count: usize = 0;
         let mut last_agent_text: Option<String> = None;
+        let mut last_user_text: Option<String> = None;
 
         for (line_idx, line_res) in reader.lines().enumerate() {
             let Ok(line) = line_res else { continue };
@@ -195,6 +196,7 @@ impl CodexAdapter {
                                     searchable_chunks.push(msg.to_string());
                                     message_count += 1;
                                     last_agent_text = None;
+                                    last_user_text = Some(msg.to_string());
                                     if include_messages {
                                         messages.push(SessionMessage {
                                             id: format!("user-{line_idx}"),
@@ -318,6 +320,33 @@ impl CodexAdapter {
                                             model: current_model.clone(),
                                             usage: None,
                                             blocks: vec![ContentBlock::Text { text }],
+                                        });
+                                    }
+                                }
+                            } else if role == "user" {
+                                let text = extract_codex_message_text(payload.get("content"));
+                                let trimmed_text = text.trim();
+                                if !trimmed_text.is_empty()
+                                    && !is_codex_injected_context(trimmed_text)
+                                    && last_user_text.as_deref() != Some(trimmed_text)
+                                {
+                                    if first_user_text.is_none() {
+                                        first_user_text = Some(trimmed_text.to_string());
+                                    }
+                                    searchable_chunks.push(trimmed_text.to_string());
+                                    message_count += 1;
+                                    last_agent_text = None;
+                                    last_user_text = Some(trimmed_text.to_string());
+                                    if include_messages {
+                                        messages.push(SessionMessage {
+                                            id: format!("resp-u-{line_idx}"),
+                                            role: MessageRole::User,
+                                            timestamp: ts,
+                                            model: None,
+                                            usage: None,
+                                            blocks: vec![ContentBlock::Text {
+                                                text: trimmed_text.to_string(),
+                                            }],
                                         });
                                     }
                                 }
@@ -475,6 +504,15 @@ fn extract_codex_message_text(content: Option<&Value>) -> String {
         .filter_map(|item| item.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn is_codex_injected_context(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<environment_context>")
+        || t.starts_with("<user_instructions>")
+        || t.starts_with("<permissions instructions>")
+        || t.starts_with("<AGENTS.md")
+        || t.starts_with("# AGENTS.md instructions for ")
 }
 
 fn extract_codex_reasoning(payload: &Value) -> String {

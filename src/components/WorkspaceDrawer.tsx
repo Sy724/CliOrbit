@@ -723,7 +723,7 @@ export function WorkspaceDrawer({
       />
       <aside
         style={{ width: activeDrawerWidth }}
-        className="flex h-full min-w-0 shrink-0 flex-col border-l border-zinc-800/80 bg-zinc-950/90"
+        className="drawer-pane flex h-full min-w-0 shrink-0 flex-col border-l border-zinc-800/80"
       >
       {/* Top Drawer Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
@@ -1258,7 +1258,7 @@ export function WorkspaceDrawer({
                     return (
                       <div
                         key={hIdx}
-                        className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+                        className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/50"
                       >
                         <button
                           type="button"
@@ -1375,7 +1375,7 @@ export function WorkspaceDrawer({
               ) : (
                 <div
                   style={{ fontSize: "var(--hub-preview-font-size)" }}
-                  className="flex-1 overflow-auto bg-zinc-950 font-mono leading-relaxed"
+                  className="flex-1 overflow-auto font-mono leading-relaxed"
                 >
                   {previewLoading ? (
                     <div className="flex h-40 items-center justify-center text-xs text-zinc-500">

@@ -48,10 +48,10 @@ interface TerminalPanelProps {
 }
 
 const DARK_THEME = {
-  background: "#252932",
+  background: "rgba(0, 0, 0, 0)",
   foreground: "#f1f5f9",
   cursor: "#93c5fd",
-  cursorAccent: "#252932",
+  cursorAccent: "#18181b",
   selectionBackground: "rgba(99, 102, 241, 0.38)",
   black: "#2e3340",
   red: "#fca5a5",
@@ -72,10 +72,10 @@ const DARK_THEME = {
 };
 
 const LIGHT_THEME = {
-  background: "#fafafa",
+  background: "rgba(0, 0, 0, 0)",
   foreground: "#18181b",
   cursor: "#4f46e5",
-  cursorAccent: "#fafafa",
+  cursorAccent: "#f5f5f7",
   selectionBackground: "rgba(79, 70, 229, 0.22)",
   black: "#18181b",
   red: "#dc2626",
@@ -244,6 +244,7 @@ export function TerminalPanel({
           .trim() || '"SF Mono", ui-monospace, Menlo, monospace';
 
       const term = new XTerm({
+        allowTransparency: true,
         cursorBlink: true,
         cursorStyle: "bar",
         fontSize: 12,
@@ -596,7 +597,7 @@ export function TerminalPanel({
       {/* Expanded terminal panel (kept mounted with hidden class so all sessions' PTYs stay alive) */}
       <section
         style={{ height }}
-        className={`relative shrink-0 flex-col border-t border-zinc-800/90 bg-zinc-950 ${
+        className={`terminal-pane relative shrink-0 flex-col border-t border-zinc-800/90 ${
           open ? "flex" : "hidden"
         }`}
       >
@@ -623,7 +624,7 @@ export function TerminalPanel({
         </div>
 
         {/* Terminal tab bar (scoped to current session) */}
-        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-2.5 select-none">
+        <div className="terminal-pane-bar flex h-8 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 px-2.5 select-none">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             <div className="mr-1 flex shrink-0 items-center gap-1 text-caption font-medium text-zinc-400">
               <TerminalIcon className="h-3 w-3 text-indigo-400" />

@@ -201,6 +201,14 @@ export function applyAppearance(settings: AppSettings) {
   const effective = resolveEffectiveTheme(settings.theme);
   root.setAttribute("data-theme", effective);
 
+  // Keep native window appearance (e.g. macOS Liquid Glass / vibrancy) in sync
+  // with the in-app theme so dark mode never renders over light system glass.
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(effective))
+      .catch(() => {});
+  }
+
   const fontScaleMap: Record<
     FontSizeOption,
     { body: string; xs: string; sm: string; base: string; lg: string }

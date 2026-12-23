@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Brain, Cpu, Loader2, Shield, Slash, Square } from "lucide-react";
+import { ArrowUp, Loader2, Shield, Slash, Square } from "lucide-react";
 import {
   api,
   filterEffortOptions,
@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { isImeComposingKeyEvent } from "../utils/ime";
+import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
 import { Tooltip } from "./Tooltip";
 import type {
@@ -300,57 +301,6 @@ export function ChatComposer({
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-caption text-zinc-500">
             <div className="flex flex-wrap items-center gap-1.5">
-              {/* Model Selector */}
-              <div className="flex h-7 max-w-[200px] items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2">
-                <Cpu className="h-3 w-3 shrink-0 text-indigo-400" />
-                <SelectField
-                  compact
-                  value={model}
-                  disabled={isRunning}
-                  onChange={(e) => onChangeModel(e.target.value)}
-                  title={t("composer.modelTooltip")}
-                  className="max-w-[165px]"
-                >
-                  <option value="">{t("common.defaultModel")}</option>
-                  {model && !models.some((m) => m.id === model) && (
-                    <option value={model}>{model}</option>
-                  )}
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </SelectField>
-              </div>
-
-              {/* Reasoning Effort Selector */}
-              <div className="flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2">
-                <Brain
-                  className={`h-3 w-3 shrink-0 ${
-                    reasoningEffort === "xhigh"
-                      ? "text-purple-400"
-                      : reasoningEffort === "high"
-                      ? "text-violet-400"
-                      : "text-zinc-400"
-                  }`}
-                />
-                <SelectField
-                  compact
-                  value={reasoningEffort}
-                  disabled={isRunning}
-                  onChange={(e) =>
-                    onChangeEffort(e.target.value as ReasoningEffort)
-                  }
-                  title={t("composer.effortTooltip")}
-                >
-                  {availableEfforts.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </SelectField>
-              </div>
-
               {/* Execution / Permission Mode Selector */}
               <div className="flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2">
                 <Shield
@@ -399,28 +349,43 @@ export function ChatComposer({
               </Tooltip>
             </div>
 
-            {isRunning ? (
-              <button
-                onClick={onCancel}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
-              >
-                <Square className="h-3 w-3 fill-current" />
-                {t("composer.stop")}
-              </button>
-            ) : (
-              <button
-                onClick={submit}
-                disabled={!text.trim() || disabled}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-3 py-1 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {disabled ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ArrowUp className="h-3.5 w-3.5" />
-                )}
-                {t("composer.send")}
-              </button>
-            )}
+            <div className="ml-auto flex min-w-0 items-center gap-2">
+              {/* Unified Model & Reasoning Effort Picker */}
+              <ModelEffortPicker
+                models={models}
+                model={model}
+                reasoningEffort={reasoningEffort}
+                disabled={isRunning}
+                placement="top"
+                align="right"
+                variant="compact"
+                onChangeModel={onChangeModel}
+                onChangeEffort={onChangeEffort}
+              />
+
+              {isRunning ? (
+                <button
+                  onClick={onCancel}
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  {t("composer.stop")}
+                </button>
+              ) : (
+                <button
+                  onClick={submit}
+                  disabled={!text.trim() || disabled}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-indigo-500 px-3 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {disabled ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  )}
+                  {t("composer.send")}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -8,6 +8,18 @@ pub struct StreamParseState {
     pub resolved_native_id: Option<String>,
     pub session_announced: bool,
     pub received_delta: bool,
+    pub received_thinking_delta: bool,
+    pub has_emitted_text: bool,
+    pub needs_text_separator: bool,
+    pub has_emitted_thinking: bool,
+    pub needs_thinking_separator: bool,
+    pub current_agy_step: Option<i64>,
+    pub agy_step_received_text_delta: bool,
+    pub agy_step_received_thinking_delta: bool,
+    pub agy_last_text_snapshot: Option<String>,
+    pub agy_last_thinking_snapshot: Option<String>,
+    pub codex_last_agent_item_id: Option<String>,
+    pub codex_last_agent_text: Option<String>,
     pub tool_names_by_id: HashMap<String, String>,
     pub tool_states_by_id: HashMap<String, String>,
 }
@@ -19,6 +31,18 @@ impl StreamParseState {
             resolved_native_id: initial_native_id,
             session_announced: false,
             received_delta: false,
+            received_thinking_delta: false,
+            has_emitted_text: false,
+            needs_text_separator: false,
+            has_emitted_thinking: false,
+            needs_thinking_separator: false,
+            current_agy_step: None,
+            agy_step_received_text_delta: false,
+            agy_step_received_thinking_delta: false,
+            agy_last_text_snapshot: None,
+            agy_last_thinking_snapshot: None,
+            codex_last_agent_item_id: None,
+            codex_last_agent_text: None,
             tool_names_by_id: HashMap::new(),
             tool_states_by_id: HashMap::new(),
         }
@@ -107,10 +131,17 @@ fn parse_claude_event(
                             "text_delta" => {
                                 if let Some(t) = delta.get("text").and_then(Value::as_str) {
                                     if !t.is_empty() {
+                                        let payload = if state.needs_text_separator {
+                                            state.needs_text_separator = false;
+                                            format!("\n\n{t}")
+                                        } else {
+                                            t.to_string()
+                                        };
                                         state.received_delta = true;
+                                        state.has_emitted_text = true;
                                         events.push(ChatStreamEvent::TextDelta {
                                             run_id: run_id.to_string(),
-                                            text: t.to_string(),
+                                            text: payload,
                                         });
                                     }
                                 }
@@ -118,9 +149,17 @@ fn parse_claude_event(
                             "thinking_delta" => {
                                 if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
                                     if !t.is_empty() {
+                                        let payload = if state.needs_thinking_separator {
+                                            state.needs_thinking_separator = false;
+                                            format!("\n\n{t}")
+                                        } else {
+                                            t.to_string()
+                                        };
+                                        state.received_thinking_delta = true;
+                                        state.has_emitted_thinking = true;
                                         events.push(ChatStreamEvent::ThinkingDelta {
                                             run_id: run_id.to_string(),
-                                            text: t.to_string(),
+                                            text: payload,
                                         });
                                     }
                                 }
@@ -132,6 +171,9 @@ fn parse_claude_event(
                     if let Some(cb) = inner.get("content_block") {
                         match cb.get("type").and_then(Value::as_str).unwrap_or("") {
                             "thinking" => {
+                                if state.has_emitted_thinking {
+                                    state.needs_thinking_separator = true;
+                                }
                                 events.push(ChatStreamEvent::Status {
                                     run_id: run_id.to_string(),
                                     stage: "thinking".to_string(),
@@ -139,6 +181,9 @@ fn parse_claude_event(
                                 });
                             }
                             "tool_use" => {
+                                if state.has_emitted_text {
+                                    state.needs_text_separator = true;
+                                }
                                 let name = cb
                                     .get("name")
                                     .and_then(Value::as_str)
@@ -170,6 +215,9 @@ fn parse_claude_event(
                 for block in arr {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
                         "tool_use" => {
+                            if state.has_emitted_text {
+                                state.needs_text_separator = true;
+                            }
                             let name = block
                                 .get("name")
                                 .and_then(Value::as_str)
@@ -197,6 +245,7 @@ fn parse_claude_event(
                         "text" if !state.received_delta => {
                             if let Some(t) = block.get("text").and_then(Value::as_str) {
                                 if !t.is_empty() {
+                                    state.has_emitted_text = true;
                                     events.push(ChatStreamEvent::TextReplace {
                                         run_id: run_id.to_string(),
                                         text: t.to_string(),
@@ -238,6 +287,9 @@ fn parse_claude_event(
                     }
                 }
                 if completed_any {
+                    if state.has_emitted_text {
+                        state.needs_text_separator = true;
+                    }
                     events.push(ChatStreamEvent::Status {
                         run_id: run_id.to_string(),
                         stage: "thinking".to_string(),
@@ -312,10 +364,44 @@ fn parse_codex_event(
                     "agent_message" => {
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
                             if !text.is_empty() {
-                                events.push(ChatStreamEvent::TextReplace {
-                                    run_id: run_id.to_string(),
-                                    text: text.to_string(),
-                                });
+                                if state.codex_last_agent_item_id == call_id
+                                    && state.codex_last_agent_text.as_deref() == Some(text)
+                                {
+                                    // Skip duplicate snapshot for the same item
+                                } else if call_id.is_some()
+                                    && state.codex_last_agent_item_id.is_some()
+                                    && state.codex_last_agent_item_id != call_id
+                                {
+                                    events.push(ChatStreamEvent::TextDelta {
+                                        run_id: run_id.to_string(),
+                                        text: format!("\n\n{text}"),
+                                    });
+                                    state.codex_last_agent_item_id = call_id;
+                                    state.codex_last_agent_text = Some(text.to_string());
+                                    state.has_emitted_text = true;
+                                } else if call_id.is_some()
+                                    && state.codex_last_agent_item_id == call_id
+                                    && state.has_emitted_text
+                                {
+                                    if let Some(prev) = state.codex_last_agent_text.as_deref() {
+                                        if let Some(suffix) = text.strip_prefix(prev) {
+                                            if !suffix.is_empty() {
+                                                events.push(ChatStreamEvent::TextDelta {
+                                                    run_id: run_id.to_string(),
+                                                    text: suffix.to_string(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    state.codex_last_agent_text = Some(text.to_string());
+                                } else {
+                                    events.push(ChatStreamEvent::TextReplace {
+                                        run_id: run_id.to_string(),
+                                        text: text.to_string(),
+                                    });
+                                    state.codex_last_agent_item_id = call_id;
+                                    state.codex_last_agent_text = Some(text.to_string());
+                                }
                             }
                         }
                     }
@@ -500,30 +586,106 @@ fn parse_agy_event(
 
                     match step_type {
                         "agent_response" => {
+                            if step_index.is_some() && step_index != state.current_agy_step {
+                                if state.agy_step_received_text_delta
+                                    || state.agy_last_text_snapshot.is_some()
+                                {
+                                    state.has_emitted_text = true;
+                                    state.needs_text_separator = true;
+                                }
+                                if state.agy_step_received_thinking_delta
+                                    || state.agy_last_thinking_snapshot.is_some()
+                                {
+                                    state.has_emitted_thinking = true;
+                                    state.needs_thinking_separator = true;
+                                }
+                                state.current_agy_step = step_index;
+                                state.agy_step_received_text_delta = false;
+                                state.agy_step_received_thinking_delta = false;
+                                state.agy_last_text_snapshot = None;
+                                state.agy_last_thinking_snapshot = None;
+                            }
+
                             let mut emitted_content = false;
-                            if let Some(thinking) = su
-                                .get("thinking_delta")
-                                .or_else(|| su.get("thinking"))
-                                .and_then(Value::as_str)
+                            if let Some(thinking_delta) =
+                                su.get("thinking_delta").and_then(Value::as_str)
                             {
-                                if !thinking.is_empty() {
+                                if !thinking_delta.is_empty() {
+                                    let payload = if state.needs_thinking_separator {
+                                        state.needs_thinking_separator = false;
+                                        format!("\n\n{thinking_delta}")
+                                    } else {
+                                        thinking_delta.to_string()
+                                    };
                                     emitted_content = true;
+                                    state.received_thinking_delta = true;
+                                    state.agy_step_received_thinking_delta = true;
+                                    state.has_emitted_thinking = true;
                                     events.push(ChatStreamEvent::ThinkingDelta {
                                         run_id: run_id.to_string(),
-                                        text: thinking.to_string(),
+                                        text: payload,
                                     });
+                                }
+                            } else if !state.agy_step_received_thinking_delta {
+                                if let Some(full) = su.get("thinking").and_then(Value::as_str) {
+                                    if !full.is_empty() {
+                                        emitted_content = true;
+                                        if state.agy_last_thinking_snapshot.as_deref()
+                                            != Some(full)
+                                        {
+                                            if !state.has_emitted_thinking {
+                                                events.push(ChatStreamEvent::ThinkingReplace {
+                                                    run_id: run_id.to_string(),
+                                                    text: full.to_string(),
+                                                });
+                                            } else if let Some(suffix) = state
+                                                .agy_last_thinking_snapshot
+                                                .as_deref()
+                                                .and_then(|prev| full.strip_prefix(prev))
+                                            {
+                                                if !suffix.is_empty() {
+                                                    events.push(ChatStreamEvent::ThinkingDelta {
+                                                        run_id: run_id.to_string(),
+                                                        text: suffix.to_string(),
+                                                    });
+                                                }
+                                            } else {
+                                                let payload = if state.needs_thinking_separator {
+                                                    state.needs_thinking_separator = false;
+                                                    format!("\n\n{full}")
+                                                } else {
+                                                    full.to_string()
+                                                };
+                                                events.push(ChatStreamEvent::ThinkingDelta {
+                                                    run_id: run_id.to_string(),
+                                                    text: payload,
+                                                });
+                                            }
+                                            state.agy_last_thinking_snapshot =
+                                                Some(full.to_string());
+                                        }
+                                    }
                                 }
                             }
+
                             if let Some(delta) = su.get("text_delta").and_then(Value::as_str) {
                                 if !delta.is_empty() {
+                                    let payload = if state.needs_text_separator {
+                                        state.needs_text_separator = false;
+                                        format!("\n\n{delta}")
+                                    } else {
+                                        delta.to_string()
+                                    };
                                     emitted_content = true;
                                     state.received_delta = true;
+                                    state.agy_step_received_text_delta = true;
+                                    state.has_emitted_text = true;
                                     events.push(ChatStreamEvent::TextDelta {
                                         run_id: run_id.to_string(),
-                                        text: delta.to_string(),
+                                        text: payload,
                                     });
                                 }
-                            } else if !state.received_delta {
+                            } else if !state.agy_step_received_text_delta {
                                 if let Some(text) = su
                                     .get("text")
                                     .or_else(|| su.get("content"))
@@ -531,10 +693,37 @@ fn parse_agy_event(
                                 {
                                     if !text.trim().is_empty() {
                                         emitted_content = true;
-                                        events.push(ChatStreamEvent::TextReplace {
-                                            run_id: run_id.to_string(),
-                                            text: text.to_string(),
-                                        });
+                                        if state.agy_last_text_snapshot.as_deref() != Some(text) {
+                                            if !state.has_emitted_text {
+                                                events.push(ChatStreamEvent::TextReplace {
+                                                    run_id: run_id.to_string(),
+                                                    text: text.to_string(),
+                                                });
+                                            } else if let Some(suffix) = state
+                                                .agy_last_text_snapshot
+                                                .as_deref()
+                                                .and_then(|prev| text.strip_prefix(prev))
+                                            {
+                                                if !suffix.is_empty() {
+                                                    events.push(ChatStreamEvent::TextDelta {
+                                                        run_id: run_id.to_string(),
+                                                        text: suffix.to_string(),
+                                                    });
+                                                }
+                                            } else {
+                                                let payload = if state.needs_text_separator {
+                                                    state.needs_text_separator = false;
+                                                    format!("\n\n{text}")
+                                                } else {
+                                                    text.to_string()
+                                                };
+                                                events.push(ChatStreamEvent::TextDelta {
+                                                    run_id: run_id.to_string(),
+                                                    text: payload,
+                                                });
+                                            }
+                                            state.agy_last_text_snapshot = Some(text.to_string());
+                                        }
                                     }
                                 }
                             }
@@ -547,6 +736,9 @@ fn parse_agy_event(
                             }
                         }
                         "tool" => {
+                            if state.has_emitted_text || state.agy_last_text_snapshot.is_some() {
+                                state.needs_text_separator = true;
+                            }
                             let norm_status = if step_state.eq_ignore_ascii_case("ERROR")
                                 || step_state.eq_ignore_ascii_case("FAILED")
                             {
@@ -625,7 +817,10 @@ fn parse_agy_event(
                             run_id: run_id.to_string(),
                             line: msg.to_string(),
                         });
-                    } else if !state.received_delta {
+                    } else if !state.received_delta
+                        && !state.has_emitted_text
+                        && state.agy_last_text_snapshot.is_none()
+                    {
                         if let Some(resp) = res
                             .get("response")
                             .or_else(|| res.get("text"))
@@ -698,17 +893,34 @@ fn parse_agy_event(
                 }
             }
         }
-        "thinking" | "thinking_delta" => {
+        "thinking_delta" => {
             if let Some(t) = val
                 .get("thinking")
                 .or_else(|| val.get("text"))
                 .and_then(Value::as_str)
             {
                 if !t.is_empty() {
+                    state.received_thinking_delta = true;
                     events.push(ChatStreamEvent::ThinkingDelta {
                         run_id: run_id.to_string(),
                         text: t.to_string(),
                     });
+                }
+            }
+        }
+        "thinking" => {
+            if !state.received_thinking_delta {
+                if let Some(t) = val
+                    .get("thinking")
+                    .or_else(|| val.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    if !t.is_empty() {
+                        events.push(ChatStreamEvent::ThinkingReplace {
+                            run_id: run_id.to_string(),
+                            text: t.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -738,12 +950,14 @@ fn parse_agy_event(
         }
         _ => {
             // Lenient fallback for structured planner response events
-            if let Some(t) = val.get("thinking").and_then(Value::as_str) {
-                if !t.trim().is_empty() {
-                    events.push(ChatStreamEvent::ThinkingDelta {
-                        run_id: run_id.to_string(),
-                        text: format!("{t}\n"),
-                    });
+            if !state.received_thinking_delta {
+                if let Some(t) = val.get("thinking").and_then(Value::as_str) {
+                    if !t.trim().is_empty() {
+                        events.push(ChatStreamEvent::ThinkingDelta {
+                            run_id: run_id.to_string(),
+                            text: format!("{t}\n"),
+                        });
+                    }
                 }
             }
             if let Some(c) = val.get("content").and_then(Value::as_str) {
@@ -928,5 +1142,112 @@ mod tests {
         );
         assert!(evs_fallback.iter().any(|e| matches!(e, ChatStreamEvent::SessionResolved { session_id, .. } if session_id == "agy:conv-agy-2")));
         assert!(evs_fallback.iter().any(|e| matches!(e, ChatStreamEvent::TextReplace { text, .. } if text == "Final answer")));
+    }
+
+    #[test]
+    fn agy_thinking_delta_followed_by_done_snapshot_does_not_duplicate() {
+        let mut st = StreamParseState::new(CliSource::Agy, None);
+        let e1 = parse_stream_line(
+            "r1",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","thinking_delta":"Plan "}}"#,
+            &mut st,
+        );
+        let e2 = parse_stream_line(
+            "r1",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","thinking_delta":"now"}}"#,
+            &mut st,
+        );
+        let e3 = parse_stream_line(
+            "r1",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","thinking":"Plan now"}}"#,
+            &mut st,
+        );
+        assert!(matches!(e1.first(), Some(ChatStreamEvent::ThinkingDelta { text, .. }) if text == "Plan "));
+        assert!(matches!(e2.first(), Some(ChatStreamEvent::ThinkingDelta { text, .. }) if text == "now"));
+        assert!(e3.is_empty());
+    }
+
+    #[test]
+    fn agy_snapshot_thinking_replaces_and_skips_duplicate() {
+        let mut st = StreamParseState::new(CliSource::Agy, None);
+        let e1 = parse_stream_line(
+            "r2",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","thinking":"Thinking v1"}}"#,
+            &mut st,
+        );
+        let e2 = parse_stream_line(
+            "r2",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","thinking":"Thinking v1"}}"#,
+            &mut st,
+        );
+        assert!(matches!(e1.first(), Some(ChatStreamEvent::ThinkingReplace { text, .. }) if text == "Thinking v1"));
+        assert!(e2.is_empty());
+    }
+
+    #[test]
+    fn agy_multistep_response_preserves_second_step_snapshot_with_separator() {
+        let mut st = StreamParseState::new(CliSource::Agy, None);
+        let e1 = parse_stream_line(
+            "r3",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Checking..."}}"#,
+            &mut st,
+        );
+        let _ = parse_stream_line(
+            "r3",
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file"}}"#,
+            &mut st,
+        );
+        let e3 = parse_stream_line(
+            "r3",
+            r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text":"Done!"}}"#,
+            &mut st,
+        );
+        assert!(matches!(e1.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "Checking..."));
+        assert!(matches!(e3.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "\n\nDone!"));
+    }
+
+    #[test]
+    fn claude_inserts_separator_between_text_deltas_across_tool_call() {
+        let mut st = StreamParseState::new(CliSource::Claude, None);
+        let e1 = parse_stream_line(
+            "r4",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Checking"}}}"#,
+            &mut st,
+        );
+        let _ = parse_stream_line(
+            "r4",
+            r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"Bash"}}}"#,
+            &mut st,
+        );
+        let e3 = parse_stream_line(
+            "r4",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Finished"}}}"#,
+            &mut st,
+        );
+        assert!(matches!(e1.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "Checking"));
+        assert!(matches!(e3.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "\n\nFinished"));
+    }
+
+    #[test]
+    fn codex_dedups_same_item_and_separates_distinct_agent_messages() {
+        let mut st = StreamParseState::new(CliSource::Codex, None);
+        let e1 = parse_stream_line(
+            "r5",
+            r#"{"type":"item.updated","item":{"id":"m1","type":"agent_message","text":"Step 1"}}"#,
+            &mut st,
+        );
+        let e2 = parse_stream_line(
+            "r5",
+            r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Step 1"}}"#,
+            &mut st,
+        );
+        let e3 = parse_stream_line(
+            "r5",
+            r#"{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"Step 2"}}"#,
+            &mut st,
+        );
+        assert!(matches!(e1.first(), Some(ChatStreamEvent::TextReplace { text, .. }) if text == "Step 1"));
+        assert!(e2.is_empty());
+        assert!(matches!(e3.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "\n\nStep 2"));
     }
 }

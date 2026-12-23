@@ -255,6 +255,7 @@ export type ChatStreamEvent =
   | { type: "text_delta"; runId: string; text: string }
   | { type: "text_replace"; runId: string; text: string }
   | { type: "thinking_delta"; runId: string; text: string }
+  | { type: "thinking_replace"; runId: string; text: string }
   | {
       type: "tool_activity";
       runId: string;
@@ -325,6 +326,7 @@ export interface ActiveChatTurn {
   status: "running" | "done" | "error";
   error: string | null;
   resolvedSessionId: string | null;
+  baseMessageCount: number | null;
 }
 
 export interface GitChangedFile {

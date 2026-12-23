@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRightLeft, Brain, Cpu, FileCode2, Send, Shield, X } from "lucide-react";
+import { ArrowRightLeft, Cpu, FileCode2, Send, Shield, X } from "lucide-react";
 import {
   api,
   filterEffortOptions,
@@ -8,6 +8,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { isImeComposingKeyEvent } from "../utils/ime";
+import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
 import type {
   CliModelOption,
@@ -162,44 +163,25 @@ export function HandoffModal({
           </div>
         </div>
 
-        {/* Model + Effort + Mode */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <div>
+        {/* Model & Effort + Mode */}
+        <div className="grid grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] gap-2.5">
+          <div className="min-w-0">
             <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Cpu className="h-3 w-3" />
-              {t("handoff.model")}
+              {t("handoff.model")} / {t("handoff.effort")}
             </label>
-            <SelectField
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            >
-              <option value="">{t("common.defaultModel")}</option>
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </SelectField>
+            <ModelEffortPicker
+              models={models}
+              model={model}
+              reasoningEffort={reasoningEffort}
+              placement="bottom"
+              align="left"
+              variant="modal"
+              onChangeModel={setModel}
+              onChangeEffort={setReasoningEffort}
+            />
           </div>
-          <div>
-            <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
-              <Brain className="h-3 w-3" />
-              {t("handoff.effort")}
-            </label>
-            <SelectField
-              value={reasoningEffort}
-              onChange={(e) =>
-                setReasoningEffort(e.target.value as ReasoningEffort)
-              }
-            >
-              {filterEffortOptions(models, model, locale).map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.shortLabel}
-                </option>
-              ))}
-            </SelectField>
-          </div>
-          <div>
+          <div className="min-w-0">
             <label className="mb-1.5 flex items-center gap-1 text-caption font-medium text-zinc-400">
               <Shield className="h-3 w-3" />
               {t("handoff.mode")}

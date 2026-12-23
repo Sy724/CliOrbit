@@ -18,13 +18,13 @@ export function SelectField({
   ...props
 }: SelectFieldProps) {
   return (
-    <div className={`relative ${compact ? "inline-flex items-center" : "w-full"} ${className}`}>
+    <div className={`relative ${compact ? "inline-flex items-center max-w-full min-w-0" : "w-full min-w-0"} ${className}`}>
       <select
         {...props}
         className={
           compact
-            ? "composer-select h-6 cursor-pointer appearance-none bg-transparent pl-1 pr-5 text-caption leading-none text-zinc-300 outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            : "h-9 w-full cursor-pointer appearance-none rounded-lg border border-zinc-800 bg-zinc-950 pl-3 pr-8 text-xs text-zinc-100 outline-none transition focus:border-indigo-500/60 disabled:cursor-not-allowed disabled:opacity-50"
+            ? "composer-select h-6 min-w-0 max-w-full cursor-pointer appearance-none truncate bg-transparent pl-1 pr-5 text-caption leading-none text-zinc-300 outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            : "h-9 w-full min-w-0 max-w-full cursor-pointer appearance-none truncate rounded-lg border border-zinc-800 bg-zinc-950 pl-3 pr-8 text-xs text-zinc-100 outline-none transition focus:border-indigo-500/60 disabled:cursor-not-allowed disabled:opacity-50"
         }
       >
         {children}

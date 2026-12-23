@@ -123,6 +123,7 @@ export function TerminalPanel({
   const [dragging, setDragging] = useState(false);
 
   const counterBySessionRef = useRef<Record<string, number>>({});
+  const creatingSessionRef = useRef<Set<string>>(new Set());
   const instancesRef = useRef<
     Map<string, { term: XTerm; fit: FitAddon; resizeObserver: ResizeObserver }>
   >(new Map());
@@ -131,6 +132,8 @@ export function TerminalPanel({
   const dragStartRef = useRef({ y: 0, h: height });
   const themeRef = useRef(effectiveTheme);
   themeRef.current = effectiveTheme;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const sessionTabs = useMemo(
     () => tabs.filter((tab) => tab.sessionKey === sessionKey),
@@ -177,6 +180,13 @@ export function TerminalPanel({
   useEffect(() => {
     if (!migratedSession || migratedSession.from === migratedSession.to) return;
     const { from, to } = migratedSession;
+    if (counterBySessionRef.current[from] !== undefined) {
+      counterBySessionRef.current[to] = Math.max(
+        counterBySessionRef.current[to] ?? 0,
+        counterBySessionRef.current[from]
+      );
+      delete counterBySessionRef.current[from];
+    }
     setTabs((prev) =>
       prev.some((tab) => tab.sessionKey === from)
         ? prev.map((tab) =>
@@ -260,19 +270,39 @@ export function TerminalPanel({
       term.open(container);
 
       term.attachCustomKeyEventHandler((ev) => {
-        if (ev.type === "keydown" && (ev.metaKey || ev.ctrlKey)) {
-          const key = ev.key.toLowerCase();
-          if (key === "k" && ev.metaKey) {
+        if (ev.type !== "keydown") return true;
+        const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+        // Ctrl+` always bubbles to toggle the terminal panel
+        if (
+          ev.ctrlKey &&
+          !ev.metaKey &&
+          !ev.altKey &&
+          (ev.code === "Backquote" || ev.key === "`")
+        ) {
+          return false;
+        }
+        const mod = isMac
+          ? ev.metaKey && !ev.ctrlKey
+          : ev.ctrlKey && !ev.metaKey;
+        const code = ev.code;
+        const key = ev.key.toLowerCase();
+        if (mod) {
+          // Cmd+K (Mac) clears terminal without bubbling to session search
+          if (isMac && (code === "KeyK" || key === "k")) {
+            ev.preventDefault();
+            ev.stopPropagation();
             term.clear();
             return false;
           }
-          // Let global app shortcuts (Cmd+B, Cmd+J, Ctrl+`) bubble out
-          if (key === "b" || key === "j") {
+          // Let global app shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+J) bubble out
+          if (
+            code === "KeyB" ||
+            key === "b" ||
+            code === "KeyJ" ||
+            key === "j"
+          ) {
             return false;
           }
-        }
-        if (ev.type === "keydown" && ev.ctrlKey && ev.key === "`") {
-          return false;
         }
         return true;
       });
@@ -460,9 +490,12 @@ export function TerminalPanel({
 
   // Auto-create first terminal tab for THIS session when expanded with 0 tabs
   useEffect(() => {
-    if (open && sessionTabs.length === 0) {
-      void createTab(sessionKey, workspacePath);
-    }
+    if (!open || sessionTabs.length > 0) return;
+    if (creatingSessionRef.current.has(sessionKey)) return;
+    creatingSessionRef.current.add(sessionKey);
+    void createTab(sessionKey, workspacePath).finally(() => {
+      creatingSessionRef.current.delete(sessionKey);
+    });
   }, [open, sessionTabs.length, sessionKey, workspacePath, createTab]);
 
   // Refit & focus when becoming visible, switching session, or switching active tab
@@ -507,7 +540,7 @@ export function TerminalPanel({
       const inst = instancesRef.current.get(id);
       if (inst) {
         inst.term.writeln(
-          `\r\n\x1b[90m[${t("terminal.exited", { code: exitCode })}]\x1b[0m`
+          `\r\n\x1b[90m[${tRef.current("terminal.exited", { code: exitCode })}]\x1b[0m`
         );
       }
     });
@@ -516,7 +549,7 @@ export function TerminalPanel({
       void unlistenOut.then((fn) => fn());
       void unlistenExit.then((fn) => fn());
     };
-  }, [t]);
+  }, []);
 
   // Cleanup all PTY instances on unmount
   useEffect(() => {

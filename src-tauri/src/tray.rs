@@ -147,6 +147,7 @@ pub fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
+        crate::apply_main_window_effects(&win);
         let _ = win.set_focus();
     }
 }

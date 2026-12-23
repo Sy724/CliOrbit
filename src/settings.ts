@@ -1,4 +1,5 @@
 import type { Locale } from "./i18n";
+import { api } from "./api";
 import type {
   CliSource,
   ExecutionMode,
@@ -196,16 +197,31 @@ export function resolveEffectiveTheme(mode: ThemeMode): "dark" | "light" {
   return mode;
 }
 
+let lastAppliedNativeTheme: "dark" | "light" | null = null;
+
 export function applyAppearance(settings: AppSettings) {
   const root = document.documentElement;
   const effective = resolveEffectiveTheme(settings.theme);
   root.setAttribute("data-theme", effective);
 
   // Keep native window appearance (e.g. macOS Liquid Glass / vibrancy) in sync
-  // with the in-app theme so dark mode never renders over light system glass.
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  // with the in-app theme, but only mutate AppKit when the effective theme
+  // actually changes so resize drags and other saves don't thrash NSAppearance.
+  if (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window &&
+    effective !== lastAppliedNativeTheme
+  ) {
+    const isSwitch = lastAppliedNativeTheme !== null;
+    lastAppliedNativeTheme = effective;
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
     void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(effective))
+      .then(async ({ getCurrentWindow }) => {
+        await getCurrentWindow().setTheme(effective);
+        if (isSwitch && isMac) {
+          await api.reapplyWindowEffects();
+        }
+      })
       .catch(() => {});
   }
 

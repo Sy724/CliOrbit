@@ -118,6 +118,7 @@ impl CodexAdapter {
             .to_string();
 
         let mut native_id: Option<String> = None;
+        let mut forked_from_id: Option<String> = None;
         let mut workspace_path: Option<String> = None;
         let mut models = BTreeSet::new();
         let mut current_model: Option<String> = None;
@@ -160,9 +161,20 @@ impl CodexAdapter {
 
             match top_type {
                 "session_meta" => {
-                    if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                        if !id.is_empty() {
-                            native_id = Some(id.to_string());
+                    // Only the first session_meta identifies this rollout; forked rollouts
+                    // copy the origin session's session_meta later in the file.
+                    if native_id.is_none() {
+                        if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                native_id = Some(id.to_string());
+                            }
+                        }
+                    }
+                    if forked_from_id.is_none() {
+                        if let Some(fid) = payload.get("forked_from_id").and_then(Value::as_str) {
+                            if !fid.trim().is_empty() {
+                                forked_from_id = Some(fid.trim().to_string());
+                            }
                         }
                     }
                     if let Some(cwd) = payload.get("cwd").and_then(Value::as_str) {
@@ -189,14 +201,17 @@ impl CodexAdapter {
                     match sub_type {
                         "user_message" => {
                             if let Some(msg) = payload.get("message").and_then(Value::as_str) {
-                                if !msg.trim().is_empty() {
+                                let trimmed_msg = msg.trim();
+                                if !trimmed_msg.is_empty()
+                                    && last_user_text.as_deref() != Some(trimmed_msg)
+                                {
                                     if first_user_text.is_none() {
-                                        first_user_text = Some(msg.to_string());
+                                        first_user_text = Some(trimmed_msg.to_string());
                                     }
-                                    searchable_chunks.push(msg.to_string());
+                                    searchable_chunks.push(trimmed_msg.to_string());
                                     message_count += 1;
                                     last_agent_text = None;
-                                    last_user_text = Some(msg.to_string());
+                                    last_user_text = Some(trimmed_msg.to_string());
                                     if include_messages {
                                         messages.push(SessionMessage {
                                             id: format!("user-{line_idx}"),
@@ -205,7 +220,7 @@ impl CodexAdapter {
                                             model: None,
                                             usage: None,
                                             blocks: vec![ContentBlock::Text {
-                                                text: msg.to_string(),
+                                                text: trimmed_msg.to_string(),
                                             }],
                                         });
                                     }
@@ -214,12 +229,14 @@ impl CodexAdapter {
                         }
                         "agent_message" => {
                             if let Some(msg) = payload.get("message").and_then(Value::as_str) {
-                                if !msg.trim().is_empty()
-                                    && last_agent_text.as_deref() != Some(msg)
+                                let trimmed_msg = msg.trim();
+                                if !trimmed_msg.is_empty()
+                                    && last_agent_text.as_deref() != Some(trimmed_msg)
                                 {
-                                    searchable_chunks.push(msg.to_string());
+                                    searchable_chunks.push(trimmed_msg.to_string());
                                     message_count += 1;
-                                    last_agent_text = Some(msg.to_string());
+                                    last_user_text = None;
+                                    last_agent_text = Some(trimmed_msg.to_string());
                                     if include_messages {
                                         messages.push(SessionMessage {
                                             id: format!("agent-{line_idx}"),
@@ -228,7 +245,7 @@ impl CodexAdapter {
                                             model: current_model.clone(),
                                             usage: None,
                                             blocks: vec![ContentBlock::Text {
-                                                text: msg.to_string(),
+                                                text: trimmed_msg.to_string(),
                                             }],
                                         });
                                     }
@@ -306,12 +323,14 @@ impl CodexAdapter {
                             let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
                             if role == "assistant" {
                                 let text = extract_codex_message_text(payload.get("content"));
-                                if !text.trim().is_empty()
-                                    && last_agent_text.as_deref() != Some(text.as_str())
+                                let trimmed_text = text.trim();
+                                if !trimmed_text.is_empty()
+                                    && last_agent_text.as_deref() != Some(trimmed_text)
                                 {
-                                    searchable_chunks.push(text.clone());
+                                    searchable_chunks.push(trimmed_text.to_string());
                                     message_count += 1;
-                                    last_agent_text = Some(text.clone());
+                                    last_user_text = None;
+                                    last_agent_text = Some(trimmed_text.to_string());
                                     if include_messages {
                                         messages.push(SessionMessage {
                                             id: format!("resp-{line_idx}"),
@@ -319,7 +338,9 @@ impl CodexAdapter {
                                             timestamp: ts,
                                             model: current_model.clone(),
                                             usage: None,
-                                            blocks: vec![ContentBlock::Text { text }],
+                                            blocks: vec![ContentBlock::Text {
+                                                text: trimmed_text.to_string(),
+                                            }],
                                         });
                                     }
                                 }
@@ -490,6 +511,7 @@ impl CodexAdapter {
                 summary,
                 searchable_text: searchable_chunks.join("\n"),
                 turn_usages,
+                forked_from_id,
             },
             messages,
         )))
@@ -826,5 +848,58 @@ mod tests {
         let first: Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
         assert_eq!(first.pointer("/payload/source").and_then(Value::as_str), Some("cli"));
         assert!(content.contains("\"user_message\""));
+    }
+
+    #[test]
+    fn forked_codex_rollout_keeps_first_session_meta_id_and_parent() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/12/19");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let rollout = sess_dir.join("rollout-2026-12-19-fork-id.jsonl");
+        let mut f = File::create(&rollout).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:41:05Z","type":"session_meta","payload":{{"id":"fork-id","source":"cli","forked_from_id":"origin-id","cwd":"/Users/sy/Code/demo"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:35:22Z","type":"session_meta","payload":{{"id":"origin-id","source":"vscode","cwd":"/Users/sy/Code/demo"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:35:23Z","type":"event_msg","payload":{{"type":"user_message","message":"First turn"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:41:10Z","type":"event_msg","payload":{{"type":"user_message","message":"Second forked turn"}}}}"#).unwrap();
+
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&rollout).unwrap().unwrap();
+        assert_eq!(parsed.summary.native_id, "fork-id");
+        assert_eq!(parsed.summary.id, "codex:fork-id");
+        assert_eq!(parsed.forked_from_id.as_deref(), Some("origin-id"));
+        assert_eq!(parsed.summary.message_count, 2);
+    }
+
+    #[test]
+    fn deduplicates_codex_messages_across_trailing_whitespace() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/12/19");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let rollout = sess_dir.join("rollout-2026-12-19-ws.jsonl");
+        let mut f = File::create(&rollout).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:32:56Z","type":"session_meta","payload":{{"id":"ws-1","source":"cli","cwd":"/tmp"}}}}"#).unwrap();
+        // Turn 1: event_msg has trailing newline, response_item does not
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:32:57Z","type":"event_msg","payload":{{"type":"user_message","message":"查看版本号\n"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:32:58Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"查看版本号"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:32:59Z","type":"event_msg","payload":{{"type":"agent_message","message":"v1.0\n"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:33:00Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"v1.0"}}]}}}}"#).unwrap();
+        // Turn 2: identical user prompt in a separate turn after assistant reply must be preserved
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:33:01Z","type":"event_msg","payload":{{"type":"user_message","message":"继续"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:33:02Z","type":"event_msg","payload":{{"type":"agent_message","message":"已完成第一步"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:33:03Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"继续"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-19T02:33:04Z","type":"event_msg","payload":{{"type":"agent_message","message":"已完成第二步"}}}}"#).unwrap();
+
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&rollout).unwrap().unwrap();
+        assert_eq!(parsed.summary.message_count, 6);
+
+        let msgs = adapter.parse_messages(&rollout).unwrap();
+        assert_eq!(msgs.len(), 6);
+        assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "查看版本号"));
+        assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "v1.0"));
+        assert!(matches!(&msgs[2].blocks[0], ContentBlock::Text { text } if text == "继续"));
+        assert!(matches!(&msgs[3].blocks[0], ContentBlock::Text { text } if text == "已完成第一步"));
+        assert!(matches!(&msgs[4].blocks[0], ContentBlock::Text { text } if text == "继续"));
+        assert!(matches!(&msgs[5].blocks[0], ContentBlock::Text { text } if text == "已完成第二步"));
     }
 }

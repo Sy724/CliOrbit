@@ -173,7 +173,7 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
 
     // If this session has a linked CLI continuation:
     // - Antigravity Desktop -> agy CLI: continuation contains only new turns, so append them.
-    // - Codex locked-thread fork: forked rollout already contains the full history + new turns, so replace.
+    // - Full-history replacements (Codex, Claude, or agy CLI -> CLI): replace with target messages.
     if let Ok(Some((_target_sid, target_native_id, target_file_opt))) =
         index.get_continuation(id)
     {
@@ -194,15 +194,16 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
             let p = Path::new(tp);
             if p.is_file() {
                 if let Ok(mut cont_msgs) = adapter.parse_messages(p) {
-                    if summary.source == CliSource::Codex {
-                        if !cont_msgs.is_empty() {
-                            messages = cont_msgs;
-                        }
-                    } else {
+                    let is_agy_desktop_to_cli = summary.source == CliSource::Agy
+                        && summary.file_path.contains("/.gemini/antigravity/")
+                        && tp.contains("/.gemini/antigravity-cli/");
+                    if is_agy_desktop_to_cli {
                         for m in &mut cont_msgs {
                             m.id = format!("cont-{}", m.id);
                         }
                         messages.extend(cont_msgs);
+                    } else if !cont_msgs.is_empty() {
+                        messages = cont_msgs;
                     }
                 }
             }
@@ -300,49 +301,65 @@ async fn send_chat_message(
         // in `session_continuations` so continuing stays inside the exact same conversation
         // without creating duplicate sessions in the list.
         let mut linked_origin_session_id: Option<String> = None;
+        let fallback_origin_id: Option<String> = request
+            .native_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|nid| format!("{}:{nid}", request.source.as_str()));
 
         if request.source == CliSource::Agy {
             if let Some(native_id) = request.native_session_id.clone() {
-                if !native_id.trim().is_empty() && !agy_cli_has_trajectory(&native_id) {
+                if !native_id.trim().is_empty() {
                     let origin_id = format!("agy:{native_id}");
-                    linked_origin_session_id = Some(origin_id.clone());
+                    if !agy_cli_has_trajectory(&native_id) {
+                        linked_origin_session_id = Some(origin_id.clone());
 
-                    let existing_cont = index
+                        let existing_cont = index
+                            .get_continuation(&origin_id)
+                            .ok()
+                            .flatten()
+                            .filter(|(_, target_nid, _)| agy_cli_has_trajectory(target_nid));
+
+                        if let Some((_, target_nid, _)) = existing_cont {
+                            // Reuse the already-linked CLI continuation trajectory in place
+                            request.native_session_id = Some(target_nid);
+                        } else {
+                            // First time continuing this Desktop session in CliOrbit: carry over context once
+                            let idx_for_handoff = index.clone();
+                            let origin_for_load = origin_id.clone();
+                            let handoff_opt = tokio::task::spawn_blocking(move || {
+                                load_detail(&idx_for_handoff, &origin_for_load)
+                                    .ok()
+                                    .map(|d| build_handoff_draft(&d))
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+
+                            if let Some(draft) = handoff_opt {
+                                let context_body = draft
+                                    .prompt
+                                    .split("\n---\n")
+                                    .next()
+                                    .unwrap_or(&draft.prompt)
+                                    .trim();
+                                request.prompt = format!(
+                                    "[CLIORBIT_CONTINUATION_CONTEXT]\n{}\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\n{}",
+                                    context_body,
+                                    request.prompt.trim()
+                                );
+                            }
+                            request.native_session_id = None;
+                        }
+                    } else if let Some((_, target_nid, _)) = index
                         .get_continuation(&origin_id)
                         .ok()
                         .flatten()
-                        .filter(|(_, target_nid, _)| agy_cli_has_trajectory(target_nid));
-
-                    if let Some((_, target_nid, _)) = existing_cont {
-                        // Reuse the already-linked CLI continuation trajectory in place
+                        .filter(|(_, target_nid, _)| agy_cli_has_trajectory(target_nid))
+                    {
+                        linked_origin_session_id = Some(origin_id);
                         request.native_session_id = Some(target_nid);
-                    } else {
-                        // First time continuing this Desktop session in CliOrbit: carry over context once
-                        let idx_for_handoff = index.clone();
-                        let origin_for_load = origin_id.clone();
-                        let handoff_opt = tokio::task::spawn_blocking(move || {
-                            load_detail(&idx_for_handoff, &origin_for_load)
-                                .ok()
-                                .map(|d| build_handoff_draft(&d))
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-
-                        if let Some(draft) = handoff_opt {
-                            let context_body = draft
-                                .prompt
-                                .split("\n---\n")
-                                .next()
-                                .unwrap_or(&draft.prompt)
-                                .trim();
-                            request.prompt = format!(
-                                "[CLIORBIT_CONTINUATION_CONTEXT]\n{}\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\n{}",
-                                context_body,
-                                request.prompt.trim()
-                            );
-                        }
-                        request.native_session_id = None;
                     }
                 }
             }
@@ -383,43 +400,57 @@ async fn send_chat_message(
                     }
                 }
             }
+        } else if let Some(origin_id) = fallback_origin_id.clone() {
+            // Reuse linked continuation target for all other CLIs (e.g. Claude Code) if one exists
+            if let Ok(Some((_, target_nid, _))) = index.get_continuation(&origin_id) {
+                linked_origin_session_id = Some(origin_id);
+                request.native_session_id = Some(target_nid);
+            }
         }
 
         let request_source = request.source;
         let app_emit = app.clone();
         let index_for_emit = index.clone();
         let origin_for_emit = linked_origin_session_id.clone();
+        let fallback_for_emit = fallback_origin_id.clone();
         let res = chat_manager
             .run_turn(request, move |mut ev| {
-                if let Some(ref origin_id) = origin_for_emit {
+                let effective_origin = origin_for_emit.as_ref().or(fallback_for_emit.as_ref());
+                if let Some(origin_id) = effective_origin {
                     match &mut ev {
                         ChatStreamEvent::SessionResolved {
                             native_session_id,
                             session_id,
                             ..
                         } => {
-                            let _ = index_for_emit.set_continuation(
-                                origin_id,
-                                session_id,
-                                native_session_id,
-                            );
-                            *session_id = origin_id.clone();
+                            if origin_for_emit.is_some() || session_id != origin_id {
+                                let _ = index_for_emit.set_continuation(
+                                    origin_id,
+                                    session_id,
+                                    native_session_id,
+                                );
+                                *session_id = origin_id.clone();
+                            }
                         }
                         ChatStreamEvent::Completed {
                             native_session_id,
                             session_id,
                             ..
                         } => {
-                            if let (Some(target_nid), Some(target_sid)) =
-                                (native_session_id.as_ref(), session_id.as_ref())
-                            {
-                                let _ = index_for_emit.set_continuation(
-                                    origin_id,
-                                    target_sid,
-                                    target_nid,
-                                );
+                            let should_link = origin_for_emit.is_some()
+                                || session_id.as_deref().is_some_and(|sid| sid != origin_id);
+                            if should_link {
+                                if let (Some(target_nid), Some(target_sid)) =
+                                    (native_session_id.as_ref(), session_id.as_ref())
+                                {
+                                    let _ = index_for_emit.set_continuation(
+                                        origin_id,
+                                        target_sid,
+                                        target_nid,
+                                    );
+                                }
+                                *session_id = Some(origin_id.clone());
                             }
-                            *session_id = Some(origin_id.clone());
                         }
                         _ => {}
                     }
@@ -782,6 +813,56 @@ fn apply_update_and_restart(app: AppHandle, state: State<'_, AppState>) -> Resul
     )
 }
 
+pub(crate) fn apply_main_window_effects(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        let _ = win.set_effects(tauri::utils::config::WindowEffectsConfig {
+            effects: vec![
+                tauri::window::Effect::LiquidGlassRegular,
+                tauri::window::Effect::Sidebar,
+            ],
+            state: Some(tauri::window::EffectState::Active),
+            radius: None,
+            color: None,
+            interactive: false,
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = win.set_effects(tauri::utils::config::WindowEffectsConfig {
+            effects: vec![tauri::window::Effect::Mica],
+            state: None,
+            radius: None,
+            color: None,
+            interactive: false,
+        });
+    }
+}
+
+#[tauri::command]
+fn reapply_window_effects(app: AppHandle) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        apply_main_window_effects(&main_win);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(pop) = app.get_webview_window(tray::POPOVER_LABEL) {
+        if pop.is_visible().unwrap_or(false) {
+            let _ = pop.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            let _ = pop.set_effects(tauri::utils::config::WindowEffectsConfig {
+                effects: vec![
+                    tauri::window::Effect::LiquidGlassRegular,
+                    tauri::window::Effect::Popover,
+                ],
+                state: Some(tauri::window::EffectState::Active),
+                radius: Some(16.0),
+                color: None,
+                interactive: false,
+            });
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let index = Arc::new(
@@ -834,29 +915,7 @@ pub fn run() {
             });
 
             if let Some(main_win) = app.get_webview_window("main") {
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = main_win.set_effects(tauri::utils::config::WindowEffectsConfig {
-                        effects: vec![
-                            tauri::window::Effect::LiquidGlassRegular,
-                            tauri::window::Effect::Sidebar,
-                        ],
-                        state: Some(tauri::window::EffectState::Active),
-                        radius: None,
-                        color: None,
-                        interactive: false,
-                    });
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = main_win.set_effects(tauri::utils::config::WindowEffectsConfig {
-                        effects: vec![tauri::window::Effect::Mica],
-                        state: None,
-                        radius: None,
-                        color: None,
-                        interactive: false,
-                    });
-                }
+                apply_main_window_effects(&main_win);
             }
 
             let _ = tray::setup_tray(app.handle());
@@ -888,6 +947,11 @@ pub fn run() {
                     exit_chat_manager.cancel_all();
                     exit_terminal_manager.close_all();
                     exit_updater_manager.cancel_background_update();
+                }
+                WindowEvent::ThemeChanged(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(main_win) = window.app_handle().get_webview_window("main") {
+                        apply_main_window_effects(&main_win);
+                    }
                 }
                 _ => {}
             }
@@ -936,6 +1000,7 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            reapply_window_effects,
             get_app_version_info,
             check_for_updates,
             start_background_update,

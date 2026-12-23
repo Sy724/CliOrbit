@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capability for CliOrbit main window","local":true,"windows":["main","tray-popover"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-toggle-maximize"]}}
+{"default":{"identifier":"default","description":"Default capability for CliOrbit main window","local":true,"windows":["main","tray-popover"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-toggle-maximize","core:window:allow-set-theme"]}}

@@ -221,7 +221,7 @@ impl ClaudeAdapter {
                     if !blocks.is_empty() {
                         if let Some(&existing_idx) = msg_index_by_id.get(&msg_id) {
                             if include_messages {
-                                messages[existing_idx].blocks.extend(blocks);
+                                merge_claude_blocks(&mut messages[existing_idx].blocks, blocks);
                                 if let Some((_, _, u)) = usage_by_msg_id.get(&msg_id) {
                                     messages[existing_idx].usage = Some(u.clone());
                                 }
@@ -300,6 +300,7 @@ impl ClaudeAdapter {
                 summary,
                 searchable_text,
                 turn_usages,
+                forked_from_id: None,
             },
             messages,
         )))
@@ -535,6 +536,106 @@ impl CliAdapter for ClaudeAdapter {
     }
 }
 
+fn merge_claude_blocks(existing: &mut Vec<ContentBlock>, incoming: Vec<ContentBlock>) {
+    for block in incoming {
+        match block {
+            ContentBlock::ToolCall {
+                call_id: Some(ref cid),
+                ..
+            } => {
+                if let Some(slot) = existing.iter_mut().find(|b| {
+                    matches!(b, ContentBlock::ToolCall { call_id: Some(ecid), .. } if ecid == cid)
+                }) {
+                    *slot = block;
+                } else {
+                    existing.push(block);
+                }
+            }
+            ContentBlock::ToolResult {
+                call_id: Some(ref cid),
+                ..
+            } => {
+                if let Some(slot) = existing.iter_mut().find(|b| {
+                    matches!(b, ContentBlock::ToolResult { call_id: Some(ecid), .. } if ecid == cid)
+                }) {
+                    *slot = block;
+                } else {
+                    existing.push(block);
+                }
+            }
+            ContentBlock::Text { ref text } => {
+                let trimmed = text.trim();
+                if existing
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Text { text: cur } if cur.trim() == trimmed))
+                {
+                    continue;
+                }
+                if let Some(ContentBlock::Text { text: cur }) = existing
+                    .iter_mut()
+                    .rev()
+                    .find(|b| matches!(b, ContentBlock::Text { .. }))
+                {
+                    if !cur.is_empty() && text.starts_with(cur.as_str()) {
+                        *cur = text.clone();
+                        continue;
+                    }
+                }
+                existing.push(block);
+            }
+            ContentBlock::Thinking { ref text } => {
+                let trimmed = text.trim();
+                if existing.iter().any(
+                    |b| matches!(b, ContentBlock::Thinking { text: cur } if cur.trim() == trimmed),
+                ) {
+                    continue;
+                }
+                if let Some(ContentBlock::Thinking { text: cur }) = existing
+                    .iter_mut()
+                    .rev()
+                    .find(|b| matches!(b, ContentBlock::Thinking { .. }))
+                {
+                    if !cur.is_empty() && text.starts_with(cur.as_str()) {
+                        *cur = text.clone();
+                        continue;
+                    }
+                }
+                existing.push(block);
+            }
+            ContentBlock::ToolCall {
+                ref name,
+                call_id: None,
+                ref arguments,
+            } => {
+                if !existing.iter().any(|b| {
+                    matches!(
+                        b,
+                        ContentBlock::ToolCall { name: n, call_id: None, arguments: a }
+                            if n == name && a == arguments
+                    )
+                }) {
+                    existing.push(block);
+                }
+            }
+            ContentBlock::ToolResult {
+                call_id: None,
+                ref output,
+                is_error,
+            } => {
+                if !existing.iter().any(|b| {
+                    matches!(
+                        b,
+                        ContentBlock::ToolResult { call_id: None, output: o, is_error: e }
+                            if o == output && *e == is_error
+                    )
+                }) {
+                    existing.push(block);
+                }
+            }
+        }
+    }
+}
+
 fn is_safe_segment(s: &str) -> bool {
     !s.is_empty() && !s.contains('/') && !s.contains('\\') && s != "." && s != ".."
 }
@@ -593,5 +694,26 @@ mod tests {
         let msgs = adapter.parse_messages(&file).unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].blocks.len(), 2); // merged thinking + text
+    }
+
+    #[test]
+    fn deduplicates_blocks_when_merging_same_claude_message_id() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("projects/-Users-test-dup");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("sess-dup.jsonl");
+        let mut f = File::create(&file).unwrap();
+
+        writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"sess-dup","cwd":"/Users/test/dup","timestamp":"2026-03-26T10:00:00Z","message":{{"role":"user","content":[{{"type":"text","text":"Check"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"sess-dup","timestamp":"2026-03-26T10:00:02Z","message":{{"id":"msg_dup","model":"claude-sonnet-4-6","content":[{{"type":"thinking","thinking":"Step A"}},{{"type":"tool_use","id":"call_1","name":"Bash","input":{{"command":"ls"}}}},{{"type":"text","text":"Running"}}]}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","uuid":"a2","sessionId":"sess-dup","timestamp":"2026-03-26T10:00:03Z","message":{{"id":"msg_dup","model":"claude-sonnet-4-6","content":[{{"type":"thinking","thinking":"Step A"}},{{"type":"tool_use","id":"call_1","name":"Bash","input":{{"command":"ls -la"}}}},{{"type":"text","text":"Running check now"}}]}}}}"#).unwrap();
+
+        let adapter = ClaudeAdapter::with_root(tmp.path().to_path_buf());
+        let msgs = adapter.parse_messages(&file).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].blocks.len(), 3);
+        assert!(matches!(&msgs[1].blocks[0], ContentBlock::Thinking { text } if text == "Step A"));
+        assert!(matches!(&msgs[1].blocks[1], ContentBlock::ToolCall { call_id: Some(id), arguments, .. } if id == "call_1" && arguments.contains("ls -la")));
+        assert!(matches!(&msgs[1].blocks[2], ContentBlock::Text { text } if text == "Running check now"));
     }
 }

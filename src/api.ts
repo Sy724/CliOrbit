@@ -142,6 +142,7 @@ export const api = {
   terminalResize: (id: string, cols: number, rows: number) =>
     invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  reapplyWindowEffects: () => invoke<void>("reapply_window_effects"),
   getAppVersionInfo: () => invoke<AppVersionInfo>("get_app_version_info"),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
   startBackgroundUpdate: () => invoke<void>("start_background_update"),
@@ -150,6 +151,7 @@ export const api = {
 };
 
 export function formatTokens(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);

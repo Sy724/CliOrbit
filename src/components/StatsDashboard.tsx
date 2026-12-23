@@ -50,6 +50,14 @@ export default function StatsDashboard({
     { label: t("stats.rangeAll"), value: null },
   ];
   const isLight = effectiveTheme === "light";
+  const maxDailyTotal =
+    stats?.daily.reduce(
+      (acc, d) =>
+        Math.max(acc, d.inputTokens + d.cacheReadTokens + d.outputTokens),
+      0
+    ) ?? 0;
+  const maxTickLen = formatTokens(maxDailyTotal).length;
+  const yAxisWidth = Math.min(80, Math.max(54, Math.ceil(maxTickLen * 7.5) + 14));
   const gridStroke = isLight ? "#e4e4e7" : "#3b4252";
   const tickColor = isLight ? "#71717a" : "#a8b3c7";
   const tooltipStyle = isLight
@@ -194,7 +202,7 @@ export default function StatsDashboard({
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
                         data={stats.daily}
-                        margin={{ top: 6, right: 8, left: -12, bottom: 0 }}
+                        margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
                       >
                         <CartesianGrid
                           strokeDasharray="3 3"
@@ -209,6 +217,7 @@ export default function StatsDashboard({
                           tickLine={false}
                         />
                         <YAxis
+                          width={yAxisWidth}
                           tick={{ fill: tickColor, fontSize: 11 }}
                           tickFormatter={(v: number) => formatTokens(v)}
                           axisLine={false}

@@ -159,6 +159,11 @@ impl TerminalManager {
                                 );
                             }
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            continue;
+                        }
                         Err(_) => break,
                     }
                 }
@@ -176,12 +181,15 @@ impl TerminalManager {
                 let exit_code = {
                     let mut guard = sessions_ref.lock().expect("terminal mutex poisoned");
                     if let Some(mut sess) = guard.remove(&term_id) {
-                        sess.child
-                            .try_wait()
-                            .ok()
-                            .flatten()
-                            .map(|s| s.exit_code() as i32)
-                            .unwrap_or(0)
+                        match sess.child.try_wait() {
+                            Ok(Some(status)) => status.exit_code() as i32,
+                            Ok(None) => sess
+                                .child
+                                .wait()
+                                .map(|s| s.exit_code() as i32)
+                                .unwrap_or(0),
+                            Err(_) => 0,
+                        }
                     } else {
                         0
                     }

@@ -168,6 +168,11 @@ pub enum ChatStreamEvent {
         run_id: String,
         text: String,
     },
+    ThinkingReplace {
+        #[serde(rename = "runId")]
+        run_id: String,
+        text: String,
+    },
     ToolActivity {
         #[serde(rename = "runId")]
         run_id: String,

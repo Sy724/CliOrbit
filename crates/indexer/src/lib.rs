@@ -116,6 +116,16 @@ impl SessionIndex {
                 created_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS session_continuation_targets (
+                origin_session_id TEXT NOT NULL,
+                target_session_id TEXT NOT NULL,
+                target_native_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (origin_session_id, target_session_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_cont_targets_target ON session_continuation_targets(target_session_id);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
                 session_id UNINDEXED,
                 title,
@@ -140,6 +150,20 @@ impl SessionIndex {
         // One-time cleanup: re-parse agy sessions whose cached title/preview still contains raw <USER_REQUEST> tags
         let _ = conn.execute(
             "UPDATE sessions SET file_mtime = 0 WHERE source = 'agy' AND (title LIKE '%<USER_REQUEST>%' OR preview LIKE '%<USER_REQUEST>%' OR searchable_body LIKE '%<USER_REQUEST>%')",
+            [],
+        );
+
+        // Backfill all active continuations into multi-hop continuation target history
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO session_continuation_targets (origin_session_id, target_session_id, target_native_id, created_at)
+             SELECT origin_session_id, target_session_id, target_native_id, created_at FROM session_continuations",
+            [],
+        );
+
+        // One-time re-index for Codex rollouts whose file_path doesn't contain their stored native_id
+        // (fixes forked rollouts previously mis-indexed under the parent's native_id)
+        let _ = conn.execute(
+            "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND instr(file_path, native_id) = 0",
             [],
         );
 
@@ -226,8 +250,55 @@ impl SessionIndex {
         let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
         let tx = conn.transaction()?;
 
+        // Deduplicate parsed sessions by summary.id, keeping the fuller/newer file
+        let mut deduped: HashMap<String, session_hub_core::ParsedSession> = HashMap::new();
         for parsed in to_upsert {
+            let sid = parsed.summary.id.clone();
+            if let Some(existing) = deduped.get(&sid) {
+                let existing_key = (
+                    existing.summary.message_count,
+                    existing.summary.file_size,
+                    existing.summary.updated_at,
+                );
+                let new_key = (
+                    parsed.summary.message_count,
+                    parsed.summary.file_size,
+                    parsed.summary.updated_at,
+                );
+                if new_key > existing_key {
+                    deduped.insert(sid, parsed);
+                }
+            } else {
+                deduped.insert(sid, parsed);
+            }
+        }
+        let existing_by_id: HashMap<String, (String, i64, u64)> = existing_stats
+            .iter()
+            .map(|(path, (id, mtime, size))| (id.clone(), (path.clone(), *mtime, *size)))
+            .collect();
+        let mut forked_links: Vec<(String, String, CliSource, String, i64)> = Vec::new();
+
+        for parsed in deduped.into_values() {
             let s = &parsed.summary;
+            if let Some((old_path, old_mtime, old_size)) = existing_by_id.get(&s.id) {
+                if old_path != &s.file_path
+                    && discovered_paths.contains(old_path)
+                    && (*old_size, *old_mtime) > (s.file_size, s.file_mtime)
+                {
+                    continue;
+                }
+            }
+            if let Some(ref parent_nid) = parsed.forked_from_id {
+                if !parent_nid.is_empty() && parent_nid != &s.native_id {
+                    forked_links.push((
+                        s.id.clone(),
+                        s.native_id.clone(),
+                        s.source,
+                        parent_nid.clone(),
+                        s.updated_at,
+                    ));
+                }
+            }
             let models_json = serde_json::to_string(&s.models).unwrap_or_else(|_| "[]".into());
             let body_bounded: String = parsed.searchable_text.chars().take(120_000).collect();
 
@@ -332,27 +403,102 @@ impl SessionIndex {
         // Remove stale entries whose backing files disappeared
         for (old_path, (old_id, _, _)) in &existing_stats {
             if !discovered_paths.contains(old_path) {
-                tx.execute("DELETE FROM sessions WHERE id = ?1", [old_id])?;
-                tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [old_id])?;
-                tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [old_id])?;
-                tx.execute("DELETE FROM session_pins WHERE session_id = ?1", [old_id])?;
-                tx.execute("DELETE FROM session_archives WHERE session_id = ?1", [old_id])?;
-                tx.execute(
-                    "DELETE FROM session_continuations WHERE origin_session_id = ?1 OR target_session_id = ?1",
-                    [old_id],
+                let deleted = tx.execute(
+                    "DELETE FROM sessions WHERE id = ?1 AND file_path = ?2",
+                    params![old_id, old_path],
                 )?;
-                report.removed_sessions += 1;
+                if deleted > 0 {
+                    tx.execute("DELETE FROM turn_usages WHERE session_id = ?1", [old_id])?;
+                    tx.execute("DELETE FROM sessions_fts WHERE session_id = ?1", [old_id])?;
+                    tx.execute("DELETE FROM session_pins WHERE session_id = ?1", [old_id])?;
+                    tx.execute("DELETE FROM session_archives WHERE session_id = ?1", [old_id])?;
+                    tx.execute(
+                        "DELETE FROM session_continuations WHERE origin_session_id = ?1 OR target_session_id = ?1",
+                        [old_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM session_continuation_targets WHERE origin_session_id = ?1 OR target_session_id = ?1",
+                        [old_id],
+                    )?;
+                    report.removed_sessions += 1;
+                }
+            }
+        }
+
+        // Auto-link forked sessions (e.g. Codex forked rollouts) to their root origin session
+        for (child_sid, child_nid, source, parent_nid, child_updated_at) in forked_links {
+            let parent_sid = format!("{}:{parent_nid}", source.as_str());
+            let root_origin: String = tx
+                .query_row(
+                    "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
+                    [&parent_sid],
+                    |r| r.get(0),
+                )
+                .ok()
+                .unwrap_or(parent_sid);
+            if root_origin == child_sid {
+                continue;
+            }
+            let origin_exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                    [&root_origin],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != 0;
+            if !origin_exists {
+                continue;
+            }
+            let now = chrono::Utc::now().timestamp_millis();
+            tx.execute(
+                "INSERT OR IGNORE INTO session_continuation_targets (
+                    origin_session_id, target_session_id, target_native_id, created_at
+                ) VALUES (?1, ?2, ?3, ?4)",
+                params![&root_origin, &child_sid, &child_nid, now],
+            )?;
+            let current_target_updated: Option<i64> = tx
+                .query_row(
+                    "SELECT COALESCE(t.updated_at, 0)
+                     FROM session_continuations c
+                     LEFT JOIN sessions t ON t.id = c.target_session_id
+                     WHERE c.origin_session_id = ?1 LIMIT 1",
+                    [&root_origin],
+                    |r| r.get(0),
+                )
+                .ok();
+            if current_target_updated.is_none_or(|cur_u| child_updated_at >= cur_u) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO session_continuations (
+                        origin_session_id, target_session_id, target_native_id, created_at
+                    ) VALUES (?1, ?2, ?3, ?4)",
+                    params![&root_origin, &child_sid, &child_nid, now],
+                )?;
+            }
+            if !report.updated_session_ids.contains(&root_origin) {
+                report.updated_session_ids.push(root_origin);
             }
         }
 
         // Propagate continuation target updates to their unified origin session IDs
         let mut extra_origins: Vec<String> = Vec::new();
         for sid in &report.updated_session_ids {
-            if let Ok(origin) = tx.query_row(
-                "SELECT origin_session_id FROM session_continuations WHERE target_session_id = ?1 LIMIT 1",
-                [sid],
-                |r| r.get::<_, String>(0),
-            ) {
+            let origin_opt: Option<String> = tx
+                .query_row(
+                    "SELECT origin_session_id FROM session_continuations WHERE target_session_id = ?1 LIMIT 1",
+                    [sid],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .or_else(|| {
+                    tx.query_row(
+                        "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
+                        [sid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                });
+            if let Some(origin) = origin_opt {
                 if !report.updated_session_ids.contains(&origin)
                     && !extra_origins.contains(&origin)
                 {
@@ -372,13 +518,41 @@ impl SessionIndex {
         target_session_id: &str,
         target_native_id: &str,
     ) -> Result<()> {
+        if origin_session_id == target_session_id {
+            return Ok(());
+        }
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let root_origin: String = conn
+            .query_row(
+                "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
+                [origin_session_id],
+                |r| r.get(0),
+            )
+            .ok()
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT origin_session_id FROM session_continuations WHERE target_session_id = ?1 LIMIT 1",
+                    [origin_session_id],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| origin_session_id.to_string());
+        if root_origin == target_session_id {
+            return Ok(());
+        }
         let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT OR IGNORE INTO session_continuation_targets (
+                origin_session_id, target_session_id, target_native_id, created_at
+            ) VALUES (?1, ?2, ?3, ?4)",
+            params![&root_origin, target_session_id, target_native_id, now],
+        )?;
         conn.execute(
             "INSERT OR REPLACE INTO session_continuations (
                 origin_session_id, target_session_id, target_native_id, created_at
             ) VALUES (?1, ?2, ?3, ?4)",
-            params![origin_session_id, target_session_id, target_native_id, now],
+            params![&root_origin, target_session_id, target_native_id, now],
         )?;
         Ok(())
     }
@@ -459,7 +633,7 @@ impl SessionIndex {
              FROM sessions s
              INNER JOIN session_archives a ON a.session_id = s.id
              WHERE NOT EXISTS (
-                 SELECT 1 FROM session_continuations sc
+                 SELECT 1 FROM session_continuation_targets sc
                  INNER JOIN sessions orig ON orig.id = sc.origin_session_id
                  WHERE sc.target_session_id = s.id
              )",
@@ -479,7 +653,7 @@ impl SessionIndex {
     ) -> Result<()> {
         let _sync_guard = self.sync_lock.lock().expect("sync mutex poisoned");
 
-        let (source, native_id, file_path, is_archived, continuation) = {
+        let (source, native_id, file_path, is_archived, continuations) = {
             let conn = self.conn.lock().expect("sqlite mutex poisoned");
             let row = conn.query_row(
                 "SELECT s.source, s.native_id, s.file_path,
@@ -508,25 +682,36 @@ impl SessionIndex {
             let source = CliSource::from_str(&source_str)
                 .ok_or_else(|| anyhow::anyhow!("Unknown CLI source: {source_str}"))?;
 
-            let cont = conn
-                .query_row(
-                    "SELECT c.target_session_id, c.target_native_id, t.file_path
-                     FROM session_continuations c
-                     LEFT JOIN sessions t ON t.id = c.target_session_id
-                     WHERE c.origin_session_id = ?1
-                     LIMIT 1",
-                    [session_id],
-                    |r| {
+            let mut cont_list: Vec<(String, String, Option<String>)> = Vec::new();
+            let mut seen_targets: HashSet<String> = HashSet::new();
+            for sql in [
+                "SELECT c.target_session_id, c.target_native_id, t.file_path
+                 FROM session_continuation_targets c
+                 LEFT JOIN sessions t ON t.id = c.target_session_id
+                 WHERE c.origin_session_id = ?1",
+                "SELECT c.target_session_id, c.target_native_id, t.file_path
+                 FROM session_continuations c
+                 LEFT JOIN sessions t ON t.id = c.target_session_id
+                 WHERE c.origin_session_id = ?1",
+            ] {
+                if let Ok(mut stmt) = conn.prepare(sql) {
+                    if let Ok(rows) = stmt.query_map([session_id], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, Option<String>>(2)?,
                         ))
-                    },
-                )
-                .ok();
+                    }) {
+                        for item in rows.flatten() {
+                            if seen_targets.insert(item.0.clone()) {
+                                cont_list.push(item);
+                            }
+                        }
+                    }
+                }
+            }
 
-            (source, native_id, file_path, is_archived, cont)
+            (source, native_id, file_path, is_archived, cont_list)
         };
 
         if !is_archived {
@@ -540,16 +725,17 @@ impl SessionIndex {
 
         adapter.delete_session_files(Path::new(&file_path), &native_id)?;
 
-        // Also clean up linked continuation files (e.g. Antigravity Desktop -> agy CLI)
-        if let Some((_, ref target_native_id, ref target_file_opt)) = continuation {
-            let target_path = target_file_opt.clone().or_else(|| {
+        // Also clean up all linked continuation files (including multi-hop targets)
+        let mut ids_to_remove = vec![session_id.to_string()];
+        for (target_sid, target_native_id, target_file_opt) in continuations {
+            let target_path = target_file_opt.or_else(|| {
                 if source == CliSource::Agy {
                     adapter
                         .extra_data_dirs()
                         .into_iter()
                         .map(|root| {
                             root.join("brain")
-                                .join(target_native_id)
+                                .join(&target_native_id)
                                 .join(".system_generated/logs/transcript.jsonl")
                         })
                         .find(|p| p.exists())
@@ -559,12 +745,8 @@ impl SessionIndex {
                 }
             });
             if let Some(tp) = target_path {
-                let _ = adapter.delete_session_files(Path::new(&tp), target_native_id);
+                let _ = adapter.delete_session_files(Path::new(&tp), &target_native_id);
             }
-        }
-
-        let mut ids_to_remove = vec![session_id.to_string()];
-        if let Some((target_sid, _, _)) = continuation {
             ids_to_remove.push(target_sid);
         }
 
@@ -578,6 +760,10 @@ impl SessionIndex {
             tx.execute("DELETE FROM session_archives WHERE session_id = ?1", [id])?;
             tx.execute(
                 "DELETE FROM session_continuations WHERE origin_session_id = ?1 OR target_session_id = ?1",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM session_continuation_targets WHERE origin_session_id = ?1 OR target_session_id = ?1",
                 [id],
             )?;
         }
@@ -598,9 +784,9 @@ impl SessionIndex {
             .filter(|s| !s.is_empty());
 
         let mut conditions: Vec<String> = vec![
-            // Hide linked continuation targets when their origin session is present
+            // Hide linked continuation targets (including multi-hop targets) when their origin session is present
             "NOT EXISTS (
-                SELECT 1 FROM session_continuations sc
+                SELECT 1 FROM session_continuation_targets sc
                 INNER JOIN sessions orig ON orig.id = sc.origin_session_id
                 WHERE sc.target_session_id = s.id
             )"
@@ -694,14 +880,29 @@ impl SessionIndex {
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)) AS eff_updated_at,
                 CASE
-                    WHEN s.source = 'codex' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
                     ELSE s.message_count + COALESCE(t.message_count, 0)
                 END AS eff_message_count,
-                s.input_tokens + COALESCE(t.input_tokens, 0),
-                s.output_tokens + COALESCE(t.output_tokens, 0),
-                s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),
-                s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0),
-                s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0),
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.input_tokens, t.input_tokens)
+                    ELSE s.input_tokens + COALESCE(t.input_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.output_tokens, t.output_tokens)
+                    ELSE s.output_tokens + COALESCE(t.output_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.cache_read_tokens, t.cache_read_tokens)
+                    ELSE s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.cache_write_tokens, t.cache_write_tokens)
+                    ELSE s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.reasoning_tokens, t.reasoning_tokens)
+                    ELSE s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0)
+                END,
                 s.file_path, s.file_mtime, s.file_size,
                 CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
                 CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
@@ -732,14 +933,29 @@ impl SessionIndex {
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)),
                 CASE
-                    WHEN s.source = 'codex' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.message_count, t.message_count)
                     ELSE s.message_count + COALESCE(t.message_count, 0)
                 END,
-                s.input_tokens + COALESCE(t.input_tokens, 0),
-                s.output_tokens + COALESCE(t.output_tokens, 0),
-                s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0),
-                s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0),
-                s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0),
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.input_tokens, t.input_tokens)
+                    ELSE s.input_tokens + COALESCE(t.input_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.output_tokens, t.output_tokens)
+                    ELSE s.output_tokens + COALESCE(t.output_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.cache_read_tokens, t.cache_read_tokens)
+                    ELSE s.cache_read_tokens + COALESCE(t.cache_read_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.cache_write_tokens, t.cache_write_tokens)
+                    ELSE s.cache_write_tokens + COALESCE(t.cache_write_tokens, 0)
+                END,
+                CASE
+                    WHEN s.source != 'agy' AND t.id IS NOT NULL THEN MAX(s.reasoning_tokens, t.reasoning_tokens)
+                    ELSE s.reasoning_tokens + COALESCE(t.reasoning_tokens, 0)
+                END,
                 s.file_path, s.file_mtime, s.file_size,
                 CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
                 CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
@@ -765,7 +981,7 @@ impl SessionIndex {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut results = Vec::new();
         let hide_linked = "AND NOT EXISTS (
-            SELECT 1 FROM session_continuations sc
+            SELECT 1 FROM session_continuation_targets sc
             INNER JOIN sessions orig ON orig.id = sc.origin_session_id
             WHERE sc.target_session_id = sessions.id
         )";
@@ -828,7 +1044,7 @@ impl SessionIndex {
         let mut stmt = conn.prepare(
             "SELECT source, COUNT(*) FROM sessions
              WHERE NOT EXISTS (
-                 SELECT 1 FROM session_continuations sc
+                 SELECT 1 FROM session_continuation_targets sc
                  INNER JOIN sessions orig ON orig.id = sc.origin_session_id
                  WHERE sc.target_session_id = sessions.id
              )
@@ -1422,5 +1638,89 @@ mod tests {
         // Subsequent sync must not resurrect deleted sessions
         index.sync_all(&adapters).unwrap();
         assert!(index.query_sessions(&SessionQuery::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn codex_fork_auto_links_and_multihop_continuation_hides_and_deletes_all() {
+        let tmp = TempDir::new().unwrap();
+        let codex_dir = tmp.path().join("codex/sessions/2026/12/19");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let origin_file = codex_dir.join("rollout-2026-12-19-a.jsonl");
+        let mut fa = File::create(&origin_file).unwrap();
+        writeln!(fa, r#"{{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{{"id":"id-a","source":"vscode","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fa, r#"{{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 1"}}}}"#).unwrap();
+        writeln!(fa, r#"{{"timestamp":"2026-12-19T02:00:02Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":100,"cached_input_tokens":0,"output_tokens":50,"total_tokens":150}}}}}}}}"#).unwrap();
+
+        let fork1_file = codex_dir.join("rollout-2026-12-19-b.jsonl");
+        let mut fb = File::create(&fork1_file).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-19T02:05:00Z","type":"session_meta","payload":{{"id":"id-b","source":"cli","forked_from_id":"id-a","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{{"id":"id-a","source":"vscode","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 1"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-19T02:05:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 2"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-19T02:05:02Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":250,"cached_input_tokens":0,"output_tokens":120,"total_tokens":370}}}}}}}}"#).unwrap();
+
+        let fork2_file = codex_dir.join("rollout-2026-12-19-c.jsonl");
+        let mut fc = File::create(&fork2_file).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:10:00Z","type":"session_meta","payload":{{"id":"id-c","source":"cli","forked_from_id":"id-b","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{{"id":"id-a","source":"vscode","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 1"}}}}"#).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:05:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 2"}}}}"#).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:10:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 3"}}}}"#).unwrap();
+        writeln!(fc, r#"{{"timestamp":"2026-12-19T02:10:02Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":400,"cached_input_tokens":0,"output_tokens":200,"total_tokens":600}}}}}}}}"#).unwrap();
+
+        let adapters: Vec<Arc<dyn CliAdapter>> =
+            vec![Arc::new(CodexAdapter::with_root(tmp.path().join("codex")))];
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(&adapters).unwrap();
+
+        let list = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "codex:id-a");
+        assert_eq!(list[0].message_count, 3);
+        // Full-history fork uses MAX instead of summing tokens
+        assert_eq!(list[0].usage.input_tokens, 400);
+        assert_eq!(list[0].usage.output_tokens, 200);
+
+        let cont = index.get_continuation("codex:id-a").unwrap().unwrap();
+        assert_eq!(cont.0, "codex:id-c");
+
+        // Deleting archived origin removes all multi-hop target files as well
+        assert!(index.toggle_archive("codex:id-a").unwrap());
+        index
+            .delete_archived_session("codex:id-a", &adapters)
+            .unwrap();
+        assert!(!origin_file.exists());
+        assert!(!fork1_file.exists());
+        assert!(!fork2_file.exists());
+        assert!(index.query_sessions(&SessionQuery::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_codex_rollout_keeps_fuller_file() {
+        let tmp = TempDir::new().unwrap();
+        let codex_dir = tmp.path().join("codex/sessions/2026/12/19");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let small_file = codex_dir.join("rollout-2026-12-19-same.jsonl");
+        let mut f1 = File::create(&small_file).unwrap();
+        writeln!(f1, r#"{{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{{"id":"same-id","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(f1, r#"{{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Only 1"}}}}"#).unwrap();
+
+        let big_file = codex_dir.join("rollout-2026-12-19-same_extra.jsonl");
+        let mut f2 = File::create(&big_file).unwrap();
+        writeln!(f2, r#"{{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{{"id":"same-id","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(f2, r#"{{"timestamp":"2026-12-19T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Only 1"}}}}"#).unwrap();
+        writeln!(f2, r#"{{"timestamp":"2026-12-19T02:00:02Z","type":"event_msg","payload":{{"type":"agent_message","message":"Full reply"}}}}"#).unwrap();
+
+        let adapters: Vec<Arc<dyn CliAdapter>> =
+            vec![Arc::new(CodexAdapter::with_root(tmp.path().join("codex")))];
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(&adapters).unwrap();
+
+        let list = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].message_count, 2);
+        assert!(list[0].file_path.ends_with("same_extra.jsonl"));
     }
 }

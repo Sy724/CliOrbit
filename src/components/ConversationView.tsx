@@ -177,12 +177,53 @@ export function ConversationView({
     return inferProjectRoot(detail.touchedFiles, detail.summary.workspacePath);
   }, [detail]);
 
+  // Hide persisted tail messages that are already represented by the active streaming turn card
+  // so FSEvents refreshes or switching back mid-turn never render duplicates.
+  const effectiveMessages = useMemo(() => {
+    if (!detail) return [];
+    if (!activeTurn) return detail.messages;
+    const applies =
+      activeTurn.key === detail.summary.id ||
+      activeTurn.resolvedSessionId === detail.summary.id ||
+      activeTurn.targetSessionId === detail.summary.id ||
+      activeTurn.key.startsWith("draft:");
+    if (!applies) return detail.messages;
+    if (
+      activeTurn.baseMessageCount !== null &&
+      activeTurn.baseMessageCount >= 0 &&
+      detail.messages.length > activeTurn.baseMessageCount
+    ) {
+      return detail.messages.slice(0, activeTurn.baseMessageCount);
+    }
+    if (activeTurn.baseMessageCount === null) {
+      const targetPrompt = activeTurn.prompt.trim();
+      if (targetPrompt.length > 0) {
+        for (let i = detail.messages.length - 1; i >= 0; i--) {
+          const m = detail.messages[i];
+          if (m.role !== "user") continue;
+          const timeOk =
+            m.timestamp == null || m.timestamp >= activeTurn.startedAt - 5000;
+          if (!timeOk) break;
+          const msgText = m.blocks
+            .filter((b) => b.type === "text")
+            .map((b) => b.text)
+            .join("")
+            .trim();
+          if (msgText === targetPrompt) {
+            return detail.messages.slice(0, i);
+          }
+        }
+      }
+    }
+    return detail.messages;
+  }, [detail, activeTurn]);
+
   // Always analyze full messages so right-drawer file changes & diffs stay complete
   // even when tool calls/results are hidden from the conversation stream.
   const conversationTurns = useMemo(() => {
     if (!detail) return [];
-    return analyzeConversationTurns(detail.messages, inferredProjectRoot);
-  }, [detail, inferredProjectRoot]);
+    return analyzeConversationTurns(effectiveMessages, inferredProjectRoot);
+  }, [detail, effectiveMessages, inferredProjectRoot]);
 
   // Collect runtime blocks (thinking / tool_call / tool_result) per turn so clean mode
   // can offer an inline one-click "Runtime · N steps" expandable drawer per turn.
@@ -199,7 +240,7 @@ export function ConversationView({
       let lastAssistantMsgId: string | null = null;
       let hasAssistantText = false;
       for (let i = turn.startIndex; i <= turn.endIndex; i++) {
-        const m = detail.messages[i];
+        const m = effectiveMessages[i];
         if (!m || m.role === "user") continue;
         if (m.role === "assistant") {
           lastAssistantMsgId = m.id;
@@ -227,11 +268,11 @@ export function ConversationView({
       });
     }
     return map;
-  }, [detail, conversationTurns]);
+  }, [detail, effectiveMessages, conversationTurns]);
 
   const visibleMessages = useMemo(() => {
     if (!detail) return [];
-    if (showTools) return detail.messages;
+    if (showTools) return effectiveMessages;
     // Also preserve the last assistant card of any turn that only has runtime/tool steps (no text reply yet)
     const runtimeOnlyFallbackIds = new Set<string>();
     for (const info of turnRuntimeByTurn.values()) {
@@ -239,13 +280,13 @@ export function ConversationView({
         runtimeOnlyFallbackIds.add(info.lastAssistantMsgId);
       }
     }
-    return detail.messages.filter(
+    return effectiveMessages.filter(
       (m) =>
         (m.role !== "tool" &&
           m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) ||
         runtimeOnlyFallbackIds.has(m.id)
     );
-  }, [detail, showTools, turnRuntimeByTurn]);
+  }, [detail, effectiveMessages, showTools, turnRuntimeByTurn]);
 
   // Map visible message index -> ConversationTurn for instant click linkage
   const turnByMsgIndex = useMemo(() => {
@@ -254,7 +295,7 @@ export function ConversationView({
     const turnByRawId = new Map<string, (typeof conversationTurns)[number]>();
     for (const t of conversationTurns) {
       for (let i = t.startIndex; i <= t.endIndex; i++) {
-        const rawMsg = detail.messages[i];
+        const rawMsg = effectiveMessages[i];
         if (rawMsg) turnByRawId.set(rawMsg.id, t);
       }
     }
@@ -263,7 +304,7 @@ export function ConversationView({
       if (turn) map.set(visIdx, turn);
     });
     return map;
-  }, [detail, conversationTurns, visibleMessages]);
+  }, [detail, effectiveMessages, conversationTurns, visibleMessages]);
 
   // Identify the final visible Assistant summary message index for each turn
   const summaryMsgIndices = useMemo(() => {
@@ -646,7 +687,9 @@ export function ConversationView({
             reasoningEffort={reasoningEffort}
             promptTemplates={promptTemplates}
             isRunning={activeTurn.status === "running"}
-            disabled={activeTurn.status === "running"}
+            disabled={
+              activeTurn.status === "running" || !activeTurn.resolvedSessionId
+            }
             onChangeModel={onChangeModel}
             onChangeMode={onChangeMode}
             onChangeEffort={onChangeEffort}
@@ -929,7 +972,10 @@ export function ConversationView({
                   </span>
                 )}
                 {summary.models.length > 0 && (
-                  <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-micro text-zinc-300">
+                  <span
+                    title={summary.models.join(", ")}
+                    className="max-w-[220px] truncate rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-micro text-zinc-300"
+                  >
                     {summary.models.join(", ")}
                   </span>
                 )}
@@ -1358,7 +1404,10 @@ const MessageCard = memo(function MessageCard({
             {isUser ? t("conv.roleUser") : isTool ? t("conv.roleTool") : "Assistant"}
           </span>
           {message.model && (
-            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-micro text-zinc-400">
+            <span
+              title={message.model}
+              className="max-w-[180px] truncate rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-micro text-zinc-400"
+            >
               {message.model}
             </span>
           )}

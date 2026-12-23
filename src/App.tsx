@@ -70,13 +70,31 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [settings.sidebarCollapsed, settings.sessionListCollapsed]);
   useEffect(() => {
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
     const on = () => document.body.classList.remove("window-blurred");
     const off = () => document.body.classList.add("window-blurred");
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        if (document.hasFocus()) {
+          document.body.classList.remove("window-blurred");
+        }
+        if (isMac) {
+          void api.reapplyWindowEffects().catch(() => {});
+        }
+      }
+    };
+    const onPointerDown = () => {
+      document.body.classList.remove("window-blurred");
+    };
     window.addEventListener("focus", on);
     window.addEventListener("blur", off);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pointerdown", onPointerDown, true);
     return () => {
       window.removeEventListener("focus", on);
       window.removeEventListener("blur", off);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, []);
   const [effectiveTheme, setEffectiveTheme] = useState<"dark" | "light">(() =>
@@ -134,8 +152,27 @@ export default function App() {
     workspacePath: string;
   } | null>(null);
 
-  const [turnsByKey, setTurnsByKey] = useState<Record<string, ActiveChatTurn>>(
+  const [turnsByKey, setTurnsByKeyRaw] = useState<Record<string, ActiveChatTurn>>(
     {}
+  );
+  const turnsByKeyRef = useRef<Record<string, ActiveChatTurn>>({});
+  const setTurnsByKey = useCallback(
+    (
+      updater:
+        | Record<string, ActiveChatTurn>
+        | ((prev: Record<string, ActiveChatTurn>) => Record<string, ActiveChatTurn>)
+    ) => {
+      const next =
+        typeof updater === "function"
+          ? updater(turnsByKeyRef.current)
+          : updater;
+      turnsByKeyRef.current = next;
+      if (stateRef.current) {
+        stateRef.current.turnsByKey = next;
+      }
+      setTurnsByKeyRaw(next);
+    },
+    []
   );
 
   const [showNewChatModal, setShowNewChatModal] = useState(false);
@@ -196,10 +233,12 @@ export default function App() {
         .filter(
           (t) =>
             t.key.startsWith("draft:") &&
-            (!t.resolvedSessionId || !sessionIdSet.has(t.resolvedSessionId))
+            (!t.resolvedSessionId ||
+              (!sessionIdSet.has(t.resolvedSessionId) &&
+                !turnsByKey[t.resolvedSessionId]))
         )
         .sort((a, b) => b.startedAt - a.startedAt),
-    [allTurns, sessionIdSet]
+    [allTurns, sessionIdSet, turnsByKey]
   );
   const runningSessionIds = useMemo(() => {
     const s = new Set<string>();
@@ -590,6 +629,26 @@ export default function App() {
     notify,
   ]);
 
+  const finalizeDraftToSession = useCallback(
+    (oldKey: string, sessionId: string) => {
+      if (!oldKey || !sessionId || oldKey === sessionId) return;
+      const draftPref = composerPrefsRef.current[oldKey];
+      if (draftPref) {
+        composerPrefsRef.current[sessionId] = draftPref;
+        delete composerPrefsRef.current[oldKey];
+      }
+      setMigratedTerminalSession({ from: oldKey, to: sessionId });
+      setTerminalOpenBySession((prev) => {
+        if (!(oldKey in prev)) return prev;
+        const next = { ...prev, [sessionId]: prev[oldKey] };
+        delete next[oldKey];
+        return next;
+      });
+      setSelectedKey((cur) => (cur === oldKey ? sessionId : cur));
+    },
+    []
+  );
+
   const startChatTurn = useCallback(
     async (params: {
       source: CliSource;
@@ -600,10 +659,44 @@ export default function App() {
       executionMode: ExecutionMode;
       reasoningEffort: ReasoningEffort;
       prompt: string;
+      migrateFromTerminalKey?: string;
+      baseMessageCount?: number | null;
     }) => {
       const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const turnKey = params.targetSessionId ?? `draft:${runId}`;
       const normalizedModel = params.model?.trim() ?? "";
+
+      // If starting from compose or continuing a draft session that just resolved,
+      // migrate terminal tabs/open-state & clean up any orphaned draft entry right away.
+      if (
+        params.migrateFromTerminalKey &&
+        params.migrateFromTerminalKey !== turnKey
+      ) {
+        finalizeDraftToSession(params.migrateFromTerminalKey, turnKey);
+      }
+      if (params.targetSessionId) {
+        const curSelected = stateRef.current.selectedKey;
+        const draftKeysToClean = Object.entries(turnsByKeyRef.current)
+          .filter(
+            ([k, t]) =>
+              k.startsWith("draft:") &&
+              (t.resolvedSessionId === params.targetSessionId ||
+                k === curSelected)
+          )
+          .map(([k]) => k);
+        if (draftKeysToClean.length > 0) {
+          for (const dk of draftKeysToClean) {
+            finalizeDraftToSession(dk, params.targetSessionId);
+          }
+          setTurnsByKey((prev) => {
+            const next = { ...prev };
+            for (const dk of draftKeysToClean) {
+              delete next[dk];
+            }
+            return next;
+          });
+        }
+      }
 
       // Persist chosen model/effort/mode immediately so the new conversation composer inherits them
       composerPrefsRef.current[turnKey] = {
@@ -624,6 +717,13 @@ export default function App() {
       if (!params.targetSessionId) {
         setDetail(null);
       }
+
+      const baseMessageCount =
+        params.baseMessageCount !== undefined
+          ? params.baseMessageCount
+          : params.targetSessionId === null
+          ? 0
+          : null;
 
       const newTurn: ActiveChatTurn = {
         key: turnKey,
@@ -649,6 +749,7 @@ export default function App() {
         status: "running",
         error: null,
         resolvedSessionId: params.targetSessionId,
+        baseMessageCount,
       };
 
       setTurnsByKey((prev) => ({ ...prev, [turnKey]: newTurn }));
@@ -683,7 +784,7 @@ export default function App() {
         });
       }
     },
-    []
+    [finalizeDraftToSession, setTurnsByKey]
   );
 
   const handleSendFollowUp = useCallback(
@@ -698,6 +799,7 @@ export default function App() {
           executionMode,
           reasoningEffort,
           prompt,
+          baseMessageCount: detail.messages.length,
         });
         return;
       }
@@ -725,6 +827,7 @@ export default function App() {
     (prompt: string) => {
       if (!composeTarget) return;
       const target = composeTarget;
+      const composeKey = `compose:${target.source}:${target.workspacePath}`;
       setComposeTarget(null);
       void startChatTurn({
         source: target.source,
@@ -735,6 +838,7 @@ export default function App() {
         executionMode,
         reasoningEffort,
         prompt,
+        migrateFromTerminalKey: composeKey,
       });
     },
     [composeTarget, selectedModel, executionMode, reasoningEffort, startChatTurn]
@@ -898,6 +1002,13 @@ export default function App() {
         executionMode: turn.executionMode,
         reasoningEffort: turn.reasoningEffort,
         prompt: turn.prompt,
+        baseMessageCount:
+          turn.baseMessageCount ??
+          (turn.targetSessionId && detail?.summary.id === turn.targetSessionId
+            ? detail.messages.length
+            : turn.targetSessionId === null
+            ? 0
+            : null),
       });
     },
     [detail, startChatTurn]
@@ -1111,7 +1222,7 @@ export default function App() {
       }
 
       const completedToClean: { oldKey: string; sessionId: string }[] = [];
-      for (const t of Object.values(cur.turnsByKey)) {
+      for (const t of Object.values(turnsByKeyRef.current)) {
         if (
           t.status === "done" &&
           t.resolvedSessionId &&
@@ -1125,40 +1236,70 @@ export default function App() {
       }
 
       if (completedToClean.length > 0) {
-        setTurnsByKey((prev) => {
-          const next = { ...prev };
-          for (const item of completedToClean) {
-            delete next[item.oldKey];
-          }
-          return next;
-        });
+        const selectedCompleted = completedToClean.filter(
+          (item) =>
+            cur.selectedKey === item.oldKey ||
+            cur.selectedKey === item.sessionId
+        );
+        const backgroundCompleted = completedToClean.filter(
+          (item) =>
+            cur.selectedKey !== item.oldKey &&
+            cur.selectedKey !== item.sessionId
+        );
 
-        for (const item of completedToClean) {
-          if (item.oldKey !== item.sessionId) {
-            const draftPref = composerPrefsRef.current[item.oldKey];
-            if (draftPref) {
-              composerPrefsRef.current[item.sessionId] = draftPref;
-              delete composerPrefsRef.current[item.oldKey];
-            }
-            setMigratedTerminalSession({ from: item.oldKey, to: item.sessionId });
-            setTerminalOpenBySession((prev) => {
-              if (!(item.oldKey in prev)) return prev;
-              const next = { ...prev, [item.sessionId]: prev[item.oldKey] };
+        if (backgroundCompleted.length > 0) {
+          setTurnsByKey((prev) => {
+            const next = { ...prev };
+            for (const item of backgroundCompleted) {
               delete next[item.oldKey];
-              return next;
+            }
+            return next;
+          });
+          for (const item of backgroundCompleted) {
+            if (item.oldKey !== item.sessionId) {
+              finalizeDraftToSession(item.oldKey, item.sessionId);
+            }
+          }
+        }
+
+        for (const item of selectedCompleted) {
+          void api
+            .getSessionDetail(item.sessionId)
+            .then((d) => {
+              setTurnsByKey((prev) => {
+                if (!(item.oldKey in prev)) return prev;
+                const next = { ...prev };
+                delete next[item.oldKey];
+                return next;
+              });
+              if (item.oldKey !== item.sessionId) {
+                finalizeDraftToSession(item.oldKey, item.sessionId);
+              }
+              const latest = stateRef.current;
+              if (
+                latest.selectedKey === item.oldKey ||
+                latest.selectedKey === item.sessionId
+              ) {
+                setSelectedKey(item.sessionId);
+                setDetail(d);
+              }
+            })
+            .catch(() => {
+              // Leave the completed turn for trySyncCompleted retries
             });
-          }
-          if (cur.selectedKey === item.oldKey || cur.selectedKey === item.sessionId) {
-            setSelectedKey(item.sessionId);
-            void api.getSessionDetail(item.sessionId).then(setDetail);
-          }
         }
         return;
       }
 
+      const hasActiveTurnOnSelected = Object.values(turnsByKeyRef.current).some(
+        (t) =>
+          (t.status === "running" || t.status === "done") &&
+          (t.key === cur.selectedKey || t.resolvedSessionId === cur.selectedKey)
+      );
       if (
         cur.selectedKey &&
         !cur.selectedKey.startsWith("draft:") &&
+        !hasActiveTurnOnSelected &&
         report.updatedSessionIds.includes(cur.selectedKey)
       ) {
         void api.getSessionDetail(cur.selectedKey).then(setDetail);
@@ -1333,6 +1474,23 @@ export default function App() {
             };
             break;
           }
+          case "thinking_replace": {
+            const hadThinking = t.thinking.length > 0;
+            updated = {
+              ...t,
+              thinking: ev.text,
+              phase: t.text ? t.phase : "thinking",
+              lastActivityAt: now,
+              runtimeLogs: hadThinking
+                ? t.runtimeLogs
+                : appendLog(t.runtimeLogs, {
+                    id: "thinking-start",
+                    kind: "thinking",
+                    label: "Thinking…",
+                  }),
+            };
+            break;
+          }
           case "tool_activity": {
             const toolStatus = ev.status ?? "running";
             const callId =
@@ -1461,31 +1619,67 @@ export default function App() {
 
         if (!ev.error && resolvedSid) {
           const sid = resolvedSid;
-          setTimeout(() => {
-            void api
-              .getSessionDetail(sid)
-              .then((d) => {
-                setTurnsByKey((prev) => {
-                  const next = { ...prev };
-                  for (const [k, t] of Object.entries(prev)) {
-                    if (t.runId === ev.runId && t.status === "done") {
-                      delete next[k];
-                    }
+          const baseCount = origTurn?.baseMessageCount ?? null;
+          const retryDelays = [250, 700, 1600, 3000];
+          const trySyncCompleted = (attempt: number) => {
+            setTimeout(() => {
+              // If already cleaned up by sessions-updated watcher, skip
+              const stillExists = Object.values(turnsByKeyRef.current).some(
+                (t) => t.runId === ev.runId
+              );
+              if (!stillExists && attempt > 0) return;
+              void api
+                .getSessionDetail(sid)
+                .then((d) => {
+                  const activeStillExists = Object.values(
+                    turnsByKeyRef.current
+                  ).some((t) => t.runId === ev.runId);
+                  if (!activeStillExists) return;
+                  if (
+                    attempt + 1 < retryDelays.length &&
+                    ((baseCount !== null && d.messages.length <= baseCount) ||
+                      d.messages.length === 0)
+                  ) {
+                    trySyncCompleted(attempt + 1);
+                    return;
                   }
-                  return next;
+                  setTurnsByKey((prev) => {
+                    const next = { ...prev };
+                    for (const [k, t] of Object.entries(prev)) {
+                      if (t.runId === ev.runId && t.status === "done") {
+                        delete next[k];
+                      }
+                    }
+                    return next;
+                  });
+                  if (origTurnKey && origTurnKey !== sid) {
+                    finalizeDraftToSession(origTurnKey, sid);
+                  }
+                  const latest = stateRef.current;
+                  if (
+                    latest.selectedKey === sid ||
+                    (origTurnKey && latest.selectedKey === origTurnKey) ||
+                    latest.selectedKey === `draft:${ev.runId}`
+                  ) {
+                    setSelectedKey(sid);
+                    setDetail(d);
+                  }
+                  void loadSessions(
+                    latest.selectedSource,
+                    latest.selectedWorkspace,
+                    latest.search,
+                    latest.pinnedOnly,
+                    latest.archivedOnly
+                  );
+                })
+                .catch(() => {
+                  if (attempt + 1 < retryDelays.length) {
+                    trySyncCompleted(attempt + 1);
+                  }
                 });
-                const latest = stateRef.current;
-                if (
-                  latest.selectedKey === sid ||
-                  (origTurnKey && latest.selectedKey === origTurnKey) ||
-                  latest.selectedKey === `draft:${ev.runId}`
-                ) {
-                  setSelectedKey(sid);
-                  setDetail(d);
-                }
-              })
-              .catch(() => {});
-          }, 550);
+            }, retryDelays[attempt]);
+          };
+          trySyncCompleted(0);
         }
       }
     });
@@ -1497,7 +1691,14 @@ export default function App() {
       void unlistenNotification.then((fn) => fn());
       void unlistenChat.then((fn) => fn());
     };
-  }, [loadSessions, loadStats, notify, refreshTraySummary]);
+  }, [
+    loadSessions,
+    loadStats,
+    notify,
+    refreshTraySummary,
+    finalizeDraftToSession,
+    setTurnsByKey,
+  ]);
 
   useEffect(() => {
     void api
@@ -1589,8 +1790,10 @@ export default function App() {
 
   const activeTerminalSessionKey =
     detail?.summary.id ??
+    (selectedKey && !selectedKey.startsWith("draft:") ? selectedKey : null) ??
     currentTurn?.resolvedSessionId ??
     currentTurn?.key ??
+    selectedKey ??
     (composeTarget
       ? `compose:${composeTarget.source}:${composeTarget.workspacePath}`
       : "workspace:default");
@@ -1620,30 +1823,50 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "`") {
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.code === "Backquote" || e.key === "`")
+      ) {
         e.preventDefault();
-        toggleActiveTerminal();
+        if (stateRef.current.activeTab !== "sessions") {
+          setActiveTab("sessions");
+          setActiveTerminalOpen(true);
+        } else {
+          toggleActiveTerminal();
+        }
         return;
       }
-      if (!(e.metaKey || e.ctrlKey)) return;
+      const mod = isMac
+        ? e.metaKey && !e.ctrlKey && !e.altKey
+        : e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!mod) return;
+      const code = e.code;
       const key = e.key.toLowerCase();
-      if (key === "j" && !e.shiftKey) {
+      if ((code === "KeyJ" || key === "j") && !e.shiftKey) {
         e.preventDefault();
-        toggleActiveTerminal();
-      } else if (key === "b" && e.shiftKey) {
+        if (stateRef.current.activeTab !== "sessions") {
+          setActiveTab("sessions");
+          setActiveTerminalOpen(true);
+        } else {
+          toggleActiveTerminal();
+        }
+      } else if ((code === "KeyB" || key === "b") && e.shiftKey) {
         e.preventDefault();
         setSettings((prev) => ({
           ...prev,
           sessionListCollapsed: !prev.sessionListCollapsed,
         }));
-      } else if (key === "b" && !e.shiftKey) {
+      } else if ((code === "KeyB" || key === "b") && !e.shiftKey) {
         e.preventDefault();
         setSettings((prev) => ({
           ...prev,
           sidebarCollapsed: !prev.sidebarCollapsed,
         }));
-      } else if (key === "k") {
+      } else if (code === "KeyK" || key === "k") {
         setSettings((prev) =>
           prev.sessionListCollapsed
             ? { ...prev, sessionListCollapsed: false }
@@ -1651,9 +1874,9 @@ export default function App() {
         );
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleActiveTerminal]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [toggleActiveTerminal, setActiveTerminalOpen]);
 
   const activeTerminalWorkspace =
     detail?.summary.workspacePath ??
@@ -1729,190 +1952,195 @@ export default function App() {
         />
       </CollapsiblePanel>
 
-      {activeTab === "sessions" ? (
-        <>
-          <CollapsiblePanel
-            collapsed={settings.sessionListCollapsed}
+      {/* Keep sessions pane (and TerminalPanel PTYs) persistently mounted across tab switches */}
+      <div
+        className={
+          activeTab === "sessions"
+            ? "flex h-full min-w-0 flex-1 overflow-hidden"
+            : "hidden"
+        }
+      >
+        <CollapsiblePanel
+          collapsed={settings.sessionListCollapsed}
+          width={settings.sessionListWidth}
+          animating={layoutAnimating}
+        >
+          <SessionList
             width={settings.sessionListWidth}
-            animating={layoutAnimating}
-          >
-              <SessionList
-                width={settings.sessionListWidth}
-                sidebarCollapsed={settings.sidebarCollapsed}
-                sessions={sessions}
-                draftTurns={draftTurns}
-                runningSessionIds={runningSessionIds}
-                selectedKey={selectedKey}
-                activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
-                selectedSource={selectedSource}
-                selectedWorkspace={selectedWorkspace}
-                archivedOnly={archivedOnly}
-                isComposingNew={composeTarget !== null}
-                search={search}
-                loading={loadingList}
-                onSearchChange={setSearch}
-                onSelect={(key) => {
-                  setComposeTarget(null);
-                  setSelectedKey(key);
-                }}
-                onQuickNewChat={handleQuickNewChat}
-                onTogglePin={(id) => void handleTogglePin(id)}
-                onToggleArchive={(id) => void handleToggleArchive(id)}
-                onRequestDelete={(session) => setDeleteTarget(session)}
-                onExitArchived={() => setArchivedOnly(false)}
-                onDismissTurn={handleDismissTurn}
-                onExpandSidebar={() =>
-                  setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
-                }
-                onCollapse={() =>
-                  setSettings((prev) => ({
-                    ...prev,
-                    sessionListCollapsed: true,
-                  }))
-                }
-              />
-          </CollapsiblePanel>
-          {!settings.sessionListCollapsed && (
-            <>
-              <ResizeHandle
-                title={translate(settings.locale, "layout.resizeTooltip")}
-                onDragStart={() => {
-                  sessionListDragStartRef.current = settings.sessionListWidth;
-                }}
-                onDragMove={(dx) => {
-                  const next = Math.round(
-                    Math.max(
-                      200,
-                      Math.min(540, sessionListDragStartRef.current + dx)
-                    )
-                  );
-                  setSettings((prev) =>
-                    prev.sessionListWidth === next
-                      ? prev
-                      : { ...prev, sessionListWidth: next }
-                  );
-                }}
-                onReset={() =>
-                  setSettings((prev) => ({ ...prev, sessionListWidth: 300 }))
-                }
-              />
-            </>
-          )}
+            sidebarCollapsed={settings.sidebarCollapsed}
+            sessions={sessions}
+            draftTurns={draftTurns}
+            runningSessionIds={runningSessionIds}
+            selectedKey={selectedKey}
+            activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
+            selectedSource={selectedSource}
+            selectedWorkspace={selectedWorkspace}
+            archivedOnly={archivedOnly}
+            isComposingNew={composeTarget !== null}
+            search={search}
+            loading={loadingList}
+            onSearchChange={setSearch}
+            onSelect={(key) => {
+              setComposeTarget(null);
+              setSelectedKey(key);
+            }}
+            onQuickNewChat={handleQuickNewChat}
+            onTogglePin={(id) => void handleTogglePin(id)}
+            onToggleArchive={(id) => void handleToggleArchive(id)}
+            onRequestDelete={(session) => setDeleteTarget(session)}
+            onExitArchived={() => setArchivedOnly(false)}
+            onDismissTurn={handleDismissTurn}
+            onExpandSidebar={() =>
+              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+            }
+            onCollapse={() =>
+              setSettings((prev) => ({
+                ...prev,
+                sessionListCollapsed: true,
+              }))
+            }
+          />
+        </CollapsiblePanel>
+        {!settings.sessionListCollapsed && (
+          <ResizeHandle
+            title={translate(settings.locale, "layout.resizeTooltip")}
+            onDragStart={() => {
+              sessionListDragStartRef.current = settings.sessionListWidth;
+            }}
+            onDragMove={(dx) => {
+              const next = Math.round(
+                Math.max(
+                  200,
+                  Math.min(540, sessionListDragStartRef.current + dx)
+                )
+              );
+              setSettings((prev) =>
+                prev.sessionListWidth === next
+                  ? prev
+                  : { ...prev, sessionListWidth: next }
+              );
+            }}
+            onReset={() =>
+              setSettings((prev) => ({ ...prev, sessionListWidth: 300 }))
+            }
+          />
+        )}
 
-          <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-            <ConversationView
-              detail={detail}
-              activeTurn={currentTurn}
-              composeTarget={composeTarget}
-              loading={loadingDetail}
-              sidebarCollapsed={settings.sidebarCollapsed}
-              sessionListCollapsed={settings.sessionListCollapsed}
-              onExpandSidebar={() =>
-                setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+        <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          <ConversationView
+            detail={detail}
+            activeTurn={currentTurn}
+            composeTarget={composeTarget}
+            loading={loadingDetail}
+            sidebarCollapsed={settings.sidebarCollapsed}
+            sessionListCollapsed={settings.sessionListCollapsed}
+            onExpandSidebar={() =>
+              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+            }
+            onExpandSessionList={() =>
+              setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
+            }
+            selectedModel={selectedModel}
+            executionMode={executionMode}
+            reasoningEffort={reasoningEffort}
+            terminalOpen={activeTerminalOpen}
+            terminalTabCount={activeTerminalStats.total}
+            terminalRunningCount={activeTerminalStats.running}
+            onToggleTerminal={toggleActiveTerminal}
+            promptTemplates={settings.promptTemplates}
+            drawerMaxWidth={drawerMaxWidth}
+            drawerWidth={settings.drawerWidth}
+            drawerPreviewWidth={settings.drawerPreviewWidth}
+            drawerTreeWidth={settings.drawerTreeWidth}
+            onChangeDrawerWidth={(w) =>
+              setSettings((prev) =>
+                prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
+              )
+            }
+            onChangeDrawerPreviewWidth={(w) =>
+              setSettings((prev) =>
+                prev.drawerPreviewWidth === w
+                  ? prev
+                  : { ...prev, drawerPreviewWidth: w }
+              )
+            }
+            onChangeDrawerTreeWidth={(w) =>
+              setSettings((prev) =>
+                prev.drawerTreeWidth === w
+                  ? prev
+                  : { ...prev, drawerTreeWidth: w }
+              )
+            }
+            onChangeModel={(model) => {
+              setSelectedModel(model);
+              if (selectedKey) {
+                const prev = composerPrefsRef.current[selectedKey];
+                composerPrefsRef.current[selectedKey] = {
+                  model,
+                  reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                  executionMode: prev?.executionMode ?? executionMode,
+                };
               }
-              onExpandSessionList={() =>
-                setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
+            }}
+            onChangeMode={(mode) => {
+              setExecutionMode(mode);
+              if (selectedKey) {
+                const prev = composerPrefsRef.current[selectedKey];
+                composerPrefsRef.current[selectedKey] = {
+                  model: prev?.model ?? selectedModel,
+                  reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                  executionMode: mode,
+                };
               }
-              selectedModel={selectedModel}
-              executionMode={executionMode}
-              reasoningEffort={reasoningEffort}
-              terminalOpen={activeTerminalOpen}
-              terminalTabCount={activeTerminalStats.total}
-              terminalRunningCount={activeTerminalStats.running}
-              onToggleTerminal={toggleActiveTerminal}
-              promptTemplates={settings.promptTemplates}
-              drawerMaxWidth={drawerMaxWidth}
-              drawerWidth={settings.drawerWidth}
-              drawerPreviewWidth={settings.drawerPreviewWidth}
-              drawerTreeWidth={settings.drawerTreeWidth}
-              onChangeDrawerWidth={(w) =>
-                setSettings((prev) =>
-                  prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
-                )
+            }}
+            onChangeEffort={(effort) => {
+              setReasoningEffort(effort);
+              if (selectedKey) {
+                const prev = composerPrefsRef.current[selectedKey];
+                composerPrefsRef.current[selectedKey] = {
+                  model: prev?.model ?? selectedModel,
+                  reasoningEffort: effort,
+                  executionMode: prev?.executionMode ?? executionMode,
+                };
               }
-              onChangeDrawerPreviewWidth={(w) =>
-                setSettings((prev) =>
-                  prev.drawerPreviewWidth === w
-                    ? prev
-                    : { ...prev, drawerPreviewWidth: w }
-                )
-              }
-              onChangeDrawerTreeWidth={(w) =>
-                setSettings((prev) =>
-                  prev.drawerTreeWidth === w
-                    ? prev
-                    : { ...prev, drawerTreeWidth: w }
-                )
-              }
-              onChangeModel={(model) => {
-                setSelectedModel(model);
-                if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
-                    model,
-                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
-                    executionMode: prev?.executionMode ?? executionMode,
-                  };
-                }
-              }}
-              onChangeMode={(mode) => {
-                setExecutionMode(mode);
-                if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
-                    model: prev?.model ?? selectedModel,
-                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
-                    executionMode: mode,
-                  };
-                }
-              }}
-              onChangeEffort={(effort) => {
-                setReasoningEffort(effort);
-                if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
-                    model: prev?.model ?? selectedModel,
-                    reasoningEffort: effort,
-                    executionMode: prev?.executionMode ?? executionMode,
-                  };
-                }
-              }}
-              onSendFollowUp={handleSendFollowUp}
-              onStartComposedChat={handleStartComposedChat}
-              onCancelTurn={(id) => void handleCancelTurn(id)}
-              onRetryTurn={handleRetryTurn}
-              onDismissTurn={handleDismissTurn}
-              onTogglePin={(id) => void handleTogglePin(id)}
-              onToggleArchive={(id) => void handleToggleArchive(id)}
-              onRequestDelete={(session) => setDeleteTarget(session)}
-              onOpenNewChat={() => setShowNewChatModal(true)}
-              onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
-              onNotify={notify}
-            />
+            }}
+            onSendFollowUp={handleSendFollowUp}
+            onStartComposedChat={handleStartComposedChat}
+            onCancelTurn={(id) => void handleCancelTurn(id)}
+            onRetryTurn={handleRetryTurn}
+            onDismissTurn={handleDismissTurn}
+            onTogglePin={(id) => void handleTogglePin(id)}
+            onToggleArchive={(id) => void handleToggleArchive(id)}
+            onRequestDelete={(session) => setDeleteTarget(session)}
+            onOpenNewChat={() => setShowNewChatModal(true)}
+            onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
+            onNotify={notify}
+          />
 
-            <TerminalPanel
-              sessionKey={activeTerminalSessionKey}
-              open={activeTerminalOpen}
-              height={settings.terminalHeight}
-              workspacePath={activeTerminalWorkspace}
-              effectiveTheme={effectiveTheme}
-              deletedSessionId={deletedTerminalSessionId}
-              migratedSession={migratedTerminalSession}
-              onChangeHeight={(h) =>
-                setSettings((prev) =>
-                  prev.terminalHeight === h
-                    ? prev
-                    : { ...prev, terminalHeight: h }
-                )
-              }
-              onExpand={() => setActiveTerminalOpen(true)}
-              onCollapse={() => setActiveTerminalOpen(false)}
-              onStatsChange={setTerminalStatsBySession}
-              onNotify={notify}
-            />
-          </div>
-        </>
-      ) : (
+          <TerminalPanel
+            sessionKey={activeTerminalSessionKey}
+            open={activeTerminalOpen}
+            height={settings.terminalHeight}
+            workspacePath={activeTerminalWorkspace}
+            effectiveTheme={effectiveTheme}
+            deletedSessionId={deletedTerminalSessionId}
+            migratedSession={migratedTerminalSession}
+            onChangeHeight={(h) =>
+              setSettings((prev) =>
+                prev.terminalHeight === h
+                  ? prev
+                  : { ...prev, terminalHeight: h }
+              )
+            }
+            onExpand={() => setActiveTerminalOpen(true)}
+            onCollapse={() => setActiveTerminalOpen(false)}
+            onStatsChange={setTerminalStatsBySession}
+            onNotify={notify}
+          />
+        </div>
+      </div>
+
+      {activeTab === "analytics" && (
         <Suspense
           fallback={
             <main className="flex flex-1 items-center justify-center bg-zinc-950 text-xs text-zinc-500">

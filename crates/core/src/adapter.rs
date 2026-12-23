@@ -7,6 +7,7 @@ pub struct ParsedSession {
     pub summary: SessionSummary,
     pub searchable_text: String,
     pub turn_usages: Vec<TurnUsageRecord>,
+    pub forked_from_id: Option<String>,
 }
 
 pub trait CliAdapter: Send + Sync {

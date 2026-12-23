@@ -7,7 +7,7 @@ use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -163,9 +163,10 @@ impl AgyAdapter {
         let mut updated_at: Option<i64> = None;
         let mut first_user_text: Option<String> = None;
         let mut searchable_chunks: Vec<String> = Vec::new();
-        let mut total_usage = TokenUsage::default();
         let mut turn_usages: Vec<TurnUsageRecord> = Vec::new();
+        let mut turn_usage_index_by_key: HashMap<String, usize> = HashMap::new();
         let mut messages: Vec<SessionMessage> = Vec::new();
+        let mut msg_index_by_id: HashMap<String, usize> = HashMap::new();
         let mut message_count: usize = 0;
 
         for (line_idx, line_res) in reader.lines().enumerate() {
@@ -208,16 +209,34 @@ impl AgyAdapter {
                         first_user_text = Some(content.clone());
                     }
                     searchable_chunks.push(content.clone());
-                    message_count += 1;
-                    if include_messages {
-                        messages.push(SessionMessage {
-                            id: format!("agy-u-{step_idx}"),
-                            role: MessageRole::User,
-                            timestamp: ts,
-                            model: None,
-                            usage: None,
-                            blocks: vec![ContentBlock::Text { text: content }],
-                        });
+                    let msg_id = format!("agy-u-{step_idx}");
+                    if let Some(&existing_idx) = msg_index_by_id.get(&msg_id) {
+                        if include_messages {
+                            messages[existing_idx] = SessionMessage {
+                                id: msg_id,
+                                role: MessageRole::User,
+                                timestamp: ts,
+                                model: None,
+                                usage: None,
+                                blocks: vec![ContentBlock::Text { text: content }],
+                            };
+                        }
+                    } else {
+                        message_count += 1;
+                        if include_messages {
+                            let idx = messages.len();
+                            msg_index_by_id.insert(msg_id.clone(), idx);
+                            messages.push(SessionMessage {
+                                id: msg_id,
+                                role: MessageRole::User,
+                                timestamp: ts,
+                                model: None,
+                                usage: None,
+                                blocks: vec![ContentBlock::Text { text: content }],
+                            });
+                        } else {
+                            msg_index_by_id.insert(msg_id, 0);
+                        }
                     }
                 }
                 "PLANNER_RESPONSE" => {
@@ -246,14 +265,20 @@ impl AgyAdapter {
                         cache_write_tokens: 0,
                         reasoning_tokens: 0,
                     };
-                    total_usage.add_assign(&turn_usage);
                     if !turn_usage.is_zero() {
-                        turn_usages.push(TurnUsageRecord {
-                            turn_key: format!("agy-step-{step_idx}"),
+                        let turn_key = format!("agy-step-{step_idx}");
+                        let record = TurnUsageRecord {
+                            turn_key: turn_key.clone(),
                             timestamp: ts.unwrap_or(file_mtime),
                             model: model.clone(),
                             usage: turn_usage.clone(),
-                        });
+                        };
+                        if let Some(&u_idx) = turn_usage_index_by_key.get(&turn_key) {
+                            turn_usages[u_idx] = record;
+                        } else {
+                            turn_usage_index_by_key.insert(turn_key, turn_usages.len());
+                            turn_usages.push(record);
+                        }
                     }
 
                     let mut blocks = Vec::new();
@@ -292,20 +317,43 @@ impl AgyAdapter {
                     }
 
                     if !blocks.is_empty() {
-                        message_count += 1;
-                        if include_messages {
-                            messages.push(SessionMessage {
-                                id: format!("agy-a-{step_idx}"),
-                                role: MessageRole::Assistant,
-                                timestamp: ts,
-                                model,
-                                usage: if turn_usage.is_zero() {
-                                    None
-                                } else {
+                        let msg_id = format!("agy-a-{step_idx}");
+                        if let Some(&existing_idx) = msg_index_by_id.get(&msg_id) {
+                            if include_messages {
+                                let effective_usage = if !turn_usage.is_zero() {
                                     Some(turn_usage)
-                                },
-                                blocks,
-                            });
+                                } else {
+                                    messages[existing_idx].usage.clone()
+                                };
+                                messages[existing_idx] = SessionMessage {
+                                    id: msg_id,
+                                    role: MessageRole::Assistant,
+                                    timestamp: ts,
+                                    model,
+                                    usage: effective_usage,
+                                    blocks,
+                                };
+                            }
+                        } else {
+                            message_count += 1;
+                            if include_messages {
+                                let idx = messages.len();
+                                msg_index_by_id.insert(msg_id.clone(), idx);
+                                messages.push(SessionMessage {
+                                    id: msg_id,
+                                    role: MessageRole::Assistant,
+                                    timestamp: ts,
+                                    model,
+                                    usage: if turn_usage.is_zero() {
+                                        None
+                                    } else {
+                                        Some(turn_usage)
+                                    },
+                                    blocks,
+                                });
+                            } else {
+                                msg_index_by_id.insert(msg_id, 0);
+                            }
                         }
                     }
                 }
@@ -317,8 +365,9 @@ impl AgyAdapter {
                         .to_string();
                     if !content.trim().is_empty() {
                         let exit_code = val.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
-                        messages.push(SessionMessage {
-                            id: format!("agy-t-{step_idx}"),
+                        let msg_id = format!("agy-t-{step_idx}");
+                        let new_msg = SessionMessage {
+                            id: msg_id.clone(),
                             role: MessageRole::Tool,
                             timestamp: ts,
                             model: None,
@@ -328,11 +377,23 @@ impl AgyAdapter {
                                 output: content,
                                 is_error: exit_code != 0,
                             }],
-                        });
+                        };
+                        if let Some(&existing_idx) = msg_index_by_id.get(&msg_id) {
+                            messages[existing_idx] = new_msg;
+                        } else {
+                            let idx = messages.len();
+                            msg_index_by_id.insert(msg_id, idx);
+                            messages.push(new_msg);
+                        }
                     }
                 }
                 _ => {}
             }
+        }
+
+        let mut total_usage = TokenUsage::default();
+        for rec in &turn_usages {
+            total_usage.add_assign(&rec.usage);
         }
 
         if message_count == 0 {
@@ -376,6 +437,7 @@ impl AgyAdapter {
                 summary,
                 searchable_text: searchable_chunks.join("\n"),
                 turn_usages,
+                forked_from_id: None,
             },
             messages,
         )))
@@ -670,5 +732,35 @@ mod tests {
         );
         let found = adapter.discover_session_files().unwrap();
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn deduplicates_repeated_agy_step_indices_and_usage() {
+        let tmp = TempDir::new().unwrap();
+        let logs = tmp.path().join("brain/conv-dup/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let file = logs.join("transcript.jsonl");
+        let mut f = File::create(&file).unwrap();
+
+        writeln!(f, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-18T11:22:36Z","content":"First prompt"}}"#).unwrap();
+        writeln!(f, r#"{{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-18T11:22:37Z","content":"Edited prompt"}}"#).unwrap();
+        writeln!(f, r#"{{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-18T11:22:40Z","model":"gemini-4","input_tokens":100,"output_tokens":20,"content":"Draft answer"}}"#).unwrap();
+        writeln!(f, r#"{{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-18T11:22:42Z","model":"gemini-4","input_tokens":150,"output_tokens":40,"content":"Final answer"}}"#).unwrap();
+        writeln!(f, r#"{{"step_index":2,"type":"GENERIC","created_at":"2026-12-18T11:22:43Z","exit_code":0,"content":"old output"}}"#).unwrap();
+        writeln!(f, r#"{{"step_index":2,"type":"GENERIC","created_at":"2026-12-18T11:22:44Z","exit_code":0,"content":"new output"}}"#).unwrap();
+
+        let adapter = AgyAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&file).unwrap().unwrap();
+        assert_eq!(parsed.summary.message_count, 2);
+        assert_eq!(parsed.summary.usage.input_tokens, 150);
+        assert_eq!(parsed.summary.usage.output_tokens, 40);
+
+        let msgs = adapter.parse_messages(&file).unwrap();
+        assert_eq!(msgs.len(), 3);
+        let ids: BTreeSet<_> = msgs.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Edited prompt"));
+        assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "Final answer"));
+        assert!(matches!(&msgs[2].blocks[0], ContentBlock::ToolResult { output, .. } if output == "new output"));
     }
 }

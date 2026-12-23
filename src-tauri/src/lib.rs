@@ -6,7 +6,7 @@ mod tray;
 mod updater;
 mod watcher;
 
-use git::GitStatusReport;
+use git::{GitScopeFilesReport, GitStatusReport};
 use macos::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
@@ -654,6 +654,44 @@ async fn git_diff_file(
 }
 
 #[tauri::command]
+async fn git_staged_files(workspace_path: String) -> Result<GitScopeFilesReport, String> {
+    tokio::task::spawn_blocking(move || git::git_staged_files(&workspace_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_commit_files(
+    workspace_path: String,
+    commit_hash: String,
+) -> Result<GitScopeFilesReport, String> {
+    tokio::task::spawn_blocking(move || git::git_commit_files(&workspace_path, &commit_hash))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_diff_file_scoped(
+    workspace_path: String,
+    file_path: String,
+    scope: String,
+    commit_hash: Option<String>,
+    is_untracked: bool,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        git::git_diff_file_scoped(
+            &workspace_path,
+            &file_path,
+            &scope,
+            commit_hash.as_deref(),
+            is_untracked,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn git_commit(
     workspace_path: String,
     message: String,
@@ -986,6 +1024,9 @@ pub fn run() {
             set_autostart,
             git_status,
             git_diff_file,
+            git_staged_files,
+            git_commit_files,
+            git_diff_file_scoped,
             git_commit,
             git_pull,
             git_push,

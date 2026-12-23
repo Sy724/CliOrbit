@@ -9,6 +9,7 @@ import type {
   DirEntryItem,
   ExecutionMode,
   FilePreview,
+  GitScopeFilesReport,
   GitStatusReport,
   HandoffDraft,
   ReasoningEffort,
@@ -99,6 +100,27 @@ export const api = {
     invoke<GitStatusReport>("git_status", { workspacePath }),
   gitDiffFile: (workspacePath: string, filePath: string, isUntracked: boolean) =>
     invoke<string>("git_diff_file", { workspacePath, filePath, isUntracked }),
+  gitStagedFiles: (workspacePath: string) =>
+    invoke<GitScopeFilesReport>("git_staged_files", { workspacePath }),
+  gitCommitFiles: (workspacePath: string, commitHash: string) =>
+    invoke<GitScopeFilesReport>("git_commit_files", {
+      workspacePath,
+      commitHash,
+    }),
+  gitDiffFileScoped: (
+    workspacePath: string,
+    filePath: string,
+    scope: "uncommitted" | "staged" | "commit",
+    commitHash: string | null,
+    isUntracked: boolean
+  ) =>
+    invoke<string>("git_diff_file_scoped", {
+      workspacePath,
+      filePath,
+      scope,
+      commitHash,
+      isUntracked,
+    }),
   gitCommit: (workspacePath: string, message: string, stageAll: boolean) =>
     invoke<string>("git_commit", { workspacePath, message, stageAll }),
   gitPull: (workspacePath: string) =>

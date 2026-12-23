@@ -639,3 +639,32 @@ export function splitPlainLineWithMatches(
   }
   return segments;
 }
+
+/**
+ * Split single-pass highlight.js HTML into per-line balanced HTML strings,
+ * closing open <span> tags at line end and reopening them on the next line.
+ */
+export function splitHighlightedHtmlByLine(html: string): string[] {
+  const rawLines = html.split("\n");
+  const result: string[] = new Array(rawLines.length);
+  const openTags: string[] = [];
+  const tagRegex = /<\/?span\b[^>]*>/g;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    const prefix = openTags.join("");
+    tagRegex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = tagRegex.exec(line)) !== null) {
+      if (m[0].startsWith("</")) {
+        openTags.pop();
+      } else {
+        openTags.push(m[0]);
+      }
+    }
+    const suffix = openTags.length > 0 ? "</span>".repeat(openTags.length) : "";
+    result[i] = prefix + line + suffix;
+  }
+
+  return result;
+}

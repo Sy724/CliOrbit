@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Activity,
@@ -11,11 +20,12 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
-  FileCode2,
   FileDiff,
   GitBranch,
   List,
+  ListFilter,
   PanelLeftOpen,
+  PanelRight,
   Pin,
   Plus,
   Terminal,
@@ -36,8 +46,10 @@ import type {
   CliSource,
   ContentBlock,
   ExecutionMode,
+  GitStatusReport,
   PromptTemplate,
   ReasoningEffort,
+  RightPanelMode,
   SessionDetail,
   SessionMessage,
   SessionSummary,
@@ -48,12 +60,9 @@ import {
   type FilePreviewTarget,
 } from "./MarkdownRenderer";
 import { StreamingTurnCard } from "./StreamingTurnCard";
+import { SummaryCard } from "./SummaryCard";
 import { TurnMinimap, type TurnNode } from "./TurnMinimap";
-import { WorkspaceDrawer, type DrawerTab } from "./WorkspaceDrawer";
-import {
-  analyzeConversationTurns,
-  inferProjectRoot,
-} from "../turnChanges";
+import type { ConversationTurn } from "../turnChanges";
 import { handleTitlebarMouseDown } from "../windowDrag";
 
 interface ConversationViewProps {
@@ -68,18 +77,23 @@ interface ConversationViewProps {
   selectedModel: string;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
-  terminalOpen: boolean;
-  terminalTabCount: number;
-  terminalRunningCount: number;
-  onToggleTerminal: () => void;
   promptTemplates: PromptTemplate[];
-  drawerMaxWidth: number;
-  drawerWidth: number;
-  drawerPreviewWidth: number;
-  drawerTreeWidth: number;
-  onChangeDrawerWidth: (width: number) => void;
-  onChangeDrawerPreviewWidth: (width: number) => void;
-  onChangeDrawerTreeWidth: (width: number) => void;
+  rightPanelMode: RightPanelMode;
+  summaryPopoverOpen: boolean;
+  gitInfo: GitStatusReport | null;
+  loadingGit: boolean;
+  inferredProjectRoot: string | null;
+  conversationTurns: ConversationTurn[];
+  selectedTurnNumber: number | null;
+  onSelectTurnNumber: (turnNumber: number | null) => void;
+  onToggleSummary: () => void;
+  onOpenSummaryPopover: () => void;
+  onCloseSummaryPopover: () => void;
+  onToggleTabs: () => void;
+  onOpenChangesTab: () => void;
+  onOpenFileInDrawer: (target: FilePreviewTarget) => void;
+  onOpenTurnChanges: (turnNumber: number) => void;
+  onRefreshGit: () => void;
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
@@ -108,18 +122,23 @@ export function ConversationView({
   selectedModel,
   executionMode,
   reasoningEffort,
-  terminalOpen,
-  terminalTabCount,
-  terminalRunningCount,
-  onToggleTerminal,
   promptTemplates,
-  drawerMaxWidth,
-  drawerWidth,
-  drawerPreviewWidth,
-  drawerTreeWidth,
-  onChangeDrawerWidth,
-  onChangeDrawerPreviewWidth,
-  onChangeDrawerTreeWidth,
+  rightPanelMode,
+  summaryPopoverOpen,
+  gitInfo,
+  loadingGit,
+  inferredProjectRoot,
+  conversationTurns,
+  selectedTurnNumber,
+  onSelectTurnNumber,
+  onToggleSummary,
+  onOpenSummaryPopover,
+  onCloseSummaryPopover,
+  onToggleTabs,
+  onOpenChangesTab,
+  onOpenFileInDrawer,
+  onOpenTurnChanges,
+  onRefreshGit,
   onChangeModel,
   onChangeMode,
   onChangeEffort,
@@ -137,19 +156,19 @@ export function ConversationView({
 }: ConversationViewProps) {
   const { t } = useI18n();
   const [showTools, setShowTools] = useState(false);
+  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
+  const titleMenuRef = useRef<HTMLDivElement>(null);
+  const summaryBtnRef = useRef<HTMLButtonElement>(null);
+  const summaryPortalRef = useRef<HTMLDivElement>(null);
+  const summaryLeaveTimerRef = useRef<number | null>(null);
+  const summarySubViewActiveRef = useRef(false);
+  const [summaryPopoverPos, setSummaryPopoverPos] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
 
-  // Right utility drawer (Files / Git) & inline file preview target
-  const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
-  const [focusTurnChangesTick, setFocusTurnChangesTick] = useState(0);
-  const [previewTarget, setPreviewTarget] = useState<FilePreviewTarget | null>(
-    null
-  );
-
-  // Temporarily highlighted message & selected turn for right drawer "本会话改动"
+  // Temporarily highlighted message
   const [jumpedIndex, setJumpedIndex] = useState<number | null>(null);
-  const [selectedTurnNumber, setSelectedTurnNumber] = useState<number | null>(
-    null
-  );
   const [activeMessageIndex, setActiveMessageIndex] = useState<number>(0);
   const jumpTimerRef = useRef<number | null>(null);
   const jumpLockUntilRef = useRef<number>(0);
@@ -157,25 +176,113 @@ export function ConversationView({
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const autoScrolledSessionRef = useRef<string | null>(null);
 
-  // Reset file preview & selection state when switching sessions
+  // Reset local UI state when switching sessions
   useEffect(() => {
-    setPreviewTarget(null);
     setJumpedIndex(null);
-    setSelectedTurnNumber(null);
+    setTitleMenuOpen(false);
     setActiveMessageIndex(0);
     jumpLockUntilRef.current = 0;
   }, [detail?.summary.id]);
 
-  const handleOpenFileInDrawer = useCallback((target: FilePreviewTarget) => {
-    setDrawerTab("files");
-    setPreviewTarget(target);
+  // Close title action menu on outside click / Escape
+  useEffect(() => {
+    if (!titleMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (titleMenuRef.current && !titleMenuRef.current.contains(e.target as Node)) {
+        setTitleMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTitleMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [titleMenuOpen]);
+
+  const clearSummaryLeaveTimer = useCallback(() => {
+    if (summaryLeaveTimerRef.current !== null) {
+      window.clearTimeout(summaryLeaveTimerRef.current);
+      summaryLeaveTimerRef.current = null;
+    }
   }, []);
 
-  // Infer actual project root when workspacePath is empty (e.g. MiHome -> cli-session-hub)
-  const inferredProjectRoot = useMemo(() => {
-    if (!detail) return null;
-    return inferProjectRoot(detail.touchedFiles, detail.summary.workspacePath);
-  }, [detail]);
+  const handleSummaryEnter = useCallback(() => {
+    if (rightPanelMode !== "tabs") return;
+    clearSummaryLeaveTimer();
+    onOpenSummaryPopover();
+  }, [rightPanelMode, clearSummaryLeaveTimer, onOpenSummaryPopover]);
+
+  const handleSummaryLeave = useCallback(() => {
+    if (rightPanelMode !== "tabs" || summarySubViewActiveRef.current) return;
+    clearSummaryLeaveTimer();
+    summaryLeaveTimerRef.current = window.setTimeout(() => {
+      if (!summarySubViewActiveRef.current) {
+        onCloseSummaryPopover();
+      }
+    }, 160);
+  }, [rightPanelMode, clearSummaryLeaveTimer, onCloseSummaryPopover]);
+
+  const handleSummarySubViewChange = useCallback((active: boolean) => {
+    summarySubViewActiveRef.current = active;
+  }, []);
+
+  useEffect(() => () => clearSummaryLeaveTimer(), [clearSummaryLeaveTimer]);
+
+  // Position portaled Summary popover right below the 摘要 button when tabs drawer is open
+  useLayoutEffect(() => {
+    if (rightPanelMode !== "tabs" || !summaryPopoverOpen || !summaryBtnRef.current) {
+      setSummaryPopoverPos(null);
+      return;
+    }
+    const updatePos = () => {
+      if (!summaryBtnRef.current) return;
+      const rect = summaryBtnRef.current.getBoundingClientRect();
+      const width = 300;
+      setSummaryPopoverPos({
+        left: Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)),
+        top: rect.bottom + 8,
+      });
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    return () => window.removeEventListener("resize", updatePos);
+  }, [rightPanelMode, summaryPopoverOpen]);
+
+  // Close floating summary popover on outside click / Escape
+  useEffect(() => {
+    if (!summaryPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      if (
+        summaryBtnRef.current?.contains(target) ||
+        summaryPortalRef.current?.contains(target) ||
+        target.closest("[data-summary-portal='true']")
+      ) {
+        return;
+      }
+      onCloseSummaryPopover();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onCloseSummaryPopover();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [summaryPopoverOpen, onCloseSummaryPopover]);
+
+  const handleOpenFileInDrawer = onOpenFileInDrawer;
 
   // Hide persisted tail messages that are already represented by the active streaming turn card
   // so FSEvents refreshes or switching back mid-turn never render duplicates.
@@ -218,12 +325,7 @@ export function ConversationView({
     return detail.messages;
   }, [detail, activeTurn]);
 
-  // Always analyze full messages so right-drawer file changes & diffs stay complete
-  // even when tool calls/results are hidden from the conversation stream.
-  const conversationTurns = useMemo(() => {
-    if (!detail) return [];
-    return analyzeConversationTurns(effectiveMessages, inferredProjectRoot);
-  }, [detail, effectiveMessages, inferredProjectRoot]);
+  // conversationTurns and inferredProjectRoot are computed in App.tsx and shared with WorkspaceTabDrawer
 
   // Collect runtime blocks (thinking / tool_call / tool_result) per turn so clean mode
   // can offer an inline one-click "Runtime · N steps" expandable drawer per turn.
@@ -484,60 +586,39 @@ export function ConversationView({
 
   const handleJumpToTurn = useCallback(
     (node: TurnNode) => {
-      // Lock minimap highlight briefly while virtualizer measures dynamic heights
-      jumpLockUntilRef.current = Date.now() + 450;
-      setActiveMessageIndex(node.messageIndex);
-      virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
-      requestAnimationFrame(() => {
-        virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
-      });
-      setSelectedTurnNumber(node.turnNumber);
-      setJumpedIndex(node.messageIndex);
-      if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
-      jumpTimerRef.current = window.setTimeout(() => {
-        setJumpedIndex((cur) => (cur === node.messageIndex ? null : cur));
-      }, 1500);
+      setSelectedTurnNumberAndScroll(node.turnNumber, node.messageIndex);
     },
-    [virtualizer]
+    [virtualizer, onSelectTurnNumber]
   );
 
-  const handleSelectTurnFromDrawer = useCallback(
-    (turnNumber: number) => {
-      setSelectedTurnNumber(turnNumber);
-      const node = turnNodes.find((x) => x.turnNumber === turnNumber);
-      if (node) {
-        jumpLockUntilRef.current = Date.now() + 450;
-        setActiveMessageIndex(node.messageIndex);
-        virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
-        requestAnimationFrame(() => {
-          virtualizer.scrollToIndex(node.messageIndex, { align: "start" });
-        });
-      }
-    },
-    [turnNodes, virtualizer]
-  );
+  function setSelectedTurnNumberAndScroll(turnNumber: number, messageIndex: number) {
+    jumpLockUntilRef.current = Date.now() + 450;
+    setActiveMessageIndex(messageIndex);
+    virtualizer.scrollToIndex(messageIndex, { align: "start" });
+    requestAnimationFrame(() => {
+      virtualizer.scrollToIndex(messageIndex, { align: "start" });
+    });
+    onSelectTurnNumber(turnNumber);
+    setJumpedIndex(messageIndex);
+    if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = window.setTimeout(() => {
+      setJumpedIndex((cur) => (cur === messageIndex ? null : cur));
+    }, 1500);
+  }
 
-  const openTurnChangesInDrawer = useCallback((turnNumber: number) => {
-    setSelectedTurnNumber(turnNumber);
-    setDrawerTab("files");
-    setFocusTurnChangesTick((n) => n + 1);
-  }, []);
+  const openTurnChangesInDrawer = onOpenTurnChanges;
 
   const handleMessageClick = useCallback(
     (msgIndex: number, role: SessionMessage["role"]) => {
       const turn = turnByMsgIndex.get(msgIndex);
       if (!turn) return;
-      if (role === "assistant") {
-        // Clicking an Assistant reply / summary directly opens "文件 -> 本会话改动 -> 当前轮次"
+      if (role === "assistant" && turn.changes.length > 0) {
         openTurnChangesInDrawer(turn.turnNumber);
       } else {
-        setSelectedTurnNumber(turn.turnNumber);
-        if (drawerTab === "files") {
-          setFocusTurnChangesTick((n) => n + 1);
-        }
+        onSelectTurnNumber(turn.turnNumber);
       }
     },
-    [turnByMsgIndex, drawerTab, openTurnChangesInDrawer]
+    [turnByMsgIndex, onSelectTurnNumber, openTurnChangesInDrawer]
   );
 
   const virtualItems = virtualizer.getVirtualItems();
@@ -591,31 +672,90 @@ export function ConversationView({
       </div>
     ) : null;
 
+  const renderRightPanelButtons = (wsPath: string | null) => {
+    if (rightPanelMode === "summary") {
+      return null;
+    }
+    const summaryButton = (
+      <button
+        ref={summaryBtnRef}
+        type="button"
+        onMouseEnter={rightPanelMode === "tabs" ? handleSummaryEnter : undefined}
+        onMouseLeave={rightPanelMode === "tabs" ? handleSummaryLeave : undefined}
+        onClick={onToggleSummary}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+          rightPanelMode === "tabs" && summaryPopoverOpen
+            ? "border border-zinc-700/80 bg-zinc-800/90 text-zinc-100"
+            : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+        }`}
+      >
+        <ListFilter className="h-3.5 w-3.5" />
+      </button>
+    );
+
+    return (
+      <div className="relative flex shrink-0 items-center gap-1">
+        {rightPanelMode === "tabs" ? (
+          summaryButton
+        ) : (
+          <Tooltip content={t("panel.summaryTooltip")}>{summaryButton}</Tooltip>
+        )}
+        {rightPanelMode === "closed" && (
+          <Tooltip content={t("panel.tabsTooltip")}>
+            <button
+              type="button"
+              onClick={onToggleTabs}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800/70 hover:text-zinc-100"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+        {rightPanelMode === "tabs" &&
+          summaryPopoverOpen &&
+          createPortal(
+            <div
+              ref={summaryPortalRef}
+              onMouseEnter={handleSummaryEnter}
+              onMouseLeave={handleSummaryLeave}
+              style={{
+                left: summaryPopoverPos ? `${summaryPopoverPos.left}px` : "-9999px",
+                top: summaryPopoverPos ? `${summaryPopoverPos.top}px` : "-9999px",
+                opacity: summaryPopoverPos ? 1 : 0,
+              }}
+              className="fixed z-[9990] rounded-2xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl backdrop-blur-md transition-opacity duration-75"
+            >
+              <SummaryCard
+                workspacePath={wsPath}
+                gitInfo={gitInfo}
+                loadingGit={loadingGit}
+                mode="popover"
+                onRefreshGit={onRefreshGit}
+                onOpenChangesTab={onOpenChangesTab}
+                onNotify={onNotify}
+                onOverlayInteractEnter={handleSummaryEnter}
+                onOverlayInteractLeave={handleSummaryLeave}
+                onSubViewActiveChange={handleSummarySubViewChange}
+              />
+            </div>,
+            document.body
+          )}
+      </div>
+    );
+  };
+
   if (loading && !activeTurn) {
     return (
       <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
+          className={`flex h-12 shrink-0 items-center justify-between pr-3 ${
             needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
-          <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
-            <button
-              type="button"
-              onClick={onToggleTerminal}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
-                terminalOpen
-                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              }`}
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span className="text-caption">{t("conv.btnTerminal")}</span>
-            </button>
-          </Tooltip>
+          {renderRightPanelButtons(null)}
         </div>
         <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
           {t("conv.loadingDetail")}
@@ -633,8 +773,8 @@ export function ConversationView({
           <header
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
-            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
-              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-5"
+            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-3 ${
+              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
             }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
@@ -647,26 +787,8 @@ export function ConversationView({
               <h1 className="truncate text-sm font-semibold text-zinc-100">
                 {t("conv.newChat")}
               </h1>
-              {activeTurn.workspacePath && (
-                <span className="truncate font-mono text-caption text-zinc-500">
-                  {activeTurn.workspacePath}
-                </span>
-              )}
             </div>
-            <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
-              <button
-                type="button"
-                onClick={onToggleTerminal}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
-                  terminalOpen
-                    ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                    : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-                }`}
-              >
-                <Terminal className="h-3 w-3" />
-                {t("conv.btnTerminal")}
-              </button>
-            </Tooltip>
+            {renderRightPanelButtons(activeTurn.workspacePath)}
           </header>
 
           <div ref={scrollParentRef} className="flex-1 overflow-y-auto px-6 py-5">
@@ -697,33 +819,6 @@ export function ConversationView({
             onCancel={() => onCancelTurn(activeTurn.runId)}
           />
         </main>
-
-        {drawerTab && (
-          <WorkspaceDrawer
-            tab={drawerTab}
-            workspacePath={activeTurn.workspacePath}
-            inferredProjectRoot={activeTurn.workspacePath}
-            touchedFiles={[]}
-            turns={[]}
-            selectedTurnNumber={null}
-            previewTarget={previewTarget}
-            maxWidth={drawerMaxWidth}
-            drawerWidth={drawerWidth}
-            drawerPreviewWidth={drawerPreviewWidth}
-            drawerTreeWidth={drawerTreeWidth}
-            onChangeDrawerWidth={onChangeDrawerWidth}
-            onChangeDrawerPreviewWidth={onChangeDrawerPreviewWidth}
-            onChangeDrawerTreeWidth={onChangeDrawerTreeWidth}
-            onSelectTurn={() => {}}
-            onChangeTab={setDrawerTab}
-            onSelectPreview={setPreviewTarget}
-            onClose={() => {
-              setDrawerTab(null);
-              setPreviewTarget(null);
-            }}
-            onNotify={onNotify}
-          />
-        )}
       </div>
     );
   }
@@ -733,9 +828,6 @@ export function ConversationView({
     const wsName =
       composeTarget.workspacePath.split("/").filter(Boolean).pop() ??
       composeTarget.workspacePath;
-    const toggleComposeDrawer = (tab: DrawerTab) => {
-      setDrawerTab((cur) => (cur === tab ? null : tab));
-    };
 
     return (
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -743,8 +835,8 @@ export function ConversationView({
           <header
             data-tauri-drag-region
             onMouseDown={handleTitlebarMouseDown}
-            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-5 ${
-              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-5"
+            className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-3 ${
+              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
             }`}
           >
             <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
@@ -757,56 +849,8 @@ export function ConversationView({
               <h1 className="truncate text-sm font-semibold text-zinc-100">
                 {t("conv.composeTitle", { workspace: wsName })}
               </h1>
-              <span
-                title={composeTarget.workspacePath}
-                className="hidden truncate font-mono text-caption text-zinc-500 xl:inline"
-              >
-                {composeTarget.workspacePath}
-              </span>
             </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Tooltip content={t("conv.btnFilesComposeTooltip")}>
-                <button
-                  onClick={() => toggleComposeDrawer("files")}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
-                    drawerTab === "files"
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-                  }`}
-                >
-                  <FileCode2 className="h-3 w-3" />
-                  {t("conv.btnFiles")}
-                </button>
-              </Tooltip>
-              <Tooltip content={t("conv.btnGitTooltip")}>
-                <button
-                  onClick={() => toggleComposeDrawer("git")}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
-                    drawerTab === "git"
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-                  }`}
-                >
-                  <GitBranch className="h-3 w-3" />
-                  {t("conv.btnGit")}
-                </button>
-              </Tooltip>
-              <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
-                <button
-                  type="button"
-                  onClick={onToggleTerminal}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption transition ${
-                    terminalOpen
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-                  }`}
-                >
-                  <Terminal className="h-3 w-3" />
-                  {t("conv.btnTerminal")}
-                </button>
-              </Tooltip>
-            </div>
+            {renderRightPanelButtons(composeTarget.workspacePath)}
           </header>
 
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
@@ -841,33 +885,6 @@ export function ConversationView({
             onCancel={() => {}}
           />
         </main>
-
-        {drawerTab && (
-          <WorkspaceDrawer
-            tab={drawerTab}
-            workspacePath={composeTarget.workspacePath}
-            inferredProjectRoot={composeTarget.workspacePath}
-            touchedFiles={[]}
-            turns={[]}
-            selectedTurnNumber={null}
-            previewTarget={previewTarget}
-            maxWidth={drawerMaxWidth}
-            drawerWidth={drawerWidth}
-            drawerPreviewWidth={drawerPreviewWidth}
-            drawerTreeWidth={drawerTreeWidth}
-            onChangeDrawerWidth={onChangeDrawerWidth}
-            onChangeDrawerPreviewWidth={onChangeDrawerPreviewWidth}
-            onChangeDrawerTreeWidth={onChangeDrawerTreeWidth}
-            onSelectTurn={() => {}}
-            onChangeTab={setDrawerTab}
-            onSelectPreview={setPreviewTarget}
-            onClose={() => {
-              setDrawerTab(null);
-              setPreviewTarget(null);
-            }}
-            onNotify={onNotify}
-          />
-        )}
       </div>
     );
   }
@@ -878,25 +895,12 @@ export function ConversationView({
         <div
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className={`flex h-12 shrink-0 items-center justify-between pr-5 ${
+          className={`flex h-12 shrink-0 items-center justify-between pr-3 ${
             needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
-          <Tooltip content={t("conv.btnTerminalTooltip")} shortcut="⌃`">
-            <button
-              type="button"
-              onClick={onToggleTerminal}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
-                terminalOpen
-                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              }`}
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span className="text-caption">{t("conv.btnTerminal")}</span>
-            </button>
-          </Tooltip>
+          {renderRightPanelButtons(null)}
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 text-center">
           <Terminal className="h-9 w-9 text-zinc-700" />
@@ -914,244 +918,146 @@ export function ConversationView({
     );
   }
 
-  const { summary, messages, touchedFiles } = detail;
+  const { summary, messages } = detail;
   const meta = SOURCE_META[summary.source];
   const tokTotal = totalTokens(summary.usage);
-
-  const toggleDrawer = (tab: DrawerTab) => {
-    setDrawerTab((cur) => (cur === tab ? null : tab));
-  };
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <main className="relative flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
-        {/* Header with draggable top strip */}
+        {/* Minimal Codex-style h-12 Header: Title v on left, Summary & Tabs on right */}
         <header
           data-tauri-drag-region
           onMouseDown={handleTitlebarMouseDown}
-          className="glass-chrome relative z-20 flex shrink-0 flex-col gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-5 pt-3.5 pb-3"
+          className={`glass-chrome relative z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-950/95 pr-3 ${
+            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+          }`}
         >
-          <div
-            data-tauri-drag-region
-            className={`flex items-start justify-between gap-3 ${
-              needsTrafficLightInset ? "pl-[68px]" : ""
-            }`}
-          >
-            <div data-tauri-drag-region className="min-w-0 flex-1">
-              <div data-tauri-drag-region className="flex items-center gap-2">
-                {paneExpandButtons}
+          <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
+            {paneExpandButtons}
+            <div ref={titleMenuRef} className="relative min-w-0">
+              <button
+                type="button"
+                onClick={() => setTitleMenuOpen((o) => !o)}
+                title={t("conv.menuActions")}
+                className="flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-zinc-800/70"
+              >
                 <span
                   className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
                 >
-                  {meta.label}
+                  {meta.short}
                 </span>
                 {summary.archived && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-micro font-medium text-indigo-300">
                     <Archive className="h-2.5 w-2.5" />
-                    {t("conv.archivedBadge")}
                   </span>
                 )}
-                <h1
-                  data-tauri-drag-region
-                  className="truncate text-sm font-semibold text-zinc-100"
-                >
+                <span className="truncate text-sm font-semibold text-zinc-100">
                   {summary.title}
-                </h1>
-              </div>
-
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-zinc-400">
-                {summary.workspacePath && (
-                  <span className="max-w-md truncate font-mono text-zinc-400">
-                    {summary.workspacePath}
-                  </span>
-                )}
-                {summary.gitBranch && (
-                  <span className="inline-flex items-center gap-1 text-zinc-500">
-                    <GitBranch className="h-3 w-3" />
-                    {summary.gitBranch}
-                  </span>
-                )}
-                {summary.models.length > 0 && (
-                  <span
-                    title={summary.models.join(", ")}
-                    className="max-w-[220px] truncate rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-micro text-zinc-300"
-                  >
-                    {summary.models.join(", ")}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Tooltip
-                content={summary.pinned ? t("conv.btnUnpin") : t("conv.btnPin")}
-              >
-                <button
-                  onClick={() => onTogglePin(summary.id)}
-                  className={`rounded-lg border p-1.5 transition ${
-                    summary.pinned
-                      ? "border-amber-500/40 bg-amber-500/15 text-amber-400"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  <Pin
-                    className={`h-3.5 w-3.5 ${summary.pinned ? "fill-current" : ""}`}
-                  />
-                </button>
-              </Tooltip>
-
-              <Tooltip
-                content={
-                  summary.archived
-                    ? t("conv.btnUnarchive")
-                    : t("conv.btnArchive")
-                }
-              >
-                <button
-                  onClick={() => onToggleArchive(summary.id)}
-                  className={`rounded-lg border p-1.5 transition ${
-                    summary.archived
-                      ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  {summary.archived ? (
-                    <ArchiveRestore className="h-3.5 w-3.5" />
-                  ) : (
-                    <Archive className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </Tooltip>
-
-              {summary.archived && (
-                <Tooltip content={t("conv.btnDelete")}>
-                  <button
-                    onClick={() => onRequestDelete(summary)}
-                    className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </Tooltip>
-              )}
-
-              <Tooltip content={t("conv.btnFilesTooltip")}>
-                <button
-                  onClick={() => toggleDrawer("files")}
-                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
-                    drawerTab === "files"
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                  }`}
-                >
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t("conv.btnFiles")}</span>
-                  {touchedFiles.length > 0 && (
-                    <span
-                      className={`inline-flex items-center rounded px-1 py-0.5 font-mono text-micro leading-none ${
-                        drawerTab === "files"
-                          ? "bg-indigo-500/25 text-indigo-200"
-                          : "bg-zinc-800 text-zinc-400"
-                      }`}
-                    >
-                      {touchedFiles.length}
-                    </span>
-                  )}
-                </button>
-              </Tooltip>
-
-              {summary.workspacePath && (
-                <Tooltip content={t("conv.btnGitTooltip")}>
-                  <button
-                    onClick={() => toggleDrawer("git")}
-                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
-                      drawerTab === "git"
-                        ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                    }`}
-                  >
-                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t("conv.btnGit")}</span>
-                  </button>
-                </Tooltip>
-              )}
-
-              <Tooltip
-                content={
-                  terminalOpen
-                    ? t("terminal.hidePanel")
-                    : t("conv.btnTerminalTooltip")
-                }
-                shortcut="⌃`"
-              >
-                <button
-                  type="button"
-                  onClick={onToggleTerminal}
-                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
-                    terminalOpen
-                      ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                      : terminalRunningCount > 0
-                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                  }`}
-                >
-                  <Terminal className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden xl:inline">
-                    {t("conv.btnTerminal")}
-                  </span>
-                  {terminalTabCount > 0 && (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono text-micro leading-none ${
-                        terminalRunningCount > 0
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-zinc-800 text-zinc-400"
-                      }`}
-                    >
-                      {terminalRunningCount > 0 && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      )}
-                      {terminalTabCount}
-                    </span>
-                  )}
-                </button>
-              </Tooltip>
-
-              <Tooltip content={t("conv.btnHandoffTooltip")}>
-                <button
-                  onClick={() => onOpenHandoff(summary.id)}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 text-xs font-medium text-violet-300 transition hover:bg-violet-500/25"
-                >
-                  <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden xl:inline">
-                    {t("conv.btnHandoff")}
-                  </span>
-                </button>
-              </Tooltip>
-            </div>
-          </div>
-
-          {/* Sub-bar */}
-          <div className="flex items-center justify-between text-caption text-zinc-500">
-            <div className="flex flex-wrap items-center gap-3">
-              <span>{t("conv.recordCount", { count: messages.length })}</span>
-              {tokTotal > 0 && (
-                <span className="font-mono text-zinc-400">
-                  Tokens: {formatTokens(tokTotal)} (in{" "}
-                  {formatTokens(summary.usage.inputTokens)} / cache{" "}
-                  {formatTokens(summary.usage.cacheReadTokens)} / out{" "}
-                  {formatTokens(summary.usage.outputTokens)})
                 </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+                    titleMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {titleMenuOpen && (
+                <div className="absolute top-full left-0 z-40 mt-1.5 w-72 rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl backdrop-blur-md">
+                  <div className="space-y-1 border-b border-zinc-800/80 px-2.5 py-2 text-micro text-zinc-400">
+                    {summary.workspacePath && (
+                      <div className="truncate font-mono text-zinc-300" title={summary.workspacePath}>
+                        {summary.workspacePath}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span>{t("conv.recordCount", { count: messages.length })}</span>
+                      {summary.gitBranch && (
+                        <span className="inline-flex items-center gap-1">
+                          <GitBranch className="h-2.5 w-2.5" />
+                          {summary.gitBranch}
+                        </span>
+                      )}
+                      {tokTotal > 0 && (
+                        <span className="font-mono text-zinc-300">
+                          {formatTokens(tokTotal)} tok
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1 space-y-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitleMenuOpen(false);
+                        onTogglePin(summary.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-200 transition hover:bg-zinc-800"
+                    >
+                      <Pin
+                        className={`h-3.5 w-3.5 ${
+                          summary.pinned ? "fill-current text-amber-400" : "text-zinc-400"
+                        }`}
+                      />
+                      <span>{summary.pinned ? t("conv.btnUnpin") : t("conv.btnPin")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitleMenuOpen(false);
+                        onToggleArchive(summary.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-200 transition hover:bg-zinc-800"
+                    >
+                      {summary.archived ? (
+                        <ArchiveRestore className="h-3.5 w-3.5 text-indigo-400" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5 text-zinc-400" />
+                      )}
+                      <span>
+                        {summary.archived ? t("conv.btnUnarchive") : t("conv.btnArchive")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitleMenuOpen(false);
+                        onOpenHandoff(summary.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-violet-300 transition hover:bg-zinc-800"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("conv.btnHandoff")}</span>
+                    </button>
+                    <label className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-300 transition hover:bg-zinc-800">
+                      <span>{t("conv.showToolResults")}</span>
+                      <input
+                        type="checkbox"
+                        checked={showTools}
+                        onChange={(e) => setShowTools(e.target.checked)}
+                        className="rounded border-zinc-700 bg-zinc-900 accent-indigo-500"
+                      />
+                    </label>
+                    {summary.archived && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitleMenuOpen(false);
+                          onRequestDelete(summary);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t("conv.btnDelete")}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-zinc-400 hover:text-zinc-200">
-              <input
-                type="checkbox"
-                checked={showTools}
-                onChange={(e) => setShowTools(e.target.checked)}
-                className="rounded border-zinc-700 bg-zinc-900 accent-indigo-500"
-              />
-              {t("conv.showToolResults")}
-            </label>
           </div>
+
+          {renderRightPanelButtons(inferredProjectRoot ?? summary.workspacePath)}
         </header>
 
         {/* Body: Left Turn Node Rail + Virtualized Messages */}
@@ -1288,35 +1194,6 @@ export function ConversationView({
           </div>
         </div>
       </main>
-
-      {/* Right Utility Drawer (Session Turn Changes + VS Code Tree + Preview + Git) */}
-      {drawerTab && (
-        <WorkspaceDrawer
-          tab={drawerTab}
-          workspacePath={summary.workspacePath}
-          inferredProjectRoot={inferredProjectRoot}
-          touchedFiles={touchedFiles}
-          turns={conversationTurns}
-          selectedTurnNumber={selectedTurnNumber}
-          focusTurnChangesTick={focusTurnChangesTick}
-          previewTarget={previewTarget}
-          maxWidth={drawerMaxWidth}
-            drawerWidth={drawerWidth}
-          drawerPreviewWidth={drawerPreviewWidth}
-          drawerTreeWidth={drawerTreeWidth}
-          onChangeDrawerWidth={onChangeDrawerWidth}
-          onChangeDrawerPreviewWidth={onChangeDrawerPreviewWidth}
-          onChangeDrawerTreeWidth={onChangeDrawerTreeWidth}
-          onSelectTurn={handleSelectTurnFromDrawer}
-          onChangeTab={setDrawerTab}
-          onSelectPreview={setPreviewTarget}
-          onClose={() => {
-            setDrawerTab(null);
-            setPreviewTarget(null);
-          }}
-          onNotify={onNotify}
-        />
-      )}
     </div>
   );
 }

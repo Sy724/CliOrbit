@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -8,6 +9,10 @@ pub struct GitChangedFile {
     pub path: String,
     pub status: String, // "M" | "A" | "D" | "R" | "??"
     pub staged: bool,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +35,18 @@ pub struct GitStatusReport {
     pub behind: u32,
     pub files: Vec<GitChangedFile>,
     pub recent_commits: Vec<GitCommitEntry>,
+    #[serde(default)]
+    pub total_additions: u32,
+    #[serde(default)]
+    pub total_deletions: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitScopeFilesReport {
+    pub files: Vec<GitChangedFile>,
+    pub total_additions: u32,
+    pub total_deletions: u32,
 }
 
 fn enriched_git_path() -> Option<std::ffi::OsString> {
@@ -49,11 +66,91 @@ fn enriched_git_path() -> Option<std::ffi::OsString> {
 
 fn run_git(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(cwd);
+    cmd.arg("-c").arg("core.quotepath=false").args(args).current_dir(cwd);
     if let Some(p) = enriched_git_path() {
         cmd.env("PATH", p);
     }
     cmd.output().map_err(|e| format!("执行 git 失败: {e}"))
+}
+
+fn merge_numstat_into(stdout: &[u8], map: &mut HashMap<String, (u32, u32)>) {
+    for line in String::from_utf8_lossy(stdout).lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(add_s) = parts.next() else { continue };
+        let Some(del_s) = parts.next() else { continue };
+        let Some(raw_path) = parts.next() else { continue };
+        let add: u32 = add_s.trim().parse().unwrap_or(0);
+        let del: u32 = del_s.trim().parse().unwrap_or(0);
+        let cleaned = normalize_numstat_path(raw_path);
+        let entry = map.entry(cleaned).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(add);
+        entry.1 = entry.1.saturating_add(del);
+    }
+}
+
+fn parse_numstat_map(stdout: &[u8]) -> HashMap<String, (u32, u32)> {
+    let mut map = HashMap::new();
+    merge_numstat_into(stdout, &mut map);
+    map
+}
+
+fn parse_name_status_files(
+    name_status_stdout: &[u8],
+    numstats: &HashMap<String, (u32, u32)>,
+    staged: bool,
+) -> GitScopeFilesReport {
+    let mut files = Vec::new();
+    let mut total_additions: u32 = 0;
+    let mut total_deletions: u32 = 0;
+
+    for line in String::from_utf8_lossy(name_status_stdout).lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let status_code = parts[0].trim();
+        let status = status_code
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "M".to_string());
+        let raw_path = if parts.len() >= 3 { parts[2] } else { parts[1] };
+        let path = raw_path.trim().trim_matches('"').to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let (additions, deletions) = numstats.get(&path).copied().unwrap_or((0, 0));
+        total_additions = total_additions.saturating_add(additions);
+        total_deletions = total_deletions.saturating_add(deletions);
+        files.push(GitChangedFile {
+            path,
+            status,
+            staged,
+            additions,
+            deletions,
+        });
+    }
+
+    GitScopeFilesReport {
+        files,
+        total_additions,
+        total_deletions,
+    }
+}
+
+fn validate_commit_hash(hash: &str) -> Result<&str, String> {
+    let trimmed = hash.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(format!("无效的提交哈希: {hash}"));
+    }
+    Ok(trimmed)
 }
 
 pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
@@ -67,6 +164,8 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
             behind: 0,
             files: Vec::new(),
             recent_commits: Vec::new(),
+            total_additions: 0,
+            total_deletions: 0,
         });
     }
 
@@ -81,6 +180,8 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
             behind: 0,
             files: Vec::new(),
             recent_commits: Vec::new(),
+            total_additions: 0,
+            total_deletions: 0,
         });
     }
     let repo_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
@@ -143,7 +244,54 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
             path,
             status,
             staged,
+            additions: 0,
+            deletions: 0,
         });
+    }
+
+    // Collect per-file line diff stats via `git diff --numstat`
+    let mut numstats: HashMap<String, (u32, u32)> = HashMap::new();
+    let head_numstat = run_git(&repo_root, &["diff", "--numstat", "HEAD"]);
+    match head_numstat {
+        Ok(out) if out.status.success() => {
+            merge_numstat_into(&out.stdout, &mut numstats);
+        }
+        _ => {
+            if let Ok(out) = run_git(&repo_root, &["diff", "--numstat"]) {
+                if out.status.success() {
+                    merge_numstat_into(&out.stdout, &mut numstats);
+                }
+            }
+            if let Ok(out) = run_git(&repo_root, &["diff", "--cached", "--numstat"]) {
+                if out.status.success() {
+                    merge_numstat_into(&out.stdout, &mut numstats);
+                }
+            }
+        }
+    }
+
+    let mut total_additions: u32 = 0;
+    let mut total_deletions: u32 = 0;
+    for f in &mut files {
+        if let Some(&(add, del)) = numstats.get(&f.path) {
+            f.additions = add;
+            f.deletions = del;
+        } else if f.status == "??" {
+            let full = Path::new(&repo_root).join(&f.path);
+            if let Ok(meta) = std::fs::metadata(&full) {
+                if meta.is_file() && meta.len() <= 512 * 1024 {
+                    if let Ok(bytes) = std::fs::read(&full) {
+                        let sample_len = bytes.len().min(1024);
+                        if !bytes[..sample_len].contains(&0) {
+                            let text = String::from_utf8_lossy(&bytes);
+                            f.additions = text.lines().count() as u32;
+                        }
+                    }
+                }
+            }
+        }
+        total_additions = total_additions.saturating_add(f.additions);
+        total_deletions = total_deletions.saturating_add(f.deletions);
     }
 
     // Local branches (sorted by most recently committed first)
@@ -170,11 +318,11 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
         branches.insert(0, branch.clone());
     }
 
-    // Recent 10 commits
+    // Recent 25 commits
     let mut recent_commits = Vec::new();
     if let Ok(log_out) = run_git(
         &repo_root,
-        &["log", "-n", "10", "--pretty=format:%h\t%s\t%cr\t%an"],
+        &["log", "-n", "25", "--pretty=format:%h\t%s\t%cr\t%an"],
     ) {
         if log_out.status.success() {
             let log_text = String::from_utf8_lossy(&log_out.stdout);
@@ -201,7 +349,30 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
         behind,
         files,
         recent_commits,
+        total_additions,
+        total_deletions,
     })
+}
+
+fn normalize_numstat_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    if let (Some(open), Some(close)) = (trimmed.find('{'), trimmed.find('}')) {
+        if open < close {
+            let inner = &trimmed[open + 1..close];
+            if let Some((_, new_part)) = inner.split_once(" => ") {
+                let prefix = &trimmed[..open];
+                let suffix = &trimmed[close + 1..];
+                return format!("{prefix}{new_part}{suffix}")
+                    .replace("//", "/")
+                    .trim_matches('"')
+                    .to_string();
+            }
+        }
+    }
+    if let Some((_, new_part)) = trimmed.split_once(" => ") {
+        return new_part.trim().trim_matches('"').to_string();
+    }
+    trimmed.to_string()
 }
 
 pub fn git_diff_file(
@@ -229,6 +400,104 @@ pub fn git_diff_file(
         Ok(String::from_utf8_lossy(&cached.stdout).to_string())
     } else {
         Ok(diff)
+    }
+}
+
+pub fn git_staged_files(workspace_path: &str) -> Result<GitScopeFilesReport, String> {
+    let status_out = run_git(workspace_path, &["diff", "--cached", "--name-status"])?;
+    if !status_out.status.success() {
+        return Err(String::from_utf8_lossy(&status_out.stderr).trim().to_string());
+    }
+    let numstat_out = run_git(workspace_path, &["diff", "--cached", "--numstat"])?;
+    let numstats = if numstat_out.status.success() {
+        parse_numstat_map(&numstat_out.stdout)
+    } else {
+        HashMap::new()
+    };
+    Ok(parse_name_status_files(&status_out.stdout, &numstats, true))
+}
+
+pub fn git_commit_files(
+    workspace_path: &str,
+    commit_hash: &str,
+) -> Result<GitScopeFilesReport, String> {
+    let hash = validate_commit_hash(commit_hash)?;
+    let status_out = run_git(
+        workspace_path,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            "--root",
+            "-m",
+            "--first-parent",
+            hash,
+        ],
+    )?;
+    if !status_out.status.success() {
+        return Err(String::from_utf8_lossy(&status_out.stderr).trim().to_string());
+    }
+    let numstat_out = run_git(
+        workspace_path,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--numstat",
+            "--root",
+            "-m",
+            "--first-parent",
+            hash,
+        ],
+    )?;
+    let numstats = if numstat_out.status.success() {
+        parse_numstat_map(&numstat_out.stdout)
+    } else {
+        HashMap::new()
+    };
+    Ok(parse_name_status_files(&status_out.stdout, &numstats, false))
+}
+
+pub fn git_diff_file_scoped(
+    workspace_path: &str,
+    file_path: &str,
+    scope: &str,
+    commit_hash: Option<&str>,
+    is_untracked: bool,
+) -> Result<String, String> {
+    match scope {
+        "staged" => {
+            let out = run_git(workspace_path, &["diff", "--cached", "--", file_path])?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        }
+        "commit" => {
+            let hash = validate_commit_hash(
+                commit_hash.ok_or_else(|| "缺少提交哈希参数".to_string())?,
+            )?;
+            let out = run_git(
+                workspace_path,
+                &[
+                    "diff-tree",
+                    "-p",
+                    "--no-commit-id",
+                    "--root",
+                    "-m",
+                    "--first-parent",
+                    hash,
+                    "--",
+                    file_path,
+                ],
+            )?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        }
+        _ => git_diff_file(workspace_path, file_path, is_untracked),
     }
 }
 

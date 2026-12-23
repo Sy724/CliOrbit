@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -8,24 +8,18 @@ import {
   FileCode2,
   Folder,
   FolderOpen,
-  FolderSearch,
   Loader2,
-  RefreshCw,
   Search,
-  X,
 } from "lucide-react";
 import { api } from "../api";
-import { useI18n, type Locale } from "../i18n";
-import type { DirEntryItem, SearchFileItem, TouchedFile } from "../types";
-import type { FileChangeAction, TurnFileChange } from "../turnChanges";
+import { useI18n } from "../i18n";
+import type { DirEntryItem, SearchFileItem } from "../types";
 import type { FilePreviewTarget } from "./MarkdownRenderer";
 
 export interface TreeFileEntry {
   path: string;
   displayName: string;
   exists: boolean;
-  action?: FileChangeAction;
-  hunkCount?: number;
 }
 
 interface TreeDirNode {
@@ -70,44 +64,6 @@ export function fileIconColor(name: string): string {
       return "text-blue-400";
     default:
       return "text-zinc-400";
-  }
-}
-
-export function actionBadge(
-  action?: FileChangeAction,
-  locale: Locale = "zh"
-): {
-  letter: string;
-  label: string;
-  cls: string;
-} | null {
-  switch (action) {
-    case "create":
-      return {
-        letter: "A",
-        label: locale === "en" ? "Added" : "新建",
-        cls: "text-emerald-400 bg-emerald-500/15",
-      };
-    case "edit":
-      return {
-        letter: "M",
-        label: locale === "en" ? "Modified" : "修改",
-        cls: "text-amber-400 bg-amber-500/15",
-      };
-    case "delete":
-      return {
-        letter: "D",
-        label: locale === "en" ? "Deleted" : "删除",
-        cls: "text-rose-400 bg-rose-500/15",
-      };
-    case "read":
-      return {
-        letter: "R",
-        label: locale === "en" ? "Read" : "读取",
-        cls: "text-zinc-400 bg-zinc-800",
-      };
-    default:
-      return null;
   }
 }
 
@@ -198,37 +154,6 @@ function collectAllDirKeys(nodes: TreeNode[]): string[] {
   return keys;
 }
 
-export function touchedFilesToEntries(
-  files: TouchedFile[],
-  projectRoot: string | null
-): TreeFileEntry[] {
-  const prefix = projectRoot
-    ? projectRoot.endsWith("/")
-      ? projectRoot
-      : `${projectRoot}/`
-    : null;
-  return files.map((f) => ({
-    path: f.path,
-    displayName:
-      prefix && f.path.startsWith(prefix)
-        ? f.path.slice(prefix.length)
-        : f.displayName,
-    exists: f.exists,
-  }));
-}
-
-export function turnChangesToEntries(
-  changes: TurnFileChange[]
-): TreeFileEntry[] {
-  return changes.map((c) => ({
-    path: c.path,
-    displayName: c.displayName,
-    exists: true,
-    action: c.action,
-    hunkCount: c.hunks.length,
-  }));
-}
-
 function HighlightMatchText({
   text,
   query,
@@ -271,165 +196,6 @@ function HighlightMatchText({
   );
 }
 
-const EMPTY_SET = new Set<string>();
-
-interface CompactFileTreeProps {
-  entries: TreeFileEntry[];
-  selectedPath: string | null;
-  emptyText: string;
-  emptyHint?: string;
-  onSelectFile: (target: FilePreviewTarget) => void;
-}
-
-export function CompactFileTree({
-  entries,
-  selectedPath,
-  emptyText,
-  emptyHint,
-  onSelectFile,
-}: CompactFileTreeProps) {
-  const { locale, t } = useI18n();
-  const [filterQuery, setFilterQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
-
-  const trimmedQuery = filterQuery.trim();
-  const filteredEntries = useMemo(() => {
-    if (!trimmedQuery) return entries;
-    const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean);
-    return entries.filter((entry) => {
-      const hay = `${entry.displayName} ${entry.path}`.toLowerCase();
-      return tokens.every((tok) => hay.includes(tok));
-    });
-  }, [entries, trimmedQuery]);
-
-  const tree = useMemo(
-    () => buildCompactTree(filteredEntries),
-    [filteredEntries]
-  );
-  const allDirKeys = useMemo(() => collectAllDirKeys(tree), [tree]);
-
-  const toggleDir = (key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const activeCollapsed = trimmedQuery ? EMPTY_SET : collapsed;
-  const allCollapsed =
-    allDirKeys.length > 0 && allDirKeys.every((k) => activeCollapsed.has(k));
-
-  if (entries.length === 0) {
-    return (
-      <div className="flex h-36 flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-zinc-500">
-        <FileCode2 className="h-5 w-5 text-zinc-700" />
-        <p>{emptyText}</p>
-        {emptyHint && <p className="text-caption text-zinc-600">{emptyHint}</p>}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-1 flex-col overflow-hidden">
-      {/* Search bar */}
-      <div className="shrink-0 border-b border-zinc-800/60 px-2 py-1.5">
-        <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500" />
-          <input
-            type="text"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && filterQuery) {
-                e.stopPropagation();
-                setFilterQuery("");
-              }
-            }}
-            placeholder={t("fileTree.searchPlaceholder")}
-            style={{ fontSize: "var(--hub-tree-font-size)" }}
-            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
-          />
-          {filterQuery && (
-            <button
-              type="button"
-              onClick={() => setFilterQuery("")}
-              title={t("common.clear")}
-              className="absolute right-1.5 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {(allDirKeys.length > 0 || trimmedQuery) && (
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/50 px-2.5 py-1 text-micro text-zinc-500">
-          <span>
-            {trimmedQuery
-              ? locale === "en"
-                ? `${filteredEntries.length} / ${entries.length} files`
-                : `${filteredEntries.length} / ${entries.length} 个文件`
-              : locale === "en"
-              ? `${entries.length} files`
-              : `${entries.length} 个文件`}
-          </span>
-          {!trimmedQuery && allDirKeys.length > 0 && (
-            <button
-              onClick={() =>
-                setCollapsed(allCollapsed ? new Set() : new Set(allDirKeys))
-              }
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-            >
-              {allCollapsed ? (
-                <>
-                  <ChevronsUpDown className="h-3 w-3" />
-                  {locale === "en" ? "Expand" : "展开"}
-                </>
-              ) : (
-                <>
-                  <ChevronsDownUp className="h-3 w-3" />
-                  {locale === "en" ? "Collapse" : "折叠"}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-      )}
-
-      {filteredEntries.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-500">
-          <Search className="h-5 w-5 text-zinc-600" />
-          <p>{t("fileTree.searchNoMatch")}</p>
-          <button
-            type="button"
-            onClick={() => setFilterQuery("")}
-            className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
-          >
-            {t("common.clear")}
-          </button>
-        </div>
-      ) : (
-        <div className="flex-1 overflow-y-auto py-1">
-          {tree.map((node) => (
-            <CompactTreeRow
-              key={node.key}
-              node={node}
-              depth={0}
-              collapsed={activeCollapsed}
-              selectedPath={selectedPath}
-              highlightQuery={trimmedQuery}
-              onToggleDir={toggleDir}
-              onSelectFile={onSelectFile}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function CompactTreeRow({
   node,
   depth,
@@ -447,7 +213,7 @@ function CompactTreeRow({
   onToggleDir: (key: string) => void;
   onSelectFile: (target: FilePreviewTarget) => void;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   if (node.kind === "dir") {
     const isOpen = !collapsed.has(node.key);
     return (
@@ -505,7 +271,6 @@ function CompactTreeRow({
 
   const f = node.entry;
   const active = selectedPath === f.path;
-  const badge = actionBadge(f.action, locale);
 
   return (
     <div
@@ -533,15 +298,6 @@ function CompactTreeRow({
       >
         <HighlightMatchText text={node.name} query={highlightQuery} />
       </span>
-
-      {badge && (
-        <span
-          title={badge.label}
-          className={`shrink-0 rounded px-1 font-mono text-micro font-semibold ${badge.cls}`}
-        >
-          {badge.letter}
-        </span>
-      )}
 
       {f.exists && (
         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -576,20 +332,22 @@ function CompactTreeRow({
 /* VS Code-style Lazy-loaded Workspace Explorer Tree */
 interface WorkspaceDirTreeProps {
   rootPath: string;
-  alternateRoot: string | null;
   selectedPath: string | null;
   onChangeRoot: (dir: string) => void;
   onSelectFile: (target: FilePreviewTarget) => void;
+  externalSearchQuery?: string;
+  refreshTick?: number;
 }
 
 const WORKSPACE_SEARCH_LIMIT = 150;
 
 export function WorkspaceDirTree({
   rootPath,
-  alternateRoot,
   selectedPath,
   onChangeRoot,
   onSelectFile,
+  externalSearchQuery,
+  refreshTick = 0,
 }: WorkspaceDirTreeProps) {
   const { locale, t } = useI18n();
   const [childrenMap, setChildrenMap] = useState<Record<string, DirEntryItem[]>>(
@@ -600,7 +358,6 @@ export function WorkspaceDirTree({
   const [error, setError] = useState<string | null>(null);
 
   // Recursive workspace search state
-  const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchFileItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -629,14 +386,13 @@ export function WorkspaceDirTree({
   useEffect(() => {
     setChildrenMap({});
     setExpanded(new Set());
-    setSearchQuery("");
     setSearchResults([]);
     setSearchError(null);
     setSearchCollapsed(new Set());
     void loadDir(rootPath);
-  }, [rootPath, loadDir]);
+  }, [rootPath, refreshTick, loadDir]);
 
-  const trimmedSearch = searchQuery.trim();
+  const trimmedSearch = (externalSearchQuery ?? "").trim();
 
   useEffect(() => {
     const seq = ++searchSeqRef.current;
@@ -698,27 +454,29 @@ export function WorkspaceDirTree({
     });
   };
 
-  const toggleDir = (dirPath: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(dirPath)) {
-        next.delete(dirPath);
-      } else {
-        next.add(dirPath);
-        if (!childrenMap[dirPath]) {
-          void loadDir(dirPath);
+  const toggleDir = useCallback(
+    (dirPath: string) => {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(dirPath)) {
+          next.delete(dirPath);
+        } else {
+          next.add(dirPath);
+          if (!childrenMap[dirPath]) {
+            void loadDir(dirPath);
+          }
         }
-      }
-      return next;
-    });
-  };
+        return next;
+      });
+    },
+    [childrenMap, loadDir]
+  );
 
   const handlePickFolder = async () => {
     const picked = await api.pickDirectory();
     if (picked) onChangeRoot(picked);
   };
 
-  const rootName = rootPath.split("/").filter(Boolean).pop() ?? rootPath;
   const rootItems = childrenMap[rootPath];
   const allSearchCollapsed =
     searchDirKeys.length > 0 &&
@@ -726,70 +484,6 @@ export function WorkspaceDirTree({
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      {/* VS Code Explorer Root Header */}
-      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-zinc-800/60 bg-zinc-900/40 px-2.5 py-1.5">
-        <div
-          title={rootPath}
-          className="flex min-w-0 items-center gap-1.5 text-caption font-semibold uppercase tracking-wide text-zinc-300"
-        >
-          <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
-          <span className="truncate">{rootName}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            onClick={() => void loadDir(rootPath)}
-            title={t("drawer.refreshTreeTooltip")}
-            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <RefreshCw
-              className={`h-3 w-3 ${loadingDirs.has(rootPath) ? "animate-spin" : ""}`}
-            />
-          </button>
-          <button
-            onClick={() => void handlePickFolder()}
-            title={t("drawer.switchFolderTooltip")}
-            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <FolderSearch className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
-
-      {/* File Tree Search Bar */}
-      <div className="shrink-0 border-b border-zinc-800/60 px-2 py-1.5">
-        <div className="relative flex items-center">
-          {searching ? (
-            <Loader2 className="pointer-events-none absolute left-2 h-3 w-3 animate-spin text-indigo-400" />
-          ) : (
-            <Search className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500" />
-          )}
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && searchQuery) {
-                e.stopPropagation();
-                setSearchQuery("");
-              }
-            }}
-            placeholder={t("fileTree.searchPlaceholder")}
-            style={{ fontSize: "var(--hub-tree-font-size)" }}
-            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              title={t("common.clear")}
-              className="absolute right-1.5 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
       {trimmedSearch ? (
         <div className="flex flex-1 flex-col overflow-hidden">
           {searchError ? (
@@ -805,13 +499,6 @@ export function WorkspaceDirTree({
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-500">
               <Search className="h-5 w-5 text-zinc-600" />
               <p>{t("fileTree.searchNoMatch")}</p>
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
-              >
-                {t("common.clear")}
-              </button>
             </div>
           ) : (
             <>
@@ -882,16 +569,6 @@ export function WorkspaceDirTree({
           <span className="max-w-full truncate font-mono text-micro text-zinc-600">
             {rootPath}
           </span>
-          {alternateRoot && alternateRoot !== rootPath && (
-            <button
-              onClick={() => onChangeRoot(alternateRoot)}
-              className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-caption font-medium text-indigo-300 hover:bg-indigo-500/25"
-            >
-              {locale === "en"
-                ? `Switch to ${alternateRoot.split("/").pop()}`
-                : `切换到 ${alternateRoot.split("/").pop()}`}
-            </button>
-          )}
           <button
             onClick={() => void handlePickFolder()}
             className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-caption text-zinc-300 hover:bg-zinc-800"
@@ -920,7 +597,7 @@ export function WorkspaceDirTree({
   );
 }
 
-function LazyDirRow({
+const LazyDirRow = memo(function LazyDirRow({
   item,
   depth,
   expanded,
@@ -1052,4 +729,4 @@ function LazyDirRow({
       </div>
     </div>
   );
-}
+});

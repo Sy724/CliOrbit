@@ -334,6 +334,8 @@ export interface GitChangedFile {
   path: string;
   status: string;
   staged: boolean;
+  additions: number;
+  deletions: number;
 }
 
 export interface GitCommitEntry {
@@ -352,6 +354,31 @@ export interface GitStatusReport {
   behind: number;
   files: GitChangedFile[];
   recentCommits: GitCommitEntry[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export interface GitScopeFilesReport {
+  files: GitChangedFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export type RightPanelMode = "closed" | "summary" | "tabs";
+export type WorkspaceTabKind =
+  | "new"
+  | "changes"
+  | "terminal"
+  | "file";
+
+export interface WorkspaceTabItem {
+  id: string;
+  kind: WorkspaceTabKind;
+  title: string;
+  terminalId?: string;
+  filePath?: string;
+  lineStart?: number;
+  lineEnd?: number;
 }
 
 export interface AppVersionInfo {

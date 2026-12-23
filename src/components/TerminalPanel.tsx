@@ -45,14 +45,18 @@ export interface SessionTerminalStats {
 interface TerminalPanelProps {
   sessionKey: string;
   open: boolean;
-  height: number;
+  height?: number;
   workspacePath: string | null;
   effectiveTheme: "dark" | "light";
   deletedSessionId: string | null;
   migratedSession: { from: string; to: string } | null;
-  onChangeHeight: (height: number) => void;
-  onExpand: () => void;
-  onCollapse: () => void;
+  embedded?: boolean;
+  activeTerminalId?: string | null;
+  closeTerminalRequest?: { id: string; seq: number } | null;
+  renameTerminalRequest?: { id: string; title: string; seq: number } | null;
+  onChangeHeight?: (height: number) => void;
+  onExpand?: () => void;
+  onCollapse?: () => void;
   onStatsChange?: (statsBySession: Record<string, SessionTerminalStats>) => void;
   onNotify: (msg: string) => void;
 }
@@ -118,11 +122,15 @@ function resolveTabDisplayName(tab: TerminalTab): string {
 export function TerminalPanel({
   sessionKey,
   open,
-  height,
+  height = 240,
   workspacePath,
   effectiveTheme,
   deletedSessionId,
   migratedSession,
+  embedded = false,
+  activeTerminalId = null,
+  closeTerminalRequest = null,
+  renameTerminalRequest = null,
   onChangeHeight,
   onExpand,
   onCollapse,
@@ -140,6 +148,7 @@ export function TerminalPanel({
 
   const counterBySessionRef = useRef<Record<string, number>>({});
   const creatingSessionRef = useRef<Set<string>>(new Set());
+  const creatingTerminalIdsRef = useRef<Set<string>>(new Set());
   const instancesRef = useRef<
     Map<string, { term: XTerm; fit: FitAddon; resizeObserver: ResizeObserver }>
   >(new Map());
@@ -157,12 +166,15 @@ export function TerminalPanel({
   );
 
   const activeId = useMemo(() => {
+    if (embedded && activeTerminalId) {
+      return activeTerminalId;
+    }
     const preferred = activeIdBySession[sessionKey];
     if (preferred && sessionTabs.some((tab) => tab.id === preferred)) {
       return preferred;
     }
     return sessionTabs[0]?.id ?? null;
-  }, [activeIdBySession, sessionKey, sessionTabs]);
+  }, [embedded, activeTerminalId, activeIdBySession, sessionKey, sessionTabs]);
 
   const activeTab = useMemo(
     () => sessionTabs.find((tab) => tab.id === activeId) ?? null,
@@ -409,10 +421,15 @@ export function TerminalPanel({
   );
 
   const createTab = useCallback(
-    async (targetSessionKey: string, targetWorkspacePath: string | null) => {
+    async (
+      targetSessionKey: string,
+      targetWorkspacePath: string | null,
+      forcedId?: string
+    ) => {
       const nextNum = (counterBySessionRef.current[targetSessionKey] ?? 0) + 1;
       counterBySessionRef.current[targetSessionKey] = nextNum;
-      const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const id =
+        forcedId ?? `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const label =
         nextNum === 1
           ? shortDirName(targetWorkspacePath)
@@ -496,13 +513,47 @@ export function TerminalPanel({
         });
 
         if (remainingSame.length === 0 && tab.sessionKey === sessionKey) {
-          onCollapse();
+          onCollapse?.();
         }
         return nextAll;
       });
     },
     [sessionKey, onCollapse]
   );
+
+  // External close request when embedded inside WorkspaceTabDrawer
+  const lastCloseSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!closeTerminalRequest) return;
+    if (closeTerminalRequest.seq === lastCloseSeqRef.current) return;
+    lastCloseSeqRef.current = closeTerminalRequest.seq;
+    const targetId = closeTerminalRequest.id;
+    void api.terminalClose(targetId).catch(() => {});
+    const inst = instancesRef.current.get(targetId);
+    if (inst) {
+      inst.resizeObserver.disconnect();
+      inst.term.dispose();
+      instancesRef.current.delete(targetId);
+    }
+    containersRef.current.delete(targetId);
+    pendingOutputRef.current.delete(targetId);
+    setTabs((prev) => prev.filter((item) => item.id !== targetId));
+  }, [closeTerminalRequest]);
+
+  // External rename request when embedded tab is double-clicked in WorkspaceTabDrawer
+  const lastRenameSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!renameTerminalRequest) return;
+    if (renameTerminalRequest.seq === lastRenameSeqRef.current) return;
+    lastRenameSeqRef.current = renameTerminalRequest.seq;
+    const { id, title } = renameTerminalRequest;
+    const nextTitle = title.trim() || null;
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === id ? { ...tab, customTitle: nextTitle } : tab
+      )
+    );
+  }, [renameTerminalRequest]);
 
   const restartTab = useCallback(
     async (tab: TerminalTab) => {
@@ -546,15 +597,34 @@ export function TerminalPanel({
     [fitActiveTerminal, onNotify, t]
   );
 
-  // Auto-create first terminal tab for THIS session when expanded with 0 tabs
+  // Auto-create PTY for activeTerminalId (embedded mode) or first tab (dock mode)
   useEffect(() => {
-    if (!open || sessionTabs.length > 0) return;
+    if (!open) return;
+    if (embedded && activeTerminalId) {
+      if (tabs.some((tab) => tab.id === activeTerminalId)) return;
+      if (creatingTerminalIdsRef.current.has(activeTerminalId)) return;
+      creatingTerminalIdsRef.current.add(activeTerminalId);
+      void createTab(sessionKey, workspacePath, activeTerminalId).finally(() => {
+        creatingTerminalIdsRef.current.delete(activeTerminalId);
+      });
+      return;
+    }
+    if (sessionTabs.length > 0) return;
     if (creatingSessionRef.current.has(sessionKey)) return;
     creatingSessionRef.current.add(sessionKey);
     void createTab(sessionKey, workspacePath).finally(() => {
       creatingSessionRef.current.delete(sessionKey);
     });
-  }, [open, sessionTabs.length, sessionKey, workspacePath, createTab]);
+  }, [
+    open,
+    embedded,
+    activeTerminalId,
+    tabs,
+    sessionTabs.length,
+    sessionKey,
+    workspacePath,
+    createTab,
+  ]);
 
   // Refit & focus when becoming visible, switching session, or switching active tab
   useEffect(() => {
@@ -621,9 +691,9 @@ export function TerminalPanel({
     };
   }, []);
 
-  // Vertical top-border drag resize
+  // Vertical top-border drag resize (dock mode only)
   useEffect(() => {
-    if (!dragging) return;
+    if (!dragging || embedded || !onChangeHeight) return;
     const onMove = (e: MouseEvent) => {
       const dy = dragStartRef.current.y - e.clientY;
       const next = Math.round(
@@ -646,7 +716,76 @@ export function TerminalPanel({
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
-  }, [dragging, onChangeHeight]);
+  }, [dragging, embedded, onChangeHeight]);
+
+  if (embedded) {
+    return (
+      <section className="terminal-pane flex h-full min-h-0 w-full flex-1 flex-col">
+        {activeTab && (
+          <div className="terminal-pane-bar flex h-8 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-3 select-none">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  activeTab.status === "running"
+                    ? "bg-emerald-400"
+                    : activeTab.status === "starting"
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-zinc-500"
+                }`}
+              />
+              <span
+                title={activeTab.cwd}
+                className="truncate font-mono text-micro text-zinc-400"
+              >
+                {activeTab.cwd}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Tooltip content={t("terminal.clear")}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    instancesRef.current.get(activeTab.id)?.term.clear();
+                    instancesRef.current.get(activeTab.id)?.term.focus();
+                  }}
+                  className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <Eraser className="h-3 w-3" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("terminal.restart")}>
+                <button
+                  type="button"
+                  onClick={() => void restartTab(activeTab)}
+                  className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
+        )}
+        <div className="relative min-h-0 flex-1 overflow-hidden px-2 py-1.5">
+          {tabs.map((tab) => {
+            const visible =
+              tab.sessionKey === sessionKey && tab.id === activeId;
+            return (
+              <div
+                key={tab.id}
+                ref={(el) => {
+                  if (el) {
+                    containersRef.current.set(tab.id, el);
+                    mountXterm(tab.id, el);
+                  }
+                }}
+                className={`h-full w-full ${visible ? "block" : "hidden"}`}
+              />
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
 
   const showCollapsedDock = !open && sessionTabs.length > 0;
 
@@ -702,7 +841,7 @@ export function TerminalPanel({
             dragStartRef.current = { y: e.clientY, h: height };
             setDragging(true);
           }}
-          onDoubleClick={() => onChangeHeight(240)}
+          onDoubleClick={() => onChangeHeight?.(240)}
           className="group absolute -top-1 right-0 left-0 z-20 h-2 cursor-row-resize"
         >
           <div

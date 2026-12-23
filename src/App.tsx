@@ -27,6 +27,9 @@ import {
   TerminalPanel,
   type SessionTerminalStats,
 } from "./components/TerminalPanel";
+import { WorkspaceTabDrawer } from "./components/WorkspaceTabDrawer";
+import type { FilePreviewTarget } from "./components/MarkdownRenderer";
+import { analyzeConversationTurns, inferProjectRoot } from "./turnChanges";
 import { UpdateModal, type UpdaterUiState } from "./components/UpdateModal";
 import {
   applyAppearance,
@@ -43,8 +46,10 @@ import type {
   CompletedSessionNotice,
   DetectedCli,
   ExecutionMode,
+  GitStatusReport,
   HandoffDraft,
   ReasoningEffort,
+  RightPanelMode,
   SessionDetail,
   SessionSummary,
   SyncReport,
@@ -52,6 +57,8 @@ import type {
   UpdateProgressEvent,
   WorkspaceActivity,
   WorkspaceStat,
+  WorkspaceTabItem,
+  WorkspaceTabKind,
 } from "./types";
 
 const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
@@ -202,9 +209,6 @@ export default function App() {
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
-  const [terminalOpenBySession, setTerminalOpenBySession] = useState<
-    Record<string, boolean>
-  >({});
   const [terminalStatsBySession, setTerminalStatsBySession] = useState<
     Record<string, SessionTerminalStats>
   >({});
@@ -215,6 +219,28 @@ export default function App() {
     from: string;
     to: string;
   } | null>(null);
+  const [rightPanelMode, setRightPanelMode] = useState<RightPanelMode>("closed");
+  const [rightPanelMaximized, setRightPanelMaximized] = useState(false);
+  const [summaryPopoverOpen, setSummaryPopoverOpen] = useState(false);
+  const [drawerStateBySession, setDrawerStateBySession] = useState<
+    Record<string, { tabs: WorkspaceTabItem[]; activeTabId: string | null }>
+  >({});
+  const drawerStateBySessionRef = useRef(drawerStateBySession);
+  drawerStateBySessionRef.current = drawerStateBySession;
+  const [selectedTurnNumber, setSelectedTurnNumber] = useState<number | null>(
+    null
+  );
+  const [closeTerminalRequest, setCloseTerminalRequest] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  const [renameTerminalRequest, setRenameTerminalRequest] = useState<{
+    id: string;
+    title: string;
+    seq: number;
+  } | null>(null);
+  const [gitInfo, setGitInfo] = useState<GitStatusReport | null>(null);
+  const [loadingGit, setLoadingGit] = useState(false);
 
   const [statsDays, setStatsDays] = useState<number | null>(1);
   const [stats, setStats] = useState<TokenStatsReport | null>(null);
@@ -709,9 +735,15 @@ export default function App() {
         delete composerPrefsRef.current[oldKey];
       }
       setMigratedTerminalSession({ from: oldKey, to: sessionId });
-      setTerminalOpenBySession((prev) => {
+      setDrawerStateBySession((prev) => {
         if (!(oldKey in prev)) return prev;
-        const next = { ...prev, [sessionId]: prev[oldKey] };
+        const target = prev[sessionId];
+        const source = prev[oldKey];
+        const next = {
+          ...prev,
+          [sessionId]:
+            target && target.tabs.length > 0 ? target : source,
+        };
         delete next[oldKey];
         return next;
       });
@@ -1183,7 +1215,7 @@ export default function App() {
       await api.deleteArchivedSession(target.id);
       setDeleteTarget(null);
       setDeletedTerminalSessionId(target.id);
-      setTerminalOpenBySession((prev) => {
+      setDrawerStateBySession((prev) => {
         if (!(target.id in prev)) return prev;
         const next = { ...prev };
         delete next[target.id];
@@ -1925,15 +1957,375 @@ export default function App() {
   const activeTerminalSessionKeyRef = useRef(activeTerminalSessionKey);
   activeTerminalSessionKeyRef.current = activeTerminalSessionKey;
 
-  const activeTerminalOpen = Boolean(
-    terminalOpenBySession[activeTerminalSessionKey]
-  );
   const activeTerminalStats =
     terminalStatsBySession[activeTerminalSessionKey] ?? {
       total: 0,
       running: 0,
       tabs: [],
     };
+
+  const inferredProjectRoot = useMemo(() => {
+    if (!detail) return null;
+    return inferProjectRoot(detail.touchedFiles, detail.summary.workspacePath);
+  }, [detail]);
+
+  const conversationTurns = useMemo(() => {
+    if (!detail) return [];
+    return analyzeConversationTurns(detail.messages, inferredProjectRoot);
+  }, [detail, inferredProjectRoot]);
+
+  // Reset per-session selected turn & summary popover when switching sessions
+  useEffect(() => {
+    setSelectedTurnNumber(null);
+    setSummaryPopoverOpen(false);
+  }, [detail?.summary.id]);
+
+  const activeGitRoot =
+    inferredProjectRoot ??
+    detail?.summary.workspacePath ??
+    composeTarget?.workspacePath ??
+    currentTurn?.workspacePath ??
+    selectedWorkspace ??
+    null;
+
+  const refreshGitInfo = useCallback(async () => {
+    if (!activeGitRoot) {
+      setGitInfo(null);
+      return;
+    }
+    setLoadingGit(true);
+    try {
+      const report = await api.gitStatus(activeGitRoot);
+      setGitInfo(report);
+    } catch {
+      setGitInfo(null);
+    } finally {
+      setLoadingGit(false);
+    }
+  }, [activeGitRoot]);
+
+  useEffect(() => {
+    void refreshGitInfo();
+  }, [refreshGitInfo]);
+
+  const currentDrawerState = drawerStateBySession[activeTerminalSessionKey];
+  const currentDrawerTabs = currentDrawerState?.tabs ?? [];
+
+  const currentActiveDrawerTabId = useMemo(() => {
+    const preferred = currentDrawerState?.activeTabId ?? null;
+    if (preferred && currentDrawerTabs.some((t) => t.id === preferred)) {
+      return preferred;
+    }
+    return currentDrawerTabs[0]?.id ?? null;
+  }, [currentDrawerState?.activeTabId, currentDrawerTabs]);
+
+  const currentActiveDrawerTab = useMemo(
+    () =>
+      currentDrawerTabs.find((t) => t.id === currentActiveDrawerTabId) ?? null,
+    [currentDrawerTabs, currentActiveDrawerTabId]
+  );
+
+  const makeTabItem = useCallback((kind: WorkspaceTabKind, forcedTerminalId?: string): WorkspaceTabItem => {
+    const id = `wtab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === "terminal") {
+      return {
+        id,
+        kind,
+        title: "Terminal",
+        terminalId:
+          forcedTerminalId ??
+          `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+    }
+    return {
+      id,
+      kind,
+      title: kind,
+    };
+  }, []);
+
+  const handleToggleSummary = useCallback(() => {
+    setRightPanelMode((mode) => {
+      if (mode === "tabs") {
+        setSummaryPopoverOpen((open) => !open);
+        return mode;
+      }
+      if (mode === "summary") {
+        return "closed";
+      }
+      return "summary";
+    });
+  }, []);
+
+  const handleToggleTabs = useCallback(() => {
+    if (rightPanelMode === "tabs") {
+      setRightPanelMode("closed");
+      setSummaryPopoverOpen(false);
+      setRightPanelMaximized(false);
+      return;
+    }
+    const key = activeTerminalSessionKeyRef.current;
+    const existing = drawerStateBySessionRef.current[key];
+    if (!existing || existing.tabs.length === 0) {
+      const fresh = makeTabItem("new");
+      setDrawerStateBySession((prev) => {
+        const cur = prev[key];
+        if (cur && cur.tabs.length > 0) return prev;
+        return { ...prev, [key]: { tabs: [fresh], activeTabId: fresh.id } };
+      });
+    }
+    setSummaryPopoverOpen(false);
+    setRightPanelMode("tabs");
+  }, [rightPanelMode, makeTabItem]);
+
+  const handleCreateDrawerTab = useCallback(
+    (kind: WorkspaceTabKind) => {
+      const key = activeTerminalSessionKeyRef.current;
+      const item = makeTabItem(kind);
+      setDrawerStateBySession((prev) => {
+        const cur = prev[key] ?? { tabs: [], activeTabId: null };
+        return {
+          ...prev,
+          [key]: { tabs: [...cur.tabs, item], activeTabId: item.id },
+        };
+      });
+      setRightPanelMode("tabs");
+      setSummaryPopoverOpen(false);
+    },
+    [makeTabItem]
+  );
+
+  const handleSwitchDrawerTabKind = useCallback(
+    (tabId: string, kind: WorkspaceTabKind) => {
+      const key = activeTerminalSessionKeyRef.current;
+      const freshTermId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setDrawerStateBySession((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [key]: {
+            tabs: cur.tabs.map((item) => {
+              if (item.id !== tabId) return item;
+              if (kind === "terminal") {
+                return {
+                  ...item,
+                  kind,
+                  terminalId: item.terminalId ?? freshTermId,
+                };
+              }
+              if (kind === "file") {
+                return {
+                  ...item,
+                  kind,
+                  terminalId: undefined,
+                  filePath: undefined,
+                  lineStart: undefined,
+                  lineEnd: undefined,
+                };
+              }
+              return { ...item, kind, terminalId: undefined };
+            }),
+            activeTabId: tabId,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const handleOpenOrFocusKindTab = useCallback(
+    (kind: WorkspaceTabKind, targetSessionKey?: string) => {
+      const key = targetSessionKey ?? activeTerminalSessionKeyRef.current;
+      const created = makeTabItem(
+        kind,
+        kind === "terminal"
+          ? terminalStatsBySession[key]?.tabs[0]?.id
+          : undefined
+      );
+      const fallbackTermId =
+        terminalStatsBySession[key]?.tabs[0]?.id ??
+        `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setRightPanelMode("tabs");
+      setSummaryPopoverOpen(false);
+      setDrawerStateBySession((prev) => {
+        const cur = prev[key] ?? { tabs: [], activeTabId: null };
+        const existing = cur.tabs.find((item) => item.kind === kind);
+        if (existing) {
+          return {
+            ...prev,
+            [key]: { tabs: cur.tabs, activeTabId: existing.id },
+          };
+        }
+        const newTab = cur.tabs.find(
+          (item) => item.id === cur.activeTabId && item.kind === "new"
+        );
+        if (newTab) {
+          const replacement =
+            kind === "terminal"
+              ? { ...newTab, kind, terminalId: fallbackTermId }
+              : { ...newTab, kind };
+          return {
+            ...prev,
+            [key]: {
+              tabs: cur.tabs.map((item) =>
+                item.id === newTab.id ? replacement : item
+              ),
+              activeTabId: replacement.id,
+            },
+          };
+        }
+        return {
+          ...prev,
+          [key]: { tabs: [...cur.tabs, created], activeTabId: created.id },
+        };
+      });
+    },
+    [makeTabItem, terminalStatsBySession]
+  );
+
+  const handleOpenChangesTab = useCallback(() => {
+    void refreshGitInfo();
+    handleOpenOrFocusKindTab("changes");
+  }, [refreshGitInfo, handleOpenOrFocusKindTab]);
+
+  const handleOpenNewFileTab = useCallback((target: FilePreviewTarget) => {
+    const key = activeTerminalSessionKeyRef.current;
+    const baseName = target.path.split("/").filter(Boolean).pop() ?? target.path;
+    const newTab: WorkspaceTabItem = {
+      id: `wtab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: "file",
+      title: baseName,
+      filePath: target.path,
+      lineStart: target.lineStart,
+      lineEnd: target.lineEnd,
+    };
+    setRightPanelMode("tabs");
+    setSummaryPopoverOpen(false);
+    setDrawerStateBySession((prev) => {
+      const cur = prev[key] ?? { tabs: [], activeTabId: null };
+      const existing = cur.tabs.find(
+        (item) => item.kind === "file" && item.filePath === target.path
+      );
+      if (existing) {
+        return {
+          ...prev,
+          [key]: {
+            tabs: cur.tabs.map((item) =>
+              item.id === existing.id
+                ? {
+                    ...item,
+                    lineStart: target.lineStart,
+                    lineEnd: target.lineEnd,
+                  }
+                : item
+            ),
+            activeTabId: existing.id,
+          },
+        };
+      }
+      return {
+        ...prev,
+        [key]: { tabs: [...cur.tabs, newTab], activeTabId: newTab.id },
+      };
+    });
+  }, []);
+
+  const handleUpdateFileTab = useCallback(
+    (tabId: string, target: FilePreviewTarget) => {
+      const key = activeTerminalSessionKeyRef.current;
+      const baseName = target.path.split("/").filter(Boolean).pop() ?? target.path;
+      setDrawerStateBySession((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [key]: {
+            tabs: cur.tabs.map((item) =>
+              item.id === tabId
+                ? {
+                    ...item,
+                    title: baseName,
+                    filePath: target.path,
+                    lineStart: target.lineStart,
+                    lineEnd: target.lineEnd,
+                  }
+                : item
+            ),
+            activeTabId: tabId,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const handleOpenFileInDrawer = useCallback(
+    (target: FilePreviewTarget) => {
+      if (
+        rightPanelMode === "tabs" &&
+        currentActiveDrawerTab?.kind === "file"
+      ) {
+        handleUpdateFileTab(currentActiveDrawerTab.id, target);
+      } else {
+        handleOpenNewFileTab(target);
+      }
+    },
+    [
+      rightPanelMode,
+      currentActiveDrawerTab,
+      handleUpdateFileTab,
+      handleOpenNewFileTab,
+    ]
+  );
+
+  const handleOpenTurnChanges = useCallback(
+    (turnNumber: number) => {
+      setSelectedTurnNumber(turnNumber);
+      const turn = conversationTurns.find(
+        (item) => item.turnNumber === turnNumber
+      );
+      const firstPath = turn?.changes[0]?.path;
+      if (firstPath) {
+        handleOpenNewFileTab({ path: firstPath });
+      } else if (gitInfo?.isRepo) {
+        handleOpenChangesTab();
+      }
+    },
+    [
+      conversationTurns,
+      gitInfo?.isRepo,
+      handleOpenNewFileTab,
+      handleOpenChangesTab,
+    ]
+  );
+
+  const handleCloseDrawerTab = useCallback((tabId: string) => {
+    const key = activeTerminalSessionKeyRef.current;
+    const cur = drawerStateBySessionRef.current[key];
+    if (!cur) return;
+    const idx = cur.tabs.findIndex((item) => item.id === tabId);
+    if (idx < 0) return;
+    const removed = cur.tabs[idx];
+    const nextTabs = cur.tabs.filter((item) => item.id !== tabId);
+    const nextActiveId =
+      cur.activeTabId !== tabId
+        ? cur.activeTabId
+        : nextTabs[Math.max(0, idx - 1)]?.id ?? nextTabs[0]?.id ?? null;
+
+    if (removed.kind === "terminal" && removed.terminalId) {
+      setCloseTerminalRequest({ id: removed.terminalId, seq: Date.now() });
+    }
+    if (nextTabs.length === 0) {
+      setRightPanelMode("closed");
+      setRightPanelMaximized(false);
+      setSummaryPopoverOpen(false);
+    }
+    setDrawerStateBySession((prev) => ({
+      ...prev,
+      [key]: { tabs: nextTabs, activeTabId: nextActiveId },
+    }));
+  }, []);
 
   const { totalTerminalSessions, totalRunningTerminals } = useMemo(() => {
     let sessionCount = 0;
@@ -1966,9 +2358,9 @@ export default function App() {
       setComposeTarget(null);
       setSelectedKey(sessionKey);
       clearCompletedNotice(sessionKey);
-      setTerminalOpenBySession((prev) => ({ ...prev, [sessionKey]: true }));
+      handleOpenOrFocusKindTab("terminal", sessionKey);
     },
-    [clearCompletedNotice]
+    [clearCompletedNotice, handleOpenOrFocusKindTab]
   );
 
   const workspaceActivityByPath = useMemo(() => {
@@ -2048,17 +2440,31 @@ export default function App() {
     terminalStatsBySession,
   ]);
 
-  const setActiveTerminalOpen = useCallback((open: boolean) => {
-    const key = activeTerminalSessionKeyRef.current;
-    setTerminalOpenBySession((prev) =>
-      prev[key] === open ? prev : { ...prev, [key]: open }
-    );
-  }, []);
+  const setActiveTerminalOpen = useCallback(
+    (open: boolean) => {
+      if (open) {
+        handleOpenOrFocusKindTab("terminal");
+      } else {
+        setRightPanelMode("closed");
+        setRightPanelMaximized(false);
+        setSummaryPopoverOpen(false);
+      }
+    },
+    [handleOpenOrFocusKindTab]
+  );
 
   const toggleActiveTerminal = useCallback(() => {
-    const key = activeTerminalSessionKeyRef.current;
-    setTerminalOpenBySession((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+    if (
+      rightPanelMode === "tabs" &&
+      currentActiveDrawerTab?.kind === "terminal"
+    ) {
+      setRightPanelMode("closed");
+      setRightPanelMaximized(false);
+      setSummaryPopoverOpen(false);
+    } else {
+      handleOpenOrFocusKindTab("terminal");
+    }
+  }, [rightPanelMode, currentActiveDrawerTab, handleOpenOrFocusKindTab]);
 
   useEffect(() => {
     const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -2283,32 +2689,150 @@ export default function App() {
           />
         )}
 
-        <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-          <ConversationView
-            detail={detail}
-            activeTurn={currentTurn}
-            composeTarget={composeTarget}
-            loading={loadingDetail}
-            sidebarCollapsed={settings.sidebarCollapsed}
-            sessionListCollapsed={settings.sessionListCollapsed}
-            onExpandSidebar={() =>
-              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
-            }
-            onExpandSessionList={() =>
-              setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
-            }
-            selectedModel={selectedModel}
-            executionMode={executionMode}
-            reasoningEffort={reasoningEffort}
-            terminalOpen={activeTerminalOpen}
-            terminalTabCount={activeTerminalStats.total}
-            terminalRunningCount={activeTerminalStats.running}
-            onToggleTerminal={toggleActiveTerminal}
-            promptTemplates={settings.promptTemplates}
-            drawerMaxWidth={drawerMaxWidth}
+        <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+          {!(rightPanelMode === "tabs" && rightPanelMaximized) && (
+            <ConversationView
+              detail={detail}
+              activeTurn={currentTurn}
+              composeTarget={composeTarget}
+              loading={loadingDetail}
+              sidebarCollapsed={settings.sidebarCollapsed}
+              sessionListCollapsed={settings.sessionListCollapsed}
+              onExpandSidebar={() =>
+                setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+              }
+              onExpandSessionList={() =>
+                setSettings((prev) => ({
+                  ...prev,
+                  sessionListCollapsed: false,
+                }))
+              }
+              selectedModel={selectedModel}
+              executionMode={executionMode}
+              reasoningEffort={reasoningEffort}
+              promptTemplates={settings.promptTemplates}
+              rightPanelMode={rightPanelMode}
+              summaryPopoverOpen={summaryPopoverOpen}
+              gitInfo={gitInfo}
+              loadingGit={loadingGit}
+              inferredProjectRoot={inferredProjectRoot}
+              conversationTurns={conversationTurns}
+              selectedTurnNumber={selectedTurnNumber}
+              onSelectTurnNumber={setSelectedTurnNumber}
+              onToggleSummary={handleToggleSummary}
+              onOpenSummaryPopover={() => setSummaryPopoverOpen(true)}
+              onCloseSummaryPopover={() => setSummaryPopoverOpen(false)}
+              onToggleTabs={handleToggleTabs}
+              onOpenChangesTab={handleOpenChangesTab}
+              onOpenFileInDrawer={handleOpenFileInDrawer}
+              onOpenTurnChanges={handleOpenTurnChanges}
+              onRefreshGit={() => void refreshGitInfo()}
+              onChangeModel={(model) => {
+                setSelectedModel(model);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model,
+                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                    executionMode: prev?.executionMode ?? executionMode,
+                  };
+                }
+              }}
+              onChangeMode={(mode) => {
+                setExecutionMode(mode);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model: prev?.model ?? selectedModel,
+                    reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
+                    executionMode: mode,
+                  };
+                }
+              }}
+              onChangeEffort={(effort) => {
+                setReasoningEffort(effort);
+                if (selectedKey) {
+                  const prev = composerPrefsRef.current[selectedKey];
+                  composerPrefsRef.current[selectedKey] = {
+                    model: prev?.model ?? selectedModel,
+                    reasoningEffort: effort,
+                    executionMode: prev?.executionMode ?? executionMode,
+                  };
+                }
+              }}
+              onSendFollowUp={handleSendFollowUp}
+              onStartComposedChat={handleStartComposedChat}
+              onCancelTurn={(id) => void handleCancelTurn(id)}
+              onRetryTurn={handleRetryTurn}
+              onDismissTurn={handleDismissTurn}
+              onTogglePin={(id) => void handleTogglePin(id)}
+              onToggleArchive={(id) => void handleToggleArchive(id)}
+              onRequestDelete={(session) => setDeleteTarget(session)}
+              onOpenNewChat={() => setShowNewChatModal(true)}
+              onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
+              onNotify={notify}
+            />
+          )}
+
+          <WorkspaceTabDrawer
+            mode={rightPanelMode}
+            maximized={rightPanelMaximized}
+            tabs={currentDrawerTabs}
+            activeTabId={currentActiveDrawerTabId}
+            workspacePath={detail?.summary.workspacePath ?? activeTerminalWorkspace}
+            inferredProjectRoot={inferredProjectRoot}
+            gitInfo={gitInfo}
+            loadingGit={loadingGit}
+            touchedFiles={detail?.touchedFiles ?? []}
+            turns={conversationTurns}
+            terminalStats={activeTerminalStats}
+            maxWidth={drawerMaxWidth}
             drawerWidth={settings.drawerWidth}
             drawerPreviewWidth={settings.drawerPreviewWidth}
-            drawerTreeWidth={settings.drawerTreeWidth}
+            terminalHost={
+              <TerminalPanel
+                embedded
+                sessionKey={activeTerminalSessionKey}
+                open={
+                  rightPanelMode === "tabs" &&
+                  currentActiveDrawerTab?.kind === "terminal"
+                }
+                activeTerminalId={currentActiveDrawerTab?.terminalId ?? null}
+                workspacePath={activeTerminalWorkspace}
+                effectiveTheme={effectiveTheme}
+                deletedSessionId={deletedTerminalSessionId}
+                migratedSession={migratedTerminalSession}
+                closeTerminalRequest={closeTerminalRequest}
+                renameTerminalRequest={renameTerminalRequest}
+                onStatsChange={setTerminalStatsBySession}
+                onNotify={notify}
+              />
+            }
+            onToggleSummary={handleToggleSummary}
+            onToggleTabs={handleToggleTabs}
+            onToggleMaximize={() => setRightPanelMaximized((v) => !v)}
+            onSelectTab={(tabId) => {
+              const key = activeTerminalSessionKeyRef.current;
+              setDrawerStateBySession((prev) => {
+                const cur = prev[key];
+                if (!cur) return prev;
+                return { ...prev, [key]: { tabs: cur.tabs, activeTabId: tabId } };
+              });
+            }}
+            onCloseTab={handleCloseDrawerTab}
+            onCreateTab={handleCreateDrawerTab}
+            onSwitchTabKind={handleSwitchDrawerTabKind}
+            onOpenChangesTab={handleOpenChangesTab}
+            onOpenNewFileTab={handleOpenNewFileTab}
+            onUpdateFileTab={handleUpdateFileTab}
+            onRenameTerminalTab={(terminalId, title) =>
+              setRenameTerminalRequest({
+                id: terminalId,
+                title,
+                seq: Date.now(),
+              })
+            }
+            onRefreshGit={() => void refreshGitInfo()}
             onChangeDrawerWidth={(w) =>
               setSettings((prev) =>
                 prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
@@ -2321,77 +2845,6 @@ export default function App() {
                   : { ...prev, drawerPreviewWidth: w }
               )
             }
-            onChangeDrawerTreeWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerTreeWidth === w
-                  ? prev
-                  : { ...prev, drawerTreeWidth: w }
-              )
-            }
-            onChangeModel={(model) => {
-              setSelectedModel(model);
-              if (selectedKey) {
-                const prev = composerPrefsRef.current[selectedKey];
-                composerPrefsRef.current[selectedKey] = {
-                  model,
-                  reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
-                  executionMode: prev?.executionMode ?? executionMode,
-                };
-              }
-            }}
-            onChangeMode={(mode) => {
-              setExecutionMode(mode);
-              if (selectedKey) {
-                const prev = composerPrefsRef.current[selectedKey];
-                composerPrefsRef.current[selectedKey] = {
-                  model: prev?.model ?? selectedModel,
-                  reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
-                  executionMode: mode,
-                };
-              }
-            }}
-            onChangeEffort={(effort) => {
-              setReasoningEffort(effort);
-              if (selectedKey) {
-                const prev = composerPrefsRef.current[selectedKey];
-                composerPrefsRef.current[selectedKey] = {
-                  model: prev?.model ?? selectedModel,
-                  reasoningEffort: effort,
-                  executionMode: prev?.executionMode ?? executionMode,
-                };
-              }
-            }}
-            onSendFollowUp={handleSendFollowUp}
-            onStartComposedChat={handleStartComposedChat}
-            onCancelTurn={(id) => void handleCancelTurn(id)}
-            onRetryTurn={handleRetryTurn}
-            onDismissTurn={handleDismissTurn}
-            onTogglePin={(id) => void handleTogglePin(id)}
-            onToggleArchive={(id) => void handleToggleArchive(id)}
-            onRequestDelete={(session) => setDeleteTarget(session)}
-            onOpenNewChat={() => setShowNewChatModal(true)}
-            onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
-            onNotify={notify}
-          />
-
-          <TerminalPanel
-            sessionKey={activeTerminalSessionKey}
-            open={activeTerminalOpen}
-            height={settings.terminalHeight}
-            workspacePath={activeTerminalWorkspace}
-            effectiveTheme={effectiveTheme}
-            deletedSessionId={deletedTerminalSessionId}
-            migratedSession={migratedTerminalSession}
-            onChangeHeight={(h) =>
-              setSettings((prev) =>
-                prev.terminalHeight === h
-                  ? prev
-                  : { ...prev, terminalHeight: h }
-              )
-            }
-            onExpand={() => setActiveTerminalOpen(true)}
-            onCollapse={() => setActiveTerminalOpen(false)}
-            onStatsChange={setTerminalStatsBySession}
             onNotify={notify}
           />
         </div>

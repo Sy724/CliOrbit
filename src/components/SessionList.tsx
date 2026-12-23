@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   SquarePen,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -23,7 +24,13 @@ import {
 import { useI18n } from "../i18n";
 import { Tooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
+import type { SessionTerminalStats } from "./TerminalPanel";
 import type { ActiveChatTurn, CliSource, SessionSummary } from "../types";
+
+function shortDirName(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : path;
+}
 
 interface SessionListProps {
   width: number;
@@ -36,6 +43,10 @@ interface SessionListProps {
   selectedSource: CliSource | null;
   selectedWorkspace: string | null;
   archivedOnly: boolean;
+  terminalsOnly: boolean;
+  terminalStatsBySession: Record<string, SessionTerminalStats>;
+  totalTerminalSessions: number;
+  totalRunningTerminals: number;
   isComposingNew: boolean;
   search: string;
   loading: boolean;
@@ -46,6 +57,8 @@ interface SessionListProps {
   onToggleArchive: (sessionId: string) => void;
   onRequestDelete: (session: SessionSummary) => void;
   onExitArchived: () => void;
+  onToggleTerminalsOnly: (val: boolean) => void;
+  onOpenSessionTerminal: (sessionKey: string) => void;
   onDismissTurn: (turnKey: string) => void;
   onExpandSidebar: () => void;
   onCollapse: () => void;
@@ -62,6 +75,10 @@ export function SessionList({
   selectedSource,
   selectedWorkspace,
   archivedOnly,
+  terminalsOnly,
+  terminalStatsBySession,
+  totalTerminalSessions,
+  totalRunningTerminals,
   isComposingNew,
   search,
   loading,
@@ -72,6 +89,8 @@ export function SessionList({
   onToggleArchive,
   onRequestDelete,
   onExitArchived,
+  onToggleTerminalsOnly,
+  onOpenSessionTerminal,
   onDismissTurn,
   onExpandSidebar,
   onCollapse,
@@ -79,6 +98,87 @@ export function SessionList({
   const { locale, t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
   const visibleDrafts = archivedOnly ? [] : draftTurns;
+
+  const renderTerminalBadge = (
+    targetKey: string,
+    stats: SessionTerminalStats | undefined
+  ) => {
+    if (!stats || stats.total === 0) return null;
+    const hasRunning = stats.running > 0;
+    const header = hasRunning
+      ? t("sessionList.terminalTooltipHeader", {
+          total: stats.total,
+          running: stats.running,
+        })
+      : t("sessionList.terminalTooltipExited", { total: stats.total });
+    const visibleTabs = stats.tabs.slice(0, 6);
+    const extraCount = stats.tabs.length - visibleTabs.length;
+
+    const tipContent = (
+      <div className="min-w-[210px] max-w-[260px] space-y-1.5 py-0.5">
+        <div className="flex items-center justify-between gap-2 text-caption font-medium text-zinc-100">
+          <span>{header}</span>
+        </div>
+        {visibleTabs.length > 0 && (
+          <div className="space-y-1 border-t border-zinc-800/90 pt-1.5">
+            {visibleTabs.map((tab) => {
+              const tabRunning =
+                tab.status === "running" || tab.status === "starting";
+              return (
+                <div
+                  key={tab.id}
+                  className="flex items-center justify-between gap-2 text-micro"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 text-zinc-200">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        tabRunning ? "bg-emerald-400" : "bg-zinc-500"
+                      }`}
+                    />
+                    <span className="truncate font-mono">{tab.label}</span>
+                  </span>
+                  <span className="shrink-0 text-zinc-500">
+                    {tabRunning
+                      ? shortDirName(tab.cwd)
+                      : t("sessionList.terminalStatusExited")}
+                  </span>
+                </div>
+              );
+            })}
+            {extraCount > 0 && (
+              <div className="text-micro text-zinc-500">+{extraCount}</div>
+            )}
+          </div>
+        )}
+        <div className="border-t border-zinc-800/90 pt-1 text-micro text-zinc-500">
+          {t("sessionList.terminalTooltipClickHint")}
+        </div>
+      </div>
+    );
+
+    return (
+      <Tooltip content={tipContent} side="bottom">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenSessionTerminal(targetKey);
+          }}
+          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-medium transition ${
+            hasRunning
+              ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+              : "border-zinc-700/70 bg-zinc-800/70 text-zinc-400 hover:bg-zinc-700/70 hover:text-zinc-200"
+          }`}
+        >
+          <Terminal className="h-2.5 w-2.5 shrink-0" />
+          <span>{stats.total}</span>
+          {hasRunning && (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+          )}
+        </button>
+      </Tooltip>
+    );
+  };
   const selectedWsName = selectedWorkspace
     ? selectedWorkspace.split("/").filter(Boolean).pop() ?? selectedWorkspace
     : null;
@@ -150,6 +250,27 @@ export function SessionList({
             </button>
           )}
         </div>
+        {(totalTerminalSessions > 0 || terminalsOnly) && (
+          <Tooltip content={t("sessionList.terminalsFilterTooltip")}>
+            <button
+              type="button"
+              onClick={() => onToggleTerminalsOnly(!terminalsOnly)}
+              className={`flex h-7 shrink-0 items-center gap-1 rounded-lg border px-1.5 transition ${
+                terminalsOnly
+                  ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-300"
+                  : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+              }`}
+            >
+              <Terminal className="h-3 w-3 shrink-0" />
+              <span className="text-micro font-semibold">
+                {totalTerminalSessions}
+              </span>
+              {totalRunningTerminals > 0 && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              )}
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content={quickNewTitle}>
           <button
             type="button"
@@ -194,6 +315,26 @@ export function SessionList({
         </div>
       )}
 
+      {/* Terminals-only view indicator banner */}
+      {terminalsOnly && (
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/60 bg-zinc-900/65 px-3.5 py-1.5 text-caption">
+          <span className="inline-flex items-center gap-1.5 font-medium text-zinc-300">
+            <Terminal className="h-3 w-3 text-emerald-400" />
+            {t("sessionList.terminalsBanner")}
+            <span className="text-zinc-500">
+              ({sessions.length + visibleDrafts.length})
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onToggleTerminalsOnly(false)}
+            className="text-emerald-400 transition hover:text-emerald-300 hover:underline"
+          >
+            {t("sessionList.exitTerminals")}
+          </button>
+        </div>
+      )}
+
       {/* List */}
       <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
         {/* In-flight brand-new conversations */}
@@ -229,6 +370,13 @@ export function SessionList({
                       {t("sessionList.statusNew")}
                     </span>
                   )}
+                  {renderTerminalBadge(
+                    turn.key,
+                    terminalStatsBySession[turn.key] ??
+                      (turn.resolvedSessionId
+                        ? terminalStatsBySession[turn.resolvedSessionId]
+                        : undefined)
+                  )}
                 </div>
                 {turn.status !== "running" ? (
                   <button
@@ -263,13 +411,17 @@ export function SessionList({
           </div>
         ) : sessions.length === 0 && visibleDrafts.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-2.5 px-6 text-center text-xs text-zinc-500">
-            {archivedOnly ? (
+            {terminalsOnly ? (
+              <Terminal className="h-6 w-6 text-zinc-700" />
+            ) : archivedOnly ? (
               <Archive className="h-6 w-6 text-zinc-700" />
             ) : (
               <MessageSquare className="h-6 w-6 text-zinc-700" />
             )}
             <p>
-              {archivedOnly
+              {terminalsOnly
+                ? t("sessionList.emptyTerminals")
+                : archivedOnly
                 ? search
                   ? t("sessionList.emptyArchivedSearch")
                   : t("sessionList.emptyArchived")
@@ -279,7 +431,16 @@ export function SessionList({
                 ? t("sessionList.emptyWorkspace", { workspace: selectedWsName })
                 : t("sessionList.emptyDefault")}
             </p>
-            {!archivedOnly && !search && selectedWorkspace && (
+            {terminalsOnly && (
+              <button
+                type="button"
+                onClick={() => onToggleTerminalsOnly(false)}
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 px-3 py-1.5 text-caption font-medium text-zinc-200 transition hover:bg-zinc-700"
+              >
+                {t("sessionList.exitTerminals")}
+              </button>
+            )}
+            {!terminalsOnly && !archivedOnly && !search && selectedWorkspace && (
               <button
                 type="button"
                 onClick={onQuickNewChat}
@@ -323,6 +484,10 @@ export function SessionList({
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
                         {t("sessionList.statusRunning")}
                       </span>
+                    )}
+                    {renderTerminalBadge(
+                      session.id,
+                      terminalStatsBySession[session.id]
                     )}
                   </div>
                   <div className="flex items-center gap-1">

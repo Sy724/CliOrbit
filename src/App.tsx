@@ -144,6 +144,7 @@ export default function App() {
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [archivedCount, setArchivedCount] = useState(0);
+  const [terminalsOnly, setTerminalsOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -1808,7 +1809,64 @@ export default function App() {
     terminalStatsBySession[activeTerminalSessionKey] ?? {
       total: 0,
       running: 0,
+      tabs: [],
     };
+
+  const { totalTerminalSessions, totalRunningTerminals } = useMemo(() => {
+    let sessionCount = 0;
+    let runningCount = 0;
+    for (const [key, stat] of Object.entries(terminalStatsBySession)) {
+      if (key.startsWith("compose:") || stat.total <= 0) continue;
+      sessionCount += 1;
+      runningCount += stat.running;
+    }
+    return {
+      totalTerminalSessions: sessionCount,
+      totalRunningTerminals: runningCount,
+    };
+  }, [terminalStatsBySession]);
+
+  const handleToggleTerminalsOnly = useCallback((val: boolean) => {
+    setTerminalsOnly(val);
+    if (val) {
+      setPinnedOnly(false);
+      setArchivedOnly(false);
+      setSelectedSource(null);
+      setSelectedWorkspace(null);
+      setComposeTarget(null);
+    }
+  }, []);
+
+  const handleOpenSessionTerminal = useCallback((sessionKey: string) => {
+    setActiveTab("sessions");
+    setComposeTarget(null);
+    setSelectedKey(sessionKey);
+    setTerminalOpenBySession((prev) => ({ ...prev, [sessionKey]: true }));
+  }, []);
+
+  const displayedSessions = useMemo(
+    () =>
+      terminalsOnly
+        ? sessions.filter(
+            (s) => (terminalStatsBySession[s.id]?.total ?? 0) > 0
+          )
+        : sessions,
+    [terminalsOnly, sessions, terminalStatsBySession]
+  );
+
+  const displayedDraftTurns = useMemo(
+    () =>
+      terminalsOnly
+        ? draftTurns.filter(
+            (t) =>
+              (terminalStatsBySession[t.key]?.total ?? 0) > 0 ||
+              (t.resolvedSessionId
+                ? (terminalStatsBySession[t.resolvedSessionId]?.total ?? 0) > 0
+                : false)
+          )
+        : draftTurns,
+    [terminalsOnly, draftTurns, terminalStatsBySession]
+  );
 
   const setActiveTerminalOpen = useCallback((open: boolean) => {
     const key = activeTerminalSessionKeyRef.current;
@@ -1910,6 +1968,9 @@ export default function App() {
           pinnedOnly={pinnedOnly}
           archivedOnly={archivedOnly}
           archivedCount={archivedCount}
+          terminalsOnly={terminalsOnly}
+          terminalSessionCount={totalTerminalSessions}
+          runningTerminalCount={totalRunningTerminals}
           syncing={syncing}
           runningCount={runningTurns.length}
           totalSessions={totalSessions}
@@ -1923,24 +1984,31 @@ export default function App() {
           onSelectSource={(src) => {
             setSelectedSource(src);
             setComposeTarget(null);
+            if (src !== null) setTerminalsOnly(false);
           }}
           onSelectWorkspace={(ws) => {
             setSelectedWorkspace(ws);
             setComposeTarget(null);
+            if (ws !== null) setTerminalsOnly(false);
           }}
           onAddWorkspace={() => void handleAddWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
           onTogglePinnedOnly={(val) => {
             setPinnedOnly(val);
-            if (val) setArchivedOnly(false);
+            if (val) {
+              setArchivedOnly(false);
+              setTerminalsOnly(false);
+            }
           }}
           onToggleArchivedOnly={(val) => {
             setArchivedOnly(val);
             if (val) {
               setPinnedOnly(false);
+              setTerminalsOnly(false);
               setComposeTarget(null);
             }
           }}
+          onToggleTerminalsOnly={handleToggleTerminalsOnly}
           onSync={runSync}
           onOpenCliModal={() => setShowCliModal(true)}
           onOpenNewChat={() => setShowNewChatModal(true)}
@@ -1968,14 +2036,18 @@ export default function App() {
           <SessionList
             width={settings.sessionListWidth}
             sidebarCollapsed={settings.sidebarCollapsed}
-            sessions={sessions}
-            draftTurns={draftTurns}
+            sessions={displayedSessions}
+            draftTurns={displayedDraftTurns}
             runningSessionIds={runningSessionIds}
             selectedKey={selectedKey}
             activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
             selectedSource={selectedSource}
             selectedWorkspace={selectedWorkspace}
             archivedOnly={archivedOnly}
+            terminalsOnly={terminalsOnly}
+            terminalStatsBySession={terminalStatsBySession}
+            totalTerminalSessions={totalTerminalSessions}
+            totalRunningTerminals={totalRunningTerminals}
             isComposingNew={composeTarget !== null}
             search={search}
             loading={loadingList}
@@ -1989,6 +2061,8 @@ export default function App() {
             onToggleArchive={(id) => void handleToggleArchive(id)}
             onRequestDelete={(session) => setDeleteTarget(session)}
             onExitArchived={() => setArchivedOnly(false)}
+            onToggleTerminalsOnly={handleToggleTerminalsOnly}
+            onOpenSessionTerminal={handleOpenSessionTerminal}
             onDismissTurn={handleDismissTurn}
             onExpandSidebar={() =>
               setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))

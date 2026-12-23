@@ -15,6 +15,7 @@ import {
   RotateCw,
   Settings,
   Sparkles,
+  Terminal,
   X,
 } from "lucide-react";
 import { SOURCE_META } from "../api";
@@ -40,6 +41,9 @@ interface SidebarProps {
   pinnedOnly: boolean;
   archivedOnly: boolean;
   archivedCount: number;
+  terminalsOnly: boolean;
+  terminalSessionCount: number;
+  runningTerminalCount: number;
   syncing: boolean;
   runningCount: number;
   totalSessions: number;
@@ -52,6 +56,7 @@ interface SidebarProps {
   onRemoveWorkspace: (workspacePath: string) => void;
   onTogglePinnedOnly: (val: boolean) => void;
   onToggleArchivedOnly: (val: boolean) => void;
+  onToggleTerminalsOnly: (val: boolean) => void;
   onSync: () => void;
   onOpenCliModal: () => void;
   onOpenNewChat: () => void;
@@ -70,6 +75,9 @@ export function Sidebar({
   pinnedOnly,
   archivedOnly,
   archivedCount,
+  terminalsOnly,
+  terminalSessionCount,
+  runningTerminalCount,
   runningCount,
   totalSessions,
   updateAvailableCount,
@@ -81,6 +89,7 @@ export function Sidebar({
   onRemoveWorkspace,
   onTogglePinnedOnly,
   onToggleArchivedOnly,
+  onToggleTerminalsOnly,
   onOpenCliModal,
   onOpenNewChat,
   onOpenSettings,
@@ -196,11 +205,13 @@ export function Sidebar({
               onSelectWorkspace(null);
               onTogglePinnedOnly(false);
               onToggleArchivedOnly(false);
+              onToggleTerminalsOnly(false);
             }}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
               activeTab === "sessions" &&
               !pinnedOnly &&
               !archivedOnly &&
+              !terminalsOnly &&
               selectedSource === null &&
               selectedWorkspace === null
                 ? "bg-zinc-800 text-zinc-50"
@@ -260,6 +271,43 @@ export function Sidebar({
               </span>
             )}
           </button>
+
+          {(terminalSessionCount > 0 || terminalsOnly) && (
+            <button
+              onClick={() => {
+                onChangeTab("sessions");
+                onToggleTerminalsOnly(!terminalsOnly);
+              }}
+              className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                activeTab === "sessions" && terminalsOnly
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Terminal
+                  className={`h-3.5 w-3.5 ${
+                    (activeTab === "sessions" && terminalsOnly) ||
+                    runningTerminalCount > 0
+                      ? "text-emerald-400"
+                      : "text-zinc-400"
+                  }`}
+                />
+                {t("sidebar.terminalSessions")}
+              </span>
+              {terminalSessionCount > 0 && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-micro ${
+                    runningTerminalCount > 0
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-zinc-800/80 text-zinc-400"
+                  }`}
+                >
+                  {terminalSessionCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <div className="mt-1 space-y-0.5">
             {trackedClis.map((cli) => {

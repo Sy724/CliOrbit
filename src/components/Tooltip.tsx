@@ -104,14 +104,25 @@ export function Tooltip({
             }}
             className="pointer-events-none fixed z-[9999] max-w-xs rounded-lg border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1.5 text-caption leading-snug text-zinc-100 shadow-xl backdrop-blur-sm transition-opacity duration-100"
           >
-            <div className="flex items-center gap-1.5 whitespace-nowrap">
-              <span className="truncate">{content}</span>
-              {shortcut && (
-                <kbd className="rounded border border-zinc-700 bg-zinc-800 px-1 py-0.2 font-mono text-micro text-zinc-300">
-                  {shortcut}
-                </kbd>
-              )}
-            </div>
+            {typeof content === "string" ? (
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="truncate">{content}</span>
+                {shortcut && (
+                  <kbd className="rounded border border-zinc-700 bg-zinc-800 px-1 py-0.2 font-mono text-micro text-zinc-300">
+                    {shortcut}
+                  </kbd>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {content}
+                {shortcut && (
+                  <kbd className="self-start rounded border border-zinc-700 bg-zinc-800 px-1 py-0.2 font-mono text-micro text-zinc-300">
+                    {shortcut}
+                  </kbd>
+                )}
+              </div>
+            )}
           </div>,
           document.body
         )}

@@ -21,15 +21,25 @@ interface TerminalTab {
   id: string;
   sessionKey: string;
   label: string;
+  dynamicTitle: string | null;
+  customTitle: string | null;
   shell: string;
   cwd: string;
   status: "starting" | "running" | "exited";
   exitCode: number | null;
 }
 
+export interface SessionTerminalTabSummary {
+  id: string;
+  label: string;
+  cwd: string;
+  status: "starting" | "running" | "exited";
+}
+
 export interface SessionTerminalStats {
   total: number;
   running: number;
+  tabs: SessionTerminalTabSummary[];
 }
 
 interface TerminalPanelProps {
@@ -101,6 +111,10 @@ function shortDirName(path: string | null): string {
   return parts.length > 0 ? parts[parts.length - 1] : path;
 }
 
+function resolveTabDisplayName(tab: TerminalTab): string {
+  return tab.customTitle?.trim() || tab.dynamicTitle?.trim() || tab.label;
+}
+
 export function TerminalPanel({
   sessionKey,
   open,
@@ -121,6 +135,8 @@ export function TerminalPanel({
     Record<string, string>
   >({});
   const [dragging, setDragging] = useState(false);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTabValue, setEditingTabValue] = useState("");
 
   const counterBySessionRef = useRef<Record<string, number>>({});
   const creatingSessionRef = useRef<Set<string>>(new Set());
@@ -161,20 +177,44 @@ export function TerminalPanel({
     [sessionTabs]
   );
 
-  // Report per-session terminal stats up to App (for header badges)
+  // Report per-session terminal stats up to App (for header & session-list badges)
   useEffect(() => {
     if (!onStatsChange) return;
     const stats: Record<string, SessionTerminalStats> = {};
     for (const tab of tabs) {
-      const cur = stats[tab.sessionKey] ?? { total: 0, running: 0 };
+      const cur = stats[tab.sessionKey] ?? { total: 0, running: 0, tabs: [] };
       cur.total += 1;
       if (tab.status === "running" || tab.status === "starting") {
         cur.running += 1;
       }
+      cur.tabs.push({
+        id: tab.id,
+        label: resolveTabDisplayName(tab),
+        cwd: tab.cwd,
+        status: tab.status,
+      });
       stats[tab.sessionKey] = cur;
     }
     onStatsChange(stats);
   }, [tabs, onStatsChange]);
+
+  const startTabRename = useCallback((tab: TerminalTab) => {
+    setEditingTabId(tab.id);
+    setEditingTabValue(resolveTabDisplayName(tab));
+  }, []);
+
+  const commitTabRename = useCallback(
+    (tabId: string) => {
+      const nextTitle = editingTabValue.trim() || null;
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === tabId ? { ...tab, customTitle: nextTitle } : tab
+        )
+      );
+      setEditingTabId(null);
+    },
+    [editingTabValue]
+  );
 
   // Migrate draft terminal tabs when a brand-new draft resolves to its real session ID
   useEffect(() => {
@@ -311,6 +351,22 @@ export function TerminalPanel({
         void api.terminalWrite(tabId, data).catch(() => {});
       });
 
+      term.onTitleChange((rawTitle) => {
+        const cleaned = rawTitle.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+        const nextDynamic = cleaned || null;
+        setTabs((prev) =>
+          prev.some(
+            (tab) => tab.id === tabId && tab.dynamicTitle !== nextDynamic
+          )
+            ? prev.map((tab) =>
+                tab.id === tabId
+                  ? { ...tab, dynamicTitle: nextDynamic }
+                  : tab
+              )
+            : prev
+        );
+      });
+
       const queued = pendingOutputRef.current.get(tabId);
       if (queued && queued.length > 0) {
         for (const chunk of queued) {
@@ -368,6 +424,8 @@ export function TerminalPanel({
           id,
           sessionKey: targetSessionKey,
           label,
+          dynamicTitle: null,
+          customTitle: null,
           shell: "zsh",
           cwd: targetWorkspacePath ?? "~",
           status: "starting",
@@ -614,7 +672,7 @@ export function TerminalPanel({
             )}
             {activeTab && (
               <span className="truncate font-mono text-micro text-zinc-500">
-                {activeTab.label}
+                {resolveTabDisplayName(activeTab)}
               </span>
             )}
           </div>
@@ -666,6 +724,8 @@ export function TerminalPanel({
 
             {sessionTabs.map((tab) => {
               const isActive = tab.id === activeId;
+              const isEditing = editingTabId === tab.id;
+              const displayName = resolveTabDisplayName(tab);
               return (
                 <div
                   key={tab.id}
@@ -675,8 +735,8 @@ export function TerminalPanel({
                       [sessionKey]: tab.id,
                     }))
                   }
-                  title={tab.cwd}
-                  className={`group flex h-6 max-w-[190px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-caption transition ${
+                  title={`${displayName} · ${tab.cwd} (${t("terminal.renameHint")})`}
+                  className={`group flex h-6 max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-caption transition ${
                     isActive
                       ? "border-zinc-700 bg-zinc-800/90 text-zinc-100"
                       : "border-transparent text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
@@ -691,9 +751,38 @@ export function TerminalPanel({
                         : "bg-zinc-500"
                     }`}
                   />
-                  <span className="truncate font-mono text-micro">
-                    {tab.label}
-                  </span>
+                  {isEditing ? (
+                    <input
+                      type="text"
+                      value={editingTabValue}
+                      autoFocus
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => setEditingTabValue(e.target.value)}
+                      onBlur={() => commitTabRename(tab.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitTabRename(tab.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingTabId(null);
+                        }
+                      }}
+                      className="w-24 rounded bg-zinc-900 px-1 py-0 font-mono text-micro text-zinc-100 outline-none ring-1 ring-indigo-500/70"
+                    />
+                  ) : (
+                    <span
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        startTabRename(tab);
+                      }}
+                      className="truncate font-mono text-micro"
+                    >
+                      {displayName}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {

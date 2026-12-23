@@ -7,7 +7,7 @@
 **面向 macOS 的一站式本地 AI CLI 统一工作台**  
 *A native macOS Liquid Glass desktop hub to unify AI CLI sessions, track Token & API costs, run parallel chats, and work with an integrated PTY terminal & Git drawer.*
 
-[![Version](https://img.shields.io/badge/version-0.1.4-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
+[![Version](https://img.shields.io/badge/version-0.1.5-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/Sy724/CliOrbit)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)

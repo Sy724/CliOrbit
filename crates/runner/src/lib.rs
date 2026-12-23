@@ -113,6 +113,8 @@ pub struct CliModelOption {
     pub label: String,
     #[serde(default)]
     pub supported_efforts: Vec<String>,
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -552,6 +554,16 @@ fn resolve_agy_model_with_effort(model: &str, effort: Option<&str>) -> String {
     model.to_string()
 }
 
+fn eff_rank(s: &str) -> u8 {
+    match s {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        _ => 4,
+    }
+}
+
 fn group_agy_models(raw: Vec<(String, String)>) -> Vec<CliModelOption> {
     let mut order: Vec<String> = Vec::new();
     let mut labels: HashMap<String, String> = HashMap::new();
@@ -572,14 +584,6 @@ fn group_agy_models(raw: Vec<(String, String)>) -> Vec<CliModelOption> {
         }
     }
 
-    let eff_rank = |s: &str| match s {
-        "low" => 0,
-        "medium" => 1,
-        "high" => 2,
-        "xhigh" => 3,
-        _ => 4,
-    };
-
     order
         .into_iter()
         .map(|id| {
@@ -589,9 +593,202 @@ fn group_agy_models(raw: Vec<(String, String)>) -> Vec<CliModelOption> {
                 label: labels.remove(&id).unwrap_or_else(|| id.clone()),
                 id,
                 supported_efforts: sup,
+                is_default: false,
             }
         })
         .collect()
+}
+
+fn strip_toml_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(rest[..end].trim().to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        return Some(rest[..end].trim().to_string());
+    }
+    let no_comment = trimmed.split('#').next().unwrap_or("").trim();
+    if no_comment.is_empty() {
+        None
+    } else {
+        Some(no_comment.to_string())
+    }
+}
+
+fn parse_codex_config_and_catalog(codex_root: &Path) -> (Option<String>, Vec<CliModelOption>) {
+    let config_path = codex_root.join("config.toml");
+    let Ok(config_text) = std::fs::read_to_string(&config_path) else {
+        return (None, Vec::new());
+    };
+
+    let mut default_model: Option<String> = None;
+    let mut catalog_path_str: Option<String> = None;
+
+    for raw_line in config_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if key == "model" {
+            default_model = strip_toml_string(v).filter(|s| !s.is_empty());
+        } else if key == "model_catalog_json" {
+            catalog_path_str = strip_toml_string(v).filter(|s| !s.is_empty());
+        }
+    }
+
+    let mut catalog_models = Vec::new();
+    if let Some(raw_cat) = catalog_path_str {
+        let cat_path = if let Some(rest) = raw_cat.strip_prefix("~/") {
+            dirs::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| PathBuf::from(&raw_cat))
+        } else {
+            PathBuf::from(&raw_cat)
+        };
+        if let Ok(cat_text) = std::fs::read_to_string(&cat_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cat_text) {
+                if let Some(arr) = val.get("models").and_then(serde_json::Value::as_array) {
+                    for item in arr {
+                        let Some(slug) = item
+                            .get("slug")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let label = item
+                            .get("display_name")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(slug)
+                            .to_string();
+                        let mut efforts: Vec<String> = Vec::new();
+                        if let Some(levels) = item
+                            .get("supported_reasoning_levels")
+                            .and_then(serde_json::Value::as_array)
+                        {
+                            for lvl in levels {
+                                if let Some(raw_eff) =
+                                    lvl.get("effort").and_then(serde_json::Value::as_str)
+                                {
+                                    let norm = match raw_eff.trim().to_ascii_lowercase().as_str() {
+                                        "low" => Some("low"),
+                                        "medium" => Some("medium"),
+                                        "high" => Some("high"),
+                                        "xhigh" | "max" => Some("xhigh"),
+                                        _ => None,
+                                    };
+                                    if let Some(e) = norm {
+                                        if !efforts.iter().any(|x| x == e) {
+                                            efforts.push(e.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        efforts.sort_by_key(|e| eff_rank(e));
+                        catalog_models.push(CliModelOption {
+                            id: slug.to_string(),
+                            label,
+                            supported_efforts: efforts,
+                            is_default: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    (default_model, catalog_models)
+}
+
+fn claude_alias_label(id: &str) -> String {
+    match id {
+        "sonnet" => "Claude Sonnet".to_string(),
+        "opus" => "Claude Opus".to_string(),
+        "haiku" => "Claude Haiku".to_string(),
+        _ => id.to_string(),
+    }
+}
+
+fn parse_claude_settings_models(claude_root: &Path) -> (Option<String>, Vec<(String, String)>) {
+    let settings_path = claude_root.join("settings.json");
+    let Ok(text) = std::fs::read_to_string(&settings_path) else {
+        return (None, Vec::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (None, Vec::new());
+    };
+
+    let env_str = |key: &str| -> Option<String> {
+        val.get("env")
+            .and_then(|e| e.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let anthropic_model = env_str("ANTHROPIC_MODEL");
+    let sonnet_env = env_str("ANTHROPIC_DEFAULT_SONNET_MODEL");
+    let opus_env = env_str("ANTHROPIC_DEFAULT_OPUS_MODEL");
+    let haiku_env = env_str("ANTHROPIC_DEFAULT_HAIKU_MODEL");
+    let opus_name = env_str("ANTHROPIC_DEFAULT_OPUS_MODEL_NAME");
+
+    let top_model = val
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let default_model = match top_model.as_deref().map(|s| s.to_ascii_lowercase()) {
+        Some(ref alias) if alias == "sonnet" => sonnet_env.clone().or(Some("sonnet".to_string())),
+        Some(ref alias) if alias == "opus" => opus_env.clone().or(Some("opus".to_string())),
+        Some(ref alias) if alias == "haiku" => haiku_env.clone().or(Some("haiku".to_string())),
+        Some(_) => top_model,
+        None => anthropic_model.clone(),
+    };
+
+    let mut extra_models: Vec<(String, String)> = Vec::new();
+    let mut push_extra = |id: Option<String>, custom_label: Option<String>| {
+        if let Some(m) = id {
+            let label = custom_label.unwrap_or_else(|| claude_alias_label(&m));
+            if !extra_models.iter().any(|(existing, _)| existing == &m) {
+                extra_models.push((m, label));
+            }
+        }
+    };
+    push_extra(anthropic_model, None);
+    push_extra(sonnet_env, None);
+    push_extra(opus_env, opus_name);
+    push_extra(haiku_env, None);
+
+    (default_model, extra_models)
+}
+
+fn read_agy_default_model(agy_cli_root: &Path) -> Option<String> {
+    let settings_path = agy_cli_root.join("settings.json");
+    let text = std::fs::read_to_string(&settings_path).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let raw = val
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let (base, _) = strip_effort_suffix(raw);
+    Some(base.to_string())
 }
 
 /// Fetch live + curated available models for the requested CLI source (deduplicated by base model).
@@ -608,6 +805,7 @@ pub async fn discover_models_for_source(
                 id,
                 label,
                 supported_efforts,
+                is_default: false,
             });
         }
     };
@@ -621,6 +819,7 @@ pub async fn discover_models_for_source(
         ]
     };
     let three = || vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+    let home = dirs::home_dir();
 
     match source {
         CliSource::Agy => {
@@ -642,22 +841,74 @@ pub async fn discover_models_for_source(
                 let (base, _) = strip_effort_suffix(&m);
                 push_opt(base.to_string(), base.to_string(), three());
             }
+            if let Some(def_id) = home
+                .as_deref()
+                .and_then(|h| read_agy_default_model(&h.join(".gemini/antigravity-cli")))
+            {
+                if let Some(pos) = options.iter().position(|o| o.id == def_id) {
+                    let item = options.remove(pos);
+                    options.insert(0, item);
+                } else {
+                    options.insert(
+                        0,
+                        CliModelOption {
+                            id: def_id.clone(),
+                            label: def_id,
+                            supported_efforts: three(),
+                            is_default: false,
+                        },
+                    );
+                }
+            }
         }
         CliSource::Claude => {
+            let (default_id, extra_models) = home
+                .as_deref()
+                .map(|h| parse_claude_settings_models(&h.join(".claude")))
+                .unwrap_or((None, Vec::new()));
+            if let Some(def) = default_id {
+                let label = extra_models
+                    .iter()
+                    .find(|(id, _)| id == &def)
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_else(|| claude_alias_label(&def));
+                push_opt(def, label, all_four());
+            }
+            for (id, label) in extra_models {
+                push_opt(id, label, all_four());
+            }
             for m in &observed_models {
-                push_opt(m.clone(), format!("{m} (已用)"), all_four());
+                push_opt(m.clone(), claude_alias_label(m), all_four());
             }
             for (id, label) in [
-                ("sonnet", "Claude Sonnet (最新别名)"),
-                ("opus", "Claude Opus (最新别名)"),
-                ("haiku", "Claude Haiku (最新别名)"),
+                ("sonnet", "Claude Sonnet"),
+                ("opus", "Claude Opus"),
+                ("haiku", "Claude Haiku"),
             ] {
                 push_opt(id.into(), label.into(), all_four());
             }
         }
         CliSource::Codex => {
+            let (default_slug, catalog) = home
+                .as_deref()
+                .map(|h| parse_codex_config_and_catalog(&h.join(".codex")))
+                .unwrap_or((None, Vec::new()));
+            if let Some(slug) = default_slug {
+                if let Some(cat_item) = catalog.iter().find(|c| c.id == slug) {
+                    push_opt(
+                        cat_item.id.clone(),
+                        cat_item.label.clone(),
+                        cat_item.supported_efforts.clone(),
+                    );
+                } else {
+                    push_opt(slug.clone(), slug, all_four());
+                }
+            }
+            for item in catalog {
+                push_opt(item.id, item.label, item.supported_efforts);
+            }
             for m in &observed_models {
-                push_opt(m.clone(), format!("{m} (已用)"), all_four());
+                push_opt(m.clone(), m.clone(), all_four());
             }
             for (id, label) in [
                 ("gpt-5.4", "GPT-5.4"),
@@ -668,6 +919,10 @@ pub async fn discover_models_for_source(
                 push_opt(id.into(), label.into(), all_four());
             }
         }
+    }
+
+    if let Some(first) = options.first_mut() {
+        first.is_default = true;
     }
 
     options
@@ -1065,5 +1320,76 @@ mod tests {
         drop(holder);
         assert!(!codex_thread_has_active_writer_in(&codex_tmp, "thread-1"));
         let _ = std::fs::remove_dir_all(&codex_tmp);
+    }
+
+    #[test]
+    fn parses_codex_config_and_catalog_models() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cli-orbit-codex-cfg-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let catalog_path = tmp.join("catalog.json");
+        std::fs::write(
+            &catalog_path,
+            r#"{
+              "models": [
+                {
+                  "slug": "deepseek-flash",
+                  "display_name": "DeepSeek V4.1 Flash",
+                  "supported_reasoning_levels": [
+                    {"effort": "low"},
+                    {"effort": "high"},
+                    {"effort": "max"}
+                  ]
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("config.toml"),
+            format!(
+                "model = \"deepseek-flash\"\nmodel_catalog_json = \"{}\"\n[desktop]\nmodel = \"ignored\"\n",
+                catalog_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let (def, models) = parse_codex_config_and_catalog(&tmp);
+        assert_eq!(def.as_deref(), Some("deepseek-flash"));
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].label, "DeepSeek V4.1 Flash");
+        assert_eq!(models[0].supported_efforts, vec!["low", "high", "xhigh"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_claude_settings_default_model_alias() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cli-orbit-claude-cfg-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("settings.json"),
+            r#"{
+              "env": {
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-flash[1m]",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro[1m]",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "deepseek-v4-pro"
+              },
+              "model": "sonnet"
+            }"#,
+        )
+        .unwrap();
+        let (def, extra) = parse_claude_settings_models(&tmp);
+        assert_eq!(def.as_deref(), Some("deepseek-flash[1m]"));
+        assert!(extra.iter().any(|(id, l)| id == "deepseek-v4-pro[1m]" && l == "deepseek-v4-pro"));
+
+        std::fs::write(tmp.join("settings.json"), r#"{"model": "opus"}"#).unwrap();
+        let (def2, _) = parse_claude_settings_models(&tmp);
+        assert_eq!(def2.as_deref(), Some("opus"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

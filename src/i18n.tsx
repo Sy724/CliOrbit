@@ -46,6 +46,9 @@ const MESSAGES = {
     "sidebar.removeProjectTooltip": "从项目列表移除",
     "sidebar.runningTasks": "{count} 个对话并行运行中",
     "sidebar.liveWatching": "实时监测 CLI 与会话变动",
+    "sidebar.projectRunningTooltip": "{count} 个会话运行中",
+    "sidebar.projectDoneTooltip": "{count} 个会话已完成",
+    "sidebar.projectErrorTooltip": "{count} 个会话执行异常",
 
     // SessionList
     "sessionList.searchPlaceholder": "全文搜索会话… (⌘K)",
@@ -55,6 +58,7 @@ const MESSAGES = {
     "sessionList.quickNewDefault": "新建 CLI 对话",
     "sessionList.statusCreating": "新建生成中",
     "sessionList.statusRunning": "生成中",
+    "sessionList.statusCompleted": "已完成",
     "sessionList.statusError": "异常",
     "sessionList.statusNew": "新对话",
     "sessionList.dismissDraft": "移除此草稿",
@@ -427,6 +431,9 @@ const MESSAGES = {
     "app.cliUpdated": "本机 CLI 状态已自动更新（已安装 {count} 个）",
     "app.notifyError": "{cli} 执行异常: {err}",
     "app.notifyDone": "{cli} 已完成回复：{prompt}",
+    "toast.completedTitle": "{cli} 已完成",
+    "toast.failedTitle": "{cli} 执行异常",
+    "toast.viewSession": "查看",
     "app.loadingStats": "正在加载统计看板…",
 
     // Updater
@@ -512,6 +519,9 @@ const MESSAGES = {
     "sidebar.removeProjectTooltip": "Remove from project list",
     "sidebar.runningTasks": "{count} chats running in parallel",
     "sidebar.liveWatching": "Watching CLIs & sessions live",
+    "sidebar.projectRunningTooltip": "{count} running",
+    "sidebar.projectDoneTooltip": "{count} completed",
+    "sidebar.projectErrorTooltip": "{count} failed",
 
     // SessionList
     "sessionList.searchPlaceholder": "Search sessions… (⌘K)",
@@ -521,6 +531,7 @@ const MESSAGES = {
     "sessionList.quickNewDefault": "New CLI chat",
     "sessionList.statusCreating": "Creating",
     "sessionList.statusRunning": "Running",
+    "sessionList.statusCompleted": "Done",
     "sessionList.statusError": "Error",
     "sessionList.statusNew": "New",
     "sessionList.dismissDraft": "Remove draft",
@@ -893,6 +904,9 @@ const MESSAGES = {
     "app.cliUpdated": "Local CLI list updated ({count} installed)",
     "app.notifyError": "{cli} error: {err}",
     "app.notifyDone": "{cli} replied: {prompt}",
+    "toast.completedTitle": "{cli} completed",
+    "toast.failedTitle": "{cli} failed",
+    "toast.viewSession": "View",
     "app.loadingStats": "Loading analytics…",
 
     // Updater

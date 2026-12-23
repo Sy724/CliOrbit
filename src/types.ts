@@ -13,6 +13,7 @@ export interface CliModelOption {
   id: string;
   label: string;
   supportedEfforts?: string[];
+  isDefault?: boolean;
 }
 
 export type TerminalApp = "Terminal" | "iTerm" | "Ghostty" | "Warp" | "WezTerm";
@@ -406,4 +407,21 @@ export interface UpdateProgressEvent {
   builtShortCommit: string | null;
   builtVersion: string | null;
   error: string | null;
+}
+
+export interface CompletedSessionNotice {
+  sessionId: string;
+  source: CliSource;
+  workspacePath: string | null;
+  status: "done" | "error";
+  prompt: string;
+  error: string | null;
+  completedAt: number;
+  unread: boolean;
+}
+
+export interface WorkspaceActivity {
+  running: number;
+  unreadDone: number;
+  unreadError: number;
 }

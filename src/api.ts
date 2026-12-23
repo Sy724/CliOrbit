@@ -257,13 +257,23 @@ export function getReasoningEffortOptions(locale: Locale = "zh"): {
 export const EXECUTION_MODE_OPTIONS = getExecutionModeOptions("zh");
 export const REASONING_EFFORT_OPTIONS = getReasoningEffortOptions("zh");
 
+export function resolveEffectiveModelId(
+  models: CliModelOption[],
+  selectedModelId: string
+): string {
+  const trimmed = selectedModelId.trim();
+  if (trimmed) return trimmed;
+  return models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? "";
+}
+
 export function filterEffortOptions(
   models: CliModelOption[],
   selectedModelId: string,
   locale: Locale = "zh"
 ): { value: ReasoningEffort; label: string; shortLabel: string }[] {
   const all = getReasoningEffortOptions(locale);
-  const found = models.find((m) => m.id === selectedModelId);
+  const effectiveId = resolveEffectiveModelId(models, selectedModelId);
+  const found = models.find((m) => m.id === effectiveId);
   const supported = found?.supportedEfforts;
   if (!supported || supported.length === 0) {
     return all;

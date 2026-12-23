@@ -12,7 +12,7 @@ import {
   SIDEBAR_WIDTH,
 } from "./components/CollapsiblePanel";
 import { listen } from "@tauri-apps/api/event";
-import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, Trash2, X } from "lucide-react";
 import { api, SOURCE_META } from "./api";
 import { I18nProvider, translate, type Locale } from "./i18n";
 import { CliStatusModal } from "./components/CliStatusModal";
@@ -40,6 +40,7 @@ import type {
   ChatStreamEvent,
   CliScanResult,
   CliSource,
+  CompletedSessionNotice,
   DetectedCli,
   ExecutionMode,
   HandoffDraft,
@@ -49,10 +50,16 @@ import type {
   SyncReport,
   TokenStatsReport,
   UpdateProgressEvent,
+  WorkspaceActivity,
   WorkspaceStat,
 } from "./types";
 
 const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
+
+function normalizeWorkspacePath(p: string | null | undefined): string {
+  if (!p) return "";
+  return p.replace(/\/+$/, "") || "/";
+}
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -217,7 +224,70 @@ export default function App() {
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [completedNoticesById, setCompletedNoticesById] = useState<
+    Record<string, CompletedSessionNotice>
+  >({});
+  const [completionToast, setCompletionToast] =
+    useState<CompletedSessionNotice | null>(null);
+  const completionToastTimerRef = useRef<number | null>(null);
   const sessionListDragStartRef = useRef(300);
+
+  useEffect(() => {
+    return () => {
+      if (completionToastTimerRef.current !== null) {
+        window.clearTimeout(completionToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearCompletedNotice = useCallback((sessionKey: string) => {
+    setCompletedNoticesById((prev) => {
+      if (!(sessionKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[sessionKey];
+      return next;
+    });
+    setCompletionToast((prev) =>
+      prev?.sessionId === sessionKey ? null : prev
+    );
+  }, []);
+
+  const showCompletionToast = useCallback((notice: CompletedSessionNotice) => {
+    setCompletionToast(notice);
+    if (completionToastTimerRef.current !== null) {
+      window.clearTimeout(completionToastTimerRef.current);
+    }
+    completionToastTimerRef.current = window.setTimeout(() => {
+      setCompletionToast((prev) =>
+        prev?.completedAt === notice.completedAt ? null : prev
+      );
+      completionToastTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  const handleOpenCompletedNotice = useCallback(
+    (notice: CompletedSessionNotice) => {
+      setActiveTab("sessions");
+      setComposeTarget(null);
+      setArchivedOnly(false);
+      setPinnedOnly(false);
+      setTerminalsOnly(false);
+      if (
+        stateRef.current.selectedSource !== null &&
+        stateRef.current.selectedSource !== notice.source
+      ) {
+        setSelectedSource(null);
+      }
+      setSelectedWorkspace(
+        notice.workspacePath
+          ? normalizeWorkspacePath(notice.workspacePath)
+          : null
+      );
+      setSelectedKey(notice.sessionId);
+      clearCompletedNotice(notice.sessionId);
+    },
+    [clearCompletedNotice]
+  );
 
   const allTurns = useMemo(() => Object.values(turnsByKey), [turnsByKey]);
   const runningTurns = useMemo(
@@ -646,6 +716,17 @@ export default function App() {
         return next;
       });
       setSelectedKey((cur) => (cur === oldKey ? sessionId : cur));
+      setCompletedNoticesById((prev) => {
+        if (!(oldKey in prev)) return prev;
+        const existing = prev[oldKey];
+        const next = { ...prev };
+        delete next[oldKey];
+        next[sessionId] = { ...existing, sessionId };
+        return next;
+      });
+      setCompletionToast((prev) =>
+        prev?.sessionId === oldKey ? { ...prev, sessionId } : prev
+      );
     },
     []
   );
@@ -715,6 +796,7 @@ export default function App() {
         setArchivedOnly(false);
       }
       setSelectedKey(turnKey);
+      clearCompletedNotice(turnKey);
       if (!params.targetSessionId) {
         setDetail(null);
       }
@@ -785,7 +867,7 @@ export default function App() {
         });
       }
     },
-    [finalizeDraftToSession, setTurnsByKey]
+    [finalizeDraftToSession, setTurnsByKey, clearCompletedNotice]
   );
 
   const handleSendFollowUp = useCallback(
@@ -1600,6 +1682,46 @@ export default function App() {
             composerPrefsRef.current[resolvedSid] = draftPref;
           }
         }
+        const targetNoticeId =
+          resolvedSid ?? origTurn?.targetSessionId ?? origTurnKey;
+        if (targetNoticeId && origTurn) {
+          const isViewingNow =
+            curSnapshot.activeTab === "sessions" &&
+            (curSnapshot.selectedKey === targetNoticeId ||
+              (origTurnKey !== null &&
+                curSnapshot.selectedKey === origTurnKey));
+          const notice: CompletedSessionNotice = {
+            sessionId: targetNoticeId,
+            source: origTurn.source,
+            workspacePath: origTurn.workspacePath,
+            status: ev.error ? "error" : "done",
+            prompt: origTurn.prompt,
+            error: ev.error,
+            completedAt: Date.now(),
+            unread: !isViewingNow,
+          };
+          setCompletedNoticesById((prev) => {
+            const next = { ...prev };
+            if (origTurnKey && origTurnKey !== targetNoticeId) {
+              delete next[origTurnKey];
+            }
+            next[targetNoticeId] = notice;
+            return next;
+          });
+          if (isViewingNow && !ev.error) {
+            window.setTimeout(() => {
+              setCompletedNoticesById((prev) => {
+                if (prev[targetNoticeId]?.completedAt !== notice.completedAt) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next[targetNoticeId];
+                return next;
+              });
+            }, 5500);
+          }
+          showCompletionToast(notice);
+        }
         if (curSnapshot.settings.notifyOnComplete && origTurn) {
           const cliLabel = SOURCE_META[origTurn.source].label;
           const body = ev.error
@@ -1699,6 +1821,7 @@ export default function App() {
     refreshTraySummary,
     finalizeDraftToSession,
     setTurnsByKey,
+    showCompletionToast,
   ]);
 
   useEffect(() => {
@@ -1837,12 +1960,47 @@ export default function App() {
     }
   }, []);
 
-  const handleOpenSessionTerminal = useCallback((sessionKey: string) => {
-    setActiveTab("sessions");
-    setComposeTarget(null);
-    setSelectedKey(sessionKey);
-    setTerminalOpenBySession((prev) => ({ ...prev, [sessionKey]: true }));
-  }, []);
+  const handleOpenSessionTerminal = useCallback(
+    (sessionKey: string) => {
+      setActiveTab("sessions");
+      setComposeTarget(null);
+      setSelectedKey(sessionKey);
+      clearCompletedNotice(sessionKey);
+      setTerminalOpenBySession((prev) => ({ ...prev, [sessionKey]: true }));
+    },
+    [clearCompletedNotice]
+  );
+
+  const workspaceActivityByPath = useMemo(() => {
+    const map: Record<string, WorkspaceActivity> = {};
+    const ensure = (ws: string) => {
+      if (!map[ws]) {
+        map[ws] = { running: 0, unreadDone: 0, unreadError: 0 };
+      }
+      return map[ws];
+    };
+    for (const t of runningTurns) {
+      if (!t.workspacePath) continue;
+      ensure(normalizeWorkspacePath(t.workspacePath)).running += 1;
+    }
+    for (const t of allTurns) {
+      if (t.status === "error" && t.key.startsWith("draft:") && t.workspacePath) {
+        if (!completedNoticesById[t.key]) {
+          ensure(normalizeWorkspacePath(t.workspacePath)).unreadError += 1;
+        }
+      }
+    }
+    for (const notice of Object.values(completedNoticesById)) {
+      if (!notice.unread || !notice.workspacePath) continue;
+      const entry = ensure(normalizeWorkspacePath(notice.workspacePath));
+      if (notice.status === "error") {
+        entry.unreadError += 1;
+      } else {
+        entry.unreadDone += 1;
+      }
+    }
+    return map;
+  }, [runningTurns, allTurns, completedNoticesById]);
 
   const displayedSessions = useMemo(
     () =>
@@ -1854,19 +2012,41 @@ export default function App() {
     [terminalsOnly, sessions, terminalStatsBySession]
   );
 
-  const displayedDraftTurns = useMemo(
-    () =>
-      terminalsOnly
-        ? draftTurns.filter(
-            (t) =>
-              (terminalStatsBySession[t.key]?.total ?? 0) > 0 ||
-              (t.resolvedSessionId
-                ? (terminalStatsBySession[t.resolvedSessionId]?.total ?? 0) > 0
-                : false)
-          )
-        : draftTurns,
-    [terminalsOnly, draftTurns, terminalStatsBySession]
-  );
+  const displayedDraftTurns = useMemo(() => {
+    if (archivedOnly || pinnedOnly) return [];
+    const normWs = selectedWorkspace
+      ? normalizeWorkspacePath(selectedWorkspace)
+      : null;
+    const q = search.trim().toLowerCase();
+    return draftTurns.filter((t) => {
+      if (selectedSource !== null && t.source !== selectedSource) return false;
+      if (normWs !== null && normalizeWorkspacePath(t.workspacePath) !== normWs) {
+        return false;
+      }
+      if (q.length > 0) {
+        const hay = `${t.prompt}\n${t.workspacePath ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (terminalsOnly) {
+        const hasTerm =
+          (terminalStatsBySession[t.key]?.total ?? 0) > 0 ||
+          (t.resolvedSessionId
+            ? (terminalStatsBySession[t.resolvedSessionId]?.total ?? 0) > 0
+            : false);
+        if (!hasTerm) return false;
+      }
+      return true;
+    });
+  }, [
+    archivedOnly,
+    pinnedOnly,
+    selectedSource,
+    selectedWorkspace,
+    search,
+    terminalsOnly,
+    draftTurns,
+    terminalStatsBySession,
+  ]);
 
   const setActiveTerminalOpen = useCallback((open: boolean) => {
     const key = activeTerminalSessionKeyRef.current;
@@ -1971,6 +2151,7 @@ export default function App() {
           terminalsOnly={terminalsOnly}
           terminalSessionCount={totalTerminalSessions}
           runningTerminalCount={totalRunningTerminals}
+          workspaceActivityByPath={workspaceActivityByPath}
           syncing={syncing}
           runningCount={runningTurns.length}
           totalSessions={totalSessions}
@@ -2046,6 +2227,7 @@ export default function App() {
             archivedOnly={archivedOnly}
             terminalsOnly={terminalsOnly}
             terminalStatsBySession={terminalStatsBySession}
+            completedNoticesById={completedNoticesById}
             totalTerminalSessions={totalTerminalSessions}
             totalRunningTerminals={totalRunningTerminals}
             isComposingNew={composeTarget !== null}
@@ -2055,6 +2237,7 @@ export default function App() {
             onSelect={(key) => {
               setComposeTarget(null);
               setSelectedKey(key);
+              clearCompletedNotice(key);
             }}
             onQuickNewChat={handleQuickNewChat}
             onTogglePin={(id) => void handleTogglePin(id)}
@@ -2430,9 +2613,77 @@ export default function App() {
         </div>
       )}
 
-      {statusBanner && (
-        <div className="fixed right-4 bottom-4 z-40 rounded-lg border border-zinc-700 bg-zinc-900/95 px-3.5 py-2 text-xs text-zinc-200 shadow-xl">
-          {statusBanner}
+      {(completionToast || statusBanner) && (
+        <div className="fixed right-4 bottom-4 z-40 flex flex-col items-end gap-2">
+          {completionToast && (
+            <div
+              className={`flex max-w-sm items-start gap-2.5 rounded-xl border bg-zinc-900/95 px-3 py-2.5 text-xs shadow-2xl backdrop-blur-md ${
+                completionToast.status === "error"
+                  ? "border-rose-500/40"
+                  : "border-emerald-500/40"
+              }`}
+            >
+              {completionToast.status === "error" ? (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-medium text-zinc-100">
+                    {translate(
+                      settings.locale,
+                      completionToast.status === "error"
+                        ? "toast.failedTitle"
+                        : "toast.completedTitle",
+                      { cli: SOURCE_META[completionToast.source].label }
+                    )}
+                  </span>
+                  {completionToast.workspacePath && (
+                    <span className="max-w-[110px] truncate rounded bg-zinc-800/90 px-1.5 py-0.5 text-micro text-zinc-400">
+                      {completionToast.workspacePath
+                        .split("/")
+                        .filter(Boolean)
+                        .pop()}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-caption text-zinc-400">
+                  {completionToast.status === "error" && completionToast.error
+                    ? completionToast.error
+                    : completionToast.prompt}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {(activeTab !== "sessions" ||
+                  selectedKey !== completionToast.sessionId) && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCompletedNotice(completionToast)}
+                    className={`rounded-md px-2 py-1 text-micro font-medium transition ${
+                      completionToast.status === "error"
+                        ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                        : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                    }`}
+                  >
+                    {translate(settings.locale, "toast.viewSession")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCompletionToast(null)}
+                  className="rounded p-0.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+          {statusBanner && (
+            <div className="rounded-lg border border-zinc-700 bg-zinc-900/95 px-3.5 py-2 text-xs text-zinc-200 shadow-xl">
+              {statusBanner}
+            </div>
+          )}
         </div>
       )}
       </div>

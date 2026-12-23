@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import {
+  AlertCircle,
   Archive,
   ArchiveRestore,
+  CheckCircle2,
   Loader2,
   MessageSquare,
   PanelLeftClose,
@@ -25,7 +27,12 @@ import { useI18n } from "../i18n";
 import { Tooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
 import type { SessionTerminalStats } from "./TerminalPanel";
-import type { ActiveChatTurn, CliSource, SessionSummary } from "../types";
+import type {
+  ActiveChatTurn,
+  CliSource,
+  CompletedSessionNotice,
+  SessionSummary,
+} from "../types";
 
 function shortDirName(path: string): string {
   const parts = path.split("/").filter(Boolean);
@@ -45,6 +52,7 @@ interface SessionListProps {
   archivedOnly: boolean;
   terminalsOnly: boolean;
   terminalStatsBySession: Record<string, SessionTerminalStats>;
+  completedNoticesById: Record<string, CompletedSessionNotice>;
   totalTerminalSessions: number;
   totalRunningTerminals: number;
   isComposingNew: boolean;
@@ -77,6 +85,7 @@ export function SessionList({
   archivedOnly,
   terminalsOnly,
   terminalStatsBySession,
+  completedNoticesById,
   totalTerminalSessions,
   totalRunningTerminals,
   isComposingNew,
@@ -459,6 +468,9 @@ export function SessionList({
               (activeTurnResolvedId !== null &&
                 session.id === activeTurnResolvedId);
             const isRunning = runningSessionIds.has(session.id);
+            const completedNotice = !isRunning
+              ? completedNoticesById[session.id]
+              : undefined;
             const tok = totalTokens(session.usage);
             const wsName = session.workspacePath
               ? session.workspacePath.split("/").filter(Boolean).pop()
@@ -469,7 +481,13 @@ export function SessionList({
                 key={session.id}
                 onClick={() => onSelect(session.id)}
                 className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
-                  active ? "session-card-active" : "hover:bg-zinc-800/50"
+                  active
+                    ? "session-card-active"
+                    : completedNotice?.unread
+                    ? completedNotice.status === "error"
+                      ? "ring-1 ring-rose-500/30 hover:bg-zinc-800/50"
+                      : "ring-1 ring-emerald-500/30 hover:bg-zinc-800/50"
+                    : "hover:bg-zinc-800/50"
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
@@ -479,12 +497,22 @@ export function SessionList({
                     >
                       {meta.short}
                     </span>
-                    {isRunning && (
+                    {isRunning ? (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
                         {t("sessionList.statusRunning")}
                       </span>
-                    )}
+                    ) : completedNotice?.status === "done" ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                        {t("sessionList.statusCompleted")}
+                      </span>
+                    ) : completedNotice?.status === "error" ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-micro font-medium text-rose-400">
+                        <AlertCircle className="h-2.5 w-2.5" />
+                        {t("sessionList.statusError")}
+                      </span>
+                    ) : null}
                     {renderTerminalBadge(
                       session.id,
                       terminalStatsBySession[session.id]

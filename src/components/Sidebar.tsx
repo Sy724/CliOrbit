@@ -26,6 +26,7 @@ import type {
   CliSource,
   DetectedCli,
   UpdateStage,
+  WorkspaceActivity,
   WorkspaceStat,
 } from "../types";
 
@@ -44,6 +45,7 @@ interface SidebarProps {
   terminalsOnly: boolean;
   terminalSessionCount: number;
   runningTerminalCount: number;
+  workspaceActivityByPath: Record<string, WorkspaceActivity>;
   syncing: boolean;
   runningCount: number;
   totalSessions: number;
@@ -78,6 +80,7 @@ export function Sidebar({
   terminalsOnly,
   terminalSessionCount,
   runningTerminalCount,
+  workspaceActivityByPath,
   runningCount,
   totalSessions,
   updateAvailableCount,
@@ -422,6 +425,8 @@ export function Sidebar({
                 const isRemovable =
                   ws.sessionCount === 0 &&
                   customOnlyWorkspaces.has(ws.workspacePath);
+                const normPath = ws.workspacePath.replace(/\/+$/, "") || "/";
+                const activity = workspaceActivityByPath[normPath];
                 return (
                   <div
                     key={ws.workspacePath}
@@ -440,7 +445,32 @@ export function Sidebar({
                       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                       <span className="truncate">{ws.displayName}</span>
                     </span>
-                    <span className="ml-2 flex shrink-0 items-center gap-1 text-micro text-zinc-500">
+                    <span className="ml-2 flex shrink-0 items-center gap-1.5 text-micro text-zinc-500">
+                      {activity && activity.running > 0 ? (
+                        <Tooltip
+                          content={t("sidebar.projectRunningTooltip", {
+                            count: activity.running,
+                          })}
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+                        </Tooltip>
+                      ) : activity && activity.unreadError > 0 ? (
+                        <Tooltip
+                          content={t("sidebar.projectErrorTooltip", {
+                            count: activity.unreadError,
+                          })}
+                        >
+                          <span className="h-2 w-2 rounded-full bg-rose-400 ring-2 ring-rose-400/25" />
+                        </Tooltip>
+                      ) : activity && activity.unreadDone > 0 ? (
+                        <Tooltip
+                          content={t("sidebar.projectDoneTooltip", {
+                            count: activity.unreadDone,
+                          })}
+                        >
+                          <span className="h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-emerald-400/25" />
+                        </Tooltip>
+                      ) : null}
                       {isRemovable && (
                         <button
                           type="button"

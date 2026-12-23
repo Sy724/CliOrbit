@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { filterEffortOptions } from "../api";
+import { filterEffortOptions, resolveEffectiveModelId } from "../api";
 import { useI18n } from "../i18n";
 import type { CliModelOption, ReasoningEffort } from "../types";
 
@@ -34,9 +34,14 @@ export function ModelEffortPicker({
 
   const effectiveAlign = align ?? (variant === "compact" ? "right" : "left");
 
+  const effectiveModelId = useMemo(
+    () => resolveEffectiveModelId(models, model),
+    [models, model]
+  );
+
   const availableEfforts = useMemo(
-    () => filterEffortOptions(models, model, locale),
-    [models, model, locale]
+    () => filterEffortOptions(models, effectiveModelId, locale),
+    [models, effectiveModelId, locale]
   );
 
   const activeEffort = useMemo(
@@ -56,15 +61,9 @@ export function ModelEffortPicker({
   );
 
   const allOptions = useMemo(() => {
-    const items: { id: string; label: string; sub?: string }[] = [
-      {
-        id: "",
-        label: t("common.defaultModel"),
-        sub: t("composer.defaultModelDesc"),
-      },
-    ];
-    if (model && !models.some((m) => m.id === model)) {
-      items.push({ id: model, label: model });
+    const items: { id: string; label: string; sub?: string }[] = [];
+    if (effectiveModelId && !models.some((m) => m.id === effectiveModelId)) {
+      items.push({ id: effectiveModelId, label: effectiveModelId });
     }
     for (const m of models) {
       items.push({
@@ -74,12 +73,14 @@ export function ModelEffortPicker({
       });
     }
     return items;
-  }, [models, model, t]);
+  }, [models, effectiveModelId]);
 
   const selectedLabel = useMemo(() => {
-    if (!model) return t("common.defaultModel");
-    return models.find((m) => m.id === model)?.label ?? model;
-  }, [models, model, t]);
+    if (!effectiveModelId) return "…";
+    return (
+      models.find((m) => m.id === effectiveModelId)?.label ?? effectiveModelId
+    );
+  }, [models, effectiveModelId]);
 
   const ratio =
     availableEfforts.length > 1
@@ -263,10 +264,10 @@ export function ModelEffortPicker({
               </div>
               <div className="max-h-[240px] space-y-0.5 overflow-y-auto p-1.5">
                 {allOptions.map((item) => {
-                  const isSelected = item.id === model;
+                  const isSelected = item.id === effectiveModelId;
                   return (
                     <button
-                      key={item.id || "__default__"}
+                      key={item.id}
                       type="button"
                       title={
                         item.sub ? `${item.label}\n${item.sub}` : item.label

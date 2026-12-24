@@ -1,4 +1,4 @@
-use crate::shell_escape;
+use crate::build_resume_command;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -514,11 +514,38 @@ fn parse_first_workspace_uri(raw: &str) -> Option<String> {
         trimmed.split(',').next().map(|s| s.trim().to_string())
     }?;
 
-    let cleaned = first.strip_prefix("file://").unwrap_or(&first).trim();
-    if cleaned.is_empty() {
-        None
+    let stripped = first
+        .strip_prefix("file://localhost/")
+        .map(|rest| format!("/{rest}"))
+        .or_else(|| first.strip_prefix("file://").map(|s| s.to_string()))
+        .unwrap_or(first);
+
+    let decoded = percent_encoding::percent_decode_str(stripped.trim())
+        .decode_utf8_lossy()
+        .into_owned();
+    if decoded.is_empty() {
+        return None;
+    }
+
+    // Handle Windows drive URIs like `/C:/Users/Alice/project` -> `C:/Users/Alice/project`
+    let bytes = decoded.as_bytes();
+    let normalized = if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        &decoded[1..]
     } else {
-        Some(cleaned.replace("%20", " "))
+        decoded.as_str()
+    };
+
+    #[cfg(windows)]
+    {
+        Some(normalized.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(normalized.to_string())
     }
 }
 
@@ -574,11 +601,11 @@ impl CliAdapter for AgyAdapter {
     }
 
     fn resume_command(&self, native_id: &str, workspace_path: Option<&str>) -> Option<String> {
-        let cmd = format!("agy --resume {}", shell_escape(native_id));
-        match workspace_path {
-            Some(dir) if !dir.is_empty() => Some(format!("cd {} && {}", shell_escape(dir), cmd)),
-            _ => Some(cmd),
-        }
+        Some(build_resume_command(
+            "agy",
+            &["--resume", native_id],
+            workspace_path,
+        ))
     }
 
     fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()> {
@@ -762,5 +789,35 @@ mod tests {
         assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Edited prompt"));
         assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "Final answer"));
         assert!(matches!(&msgs[2].blocks[0], ContentBlock::ToolResult { output, .. } if output == "new output"));
+    }
+
+    #[test]
+    fn parses_windows_and_unix_workspace_uris() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                parse_first_workspace_uri(r#"["file:///C:/Users/Alice%20Smith/Code/app"]"#),
+                Some(r"C:\Users\Alice Smith\Code\app".to_string())
+            );
+            assert_eq!(
+                parse_first_workspace_uri(r#"file:///c%3A/Users/dev/%E4%B8%AD%E6%96%87"#),
+                Some(r"c:\Users\dev\中文".to_string())
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                parse_first_workspace_uri(r#"["file:///C:/Users/Alice%20Smith/Code/app"]"#),
+                Some("C:/Users/Alice Smith/Code/app".to_string())
+            );
+            assert_eq!(
+                parse_first_workspace_uri(r#"file:///c%3A/Users/dev/%E4%B8%AD%E6%96%87"#),
+                Some("c:/Users/dev/中文".to_string())
+            );
+            assert_eq!(
+                parse_first_workspace_uri(r#"["file:///Users/sy/Code/app"]"#),
+                Some("/Users/sy/Code/app".to_string())
+            );
+        }
     }
 }

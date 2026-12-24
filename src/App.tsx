@@ -30,6 +30,11 @@ import {
 import { WorkspaceTabDrawer } from "./components/WorkspaceTabDrawer";
 import type { FilePreviewTarget } from "./components/MarkdownRenderer";
 import { analyzeConversationTurns, inferProjectRoot } from "./turnChanges";
+import {
+  normalizeWorkspacePath as normalizeWorkspacePathUtil,
+  pathBasename,
+  pathsEqual,
+} from "./utils/path";
 import { UpdateModal, type UpdaterUiState } from "./components/UpdateModal";
 import {
   applyAppearance,
@@ -64,8 +69,7 @@ import type {
 const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
 
 function normalizeWorkspacePath(p: string | null | undefined): string {
-  if (!p) return "";
-  return p.replace(/\/+$/, "") || "/";
+  return normalizeWorkspacePathUtil(p);
 }
 
 export default function App() {
@@ -366,8 +370,7 @@ export default function App() {
           cp.sources.includes(selectedSource);
         if (!visible) continue;
         if (!byPath.has(cp.path)) {
-          const displayName =
-            cp.path.split("/").filter(Boolean).pop() ?? cp.path;
+          const displayName = pathBasename(cp.path);
           byPath.set(cp.path, {
             workspacePath: cp.path,
             displayName,
@@ -963,13 +966,12 @@ export default function App() {
     try {
       const picked = await api.pickDirectory();
       if (!picked) return;
-      const normalized = picked.replace(/\/+$/, "") || "/";
-      const displayName =
-        normalized.split("/").filter(Boolean).pop() ?? normalized;
+      const normalized = normalizeWorkspacePath(picked);
+      const displayName = pathBasename(normalized);
 
       setSettings((prev) => {
-        const existingIdx = prev.customProjects.findIndex(
-          (p) => p.path === normalized
+        const existingIdx = prev.customProjects.findIndex((p) =>
+          pathsEqual(p.path, normalized)
         );
         const nextList = [...prev.customProjects];
         if (existingIdx >= 0) {
@@ -2201,7 +2203,7 @@ export default function App() {
 
   const handleOpenNewFileTab = useCallback((target: FilePreviewTarget) => {
     const key = activeTerminalSessionKeyRef.current;
-    const baseName = target.path.split("/").filter(Boolean).pop() ?? target.path;
+    const baseName = pathBasename(target.path);
     const newTab: WorkspaceTabItem = {
       id: `wtab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       kind: "file",
@@ -2244,7 +2246,7 @@ export default function App() {
   const handleUpdateFileTab = useCallback(
     (tabId: string, target: FilePreviewTarget) => {
       const key = activeTerminalSessionKeyRef.current;
-      const baseName = target.path.split("/").filter(Boolean).pop() ?? target.path;
+      const baseName = pathBasename(target.path);
       setDrawerStateBySession((prev) => {
         const cur = prev[key];
         if (!cur) return prev;
@@ -3104,10 +3106,7 @@ export default function App() {
                   </span>
                   {completionToast.workspacePath && (
                     <span className="max-w-[110px] truncate rounded bg-zinc-800/90 px-1.5 py-0.5 text-micro text-zinc-400">
-                      {completionToast.workspacePath
-                        .split("/")
-                        .filter(Boolean)
-                        .pop()}
+                      {pathBasename(completionToast.workspacePath)}
                     </span>
                   )}
                 </div>

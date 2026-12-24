@@ -1,4 +1,11 @@
 import type { ContentBlock, SessionMessage, TouchedFile } from "./types";
+import {
+  isAbsolutePath,
+  joinPath,
+  normalizePathForCompare,
+  relativePath,
+  stripFileUriPrefix,
+} from "./utils/path";
 
 export type FileChangeAction = "create" | "edit" | "delete" | "read";
 
@@ -27,20 +34,15 @@ export interface ConversationTurn {
 
 function normalizePath(raw: string, baseDir: string | null): string {
   const trimmed = raw.trim();
-  if (trimmed.startsWith("/")) return trimmed;
+  if (isAbsolutePath(trimmed)) return trimmed;
   if (baseDir) {
-    return `${baseDir.replace(/\/+$/, "")}/${trimmed.replace(/^\.\//, "")}`;
+    return joinPath(baseDir, trimmed);
   }
   return trimmed;
 }
 
 function relativeToRoot(fullPath: string, root: string | null): string {
-  if (!root) return fullPath;
-  const prefix = root.endsWith("/") ? root : `${root}/`;
-  if (fullPath.startsWith(prefix)) {
-    return fullPath.slice(prefix.length);
-  }
-  return fullPath;
+  return relativePath(fullPath, root);
 }
 
 function classifyAction(toolName: string, argsObj: Record<string, unknown>): FileChangeAction {
@@ -245,25 +247,33 @@ export function inferProjectRoot(
   workspacePath: string | null
 ): string | null {
   const codePaths = touchedFiles
-    .filter((f) => f.exists && f.path.startsWith("/"))
+    .filter((f) => f.exists && isAbsolutePath(f.path))
     .map((f) => f.path)
-    .filter((p) => !p.includes("/.gemini/antigravity/brain/"));
+    .filter((p) => !normalizePathForCompare(p).includes("/.gemini/antigravity/brain/"));
 
   if (codePaths.length === 0) return workspacePath;
 
-  // Compute common directory prefix across real project files
-  const split = codePaths.map((p) => p.split("/").slice(0, -1));
+  const isWin = codePaths.some((p) => /^[A-Za-z]:[\\/]/.test(p) || p.includes("\\"));
+  const sep = isWin ? "\\" : "/";
+  const split = codePaths.map((p) => p.replace(/\\/g, "/").split("/").slice(0, -1));
   let prefix = split[0];
   for (let i = 1; i < split.length; i++) {
     let j = 0;
-    while (j < prefix.length && j < split[i].length && prefix[j] === split[i][j]) {
+    while (
+      j < prefix.length &&
+      j < split[i].length &&
+      (isWin
+        ? prefix[j].toLowerCase() === split[i][j].toLowerCase()
+        : prefix[j] === split[i][j])
+    ) {
       j++;
     }
     prefix = prefix.slice(0, j);
   }
-  const candidate = prefix.join("/");
-  // Require at least 3 segments (e.g. /Users/sy/Code/project) so we don't jump to `/` or `/Users`
-  if (prefix.length >= 4 && candidate) {
+  const candidate = prefix.join(sep);
+  // Require enough segments so we don't collapse to `/` or `C:\` / `/Users`
+  const minSegments = isWin ? 3 : 4;
+  if (prefix.length >= minSegments && candidate) {
     return candidate;
   }
   return workspacePath;
@@ -381,14 +391,9 @@ export function analyzeConversationTurns(
         const fileLinkRe = /file:\/\/(\/[^\s)"'<>#]+)/g;
         let m: RegExpExecArray | null;
         while ((m = fileLinkRe.exec(block.text)) !== null) {
-          let raw = m[1];
-          try {
-            raw = decodeURIComponent(raw);
-          } catch {
-            // keep raw
-          }
-          raw = raw.replace(/:\d+(?:-\d+)?$/, "");
-          if (!raw || raw.includes("/.gemini/antigravity/brain/")) continue;
+          let raw = stripFileUriPrefix(`file://${m[1]}`);
+          raw = raw.replace(/:(\d+)(?:-\d+)?$/, "");
+          if (!raw || normalizePathForCompare(raw).includes("/.gemini/antigravity/brain/")) continue;
           if (!current.changeMap.has(raw)) {
             current.changeMap.set(raw, {
               path: raw,

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { isAbsolutePath, joinPath } from "../utils/path";
 import {
   computeFoldRanges,
   computeHiddenLineSet,
@@ -416,9 +417,7 @@ export function FilePreviewTabView({
     (f: GitChangedFile) => {
       const base = gitInfo?.repoRoot ?? activeRoot;
       const abs =
-        base && !f.path.startsWith("/")
-          ? `${base.replace(/\/+$/, "")}/${f.path}`
-          : f.path;
+        base && !isAbsolutePath(f.path) ? joinPath(base, f.path) : f.path;
       onSelectFileInTab({ path: abs });
     },
     [gitInfo?.repoRoot, activeRoot, onSelectFileInTab]

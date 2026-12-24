@@ -7,6 +7,7 @@ import {
   SOURCE_META,
 } from "../api";
 import { useI18n } from "../i18n";
+import { pathBasename } from "../utils/path";
 import { isImeComposingKeyEvent } from "../utils/ime";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
@@ -213,7 +214,7 @@ export function HandoffModal({
                 className="max-w-[180px] truncate rounded bg-zinc-950 px-1.5 py-0.5 font-mono text-micro text-zinc-400 border border-zinc-800"
                 title={f}
               >
-                {f.split("/").pop()}
+                {pathBasename(f)}
               </span>
             ))}
           </div>

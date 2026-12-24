@@ -3,12 +3,16 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { TrayPopover } from "./components/TrayPopover";
 import { loadSettings, resolveEffectiveTheme } from "./settings";
+import { isMac, isWindows } from "./utils/platform";
 import "./index.css";
 
 const isTrayPopover =
   new URLSearchParams(window.location.search).get("view") === "tray";
-const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 
+document.documentElement.setAttribute(
+  "data-platform",
+  isWindows ? "windows" : isMac ? "macos" : "other"
+);
 document.documentElement.setAttribute(
   "data-theme",
   resolveEffectiveTheme(loadSettings().theme)

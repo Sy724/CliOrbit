@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use session_hub_runner::ChatManager;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +12,11 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::terminal::TerminalManager;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 const DEFAULT_REPO_URL: &str = "https://github.com/Sy724/CliOrbit.git";
 const DEFAULT_BRANCH: &str = "main";
@@ -131,30 +138,64 @@ pub struct UpdaterManager {
     inner: Mutex<UpdaterInner>,
 }
 
-fn host_arch_key() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
+fn host_asset_key(install_mode: &str) -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        if install_mode == "portable" {
+            "windows-x64-portable"
+        } else {
+            "windows-x64"
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = install_mode;
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        }
     }
 }
 
 fn default_src_dir() -> String {
     dirs::home_dir()
         .map(|h| h.join(".local/share/cliorbit-src").to_string_lossy().to_string())
-        .unwrap_or_else(|| "/tmp/cliorbit-src".to_string())
+        .unwrap_or_else(|| std::env::temp_dir().join("cliorbit-src").to_string_lossy().to_string())
 }
 
 fn detect_app_bundle_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    for ancestor in exe.ancestors() {
-        if let Some(name) = ancestor.file_name().and_then(|s| s.to_str()) {
-            if name.ends_with(".app") && ancestor.is_dir() {
-                return Some(ancestor.to_path_buf());
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().ok()?;
+        for ancestor in exe.ancestors() {
+            if let Some(name) = ancestor.file_name().and_then(|s| s.to_str()) {
+                if name.ends_with(".app") && ancestor.is_dir() {
+                    return Some(ancestor.to_path_buf());
+                }
             }
         }
+        None
     }
-    None
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_install_dir()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_install_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let lower = exe.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    // Skip dev builds running directly out of cargo target directories
+    if lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\") {
+        return None;
+    }
+    exe.parent().map(|p| p.to_path_buf())
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
@@ -177,10 +218,15 @@ fn is_dir_writable(dir: &Path) -> bool {
 
 fn load_install_meta(bundle_path: Option<&Path>) -> Option<InstallMetaFile> {
     if let Some(bundle) = bundle_path {
-        let p = bundle.join("Contents/Resources/install-meta.json");
-        if let Ok(raw) = std::fs::read_to_string(&p) {
-            if let Ok(meta) = serde_json::from_str::<InstallMetaFile>(&raw) {
-                return Some(meta);
+        let candidates = [
+            bundle.join("Contents/Resources/install-meta.json"),
+            bundle.join("install-meta.json"),
+        ];
+        for p in candidates {
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                if let Ok(meta) = serde_json::from_str::<InstallMetaFile>(&raw) {
+                    return Some(meta);
+                }
             }
         }
     }
@@ -221,46 +267,76 @@ fn short_sha(s: &str) -> String {
     }
 }
 
-fn enriched_path_env() -> String {
-    let mut paths: Vec<String> = Vec::new();
-    let mut push_if_exists = |p: String| {
-        if Path::new(&p).is_dir() && !paths.contains(&p) {
+fn enriched_path_env() -> OsString {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut push_if_exists = |p: PathBuf| {
+        if p.is_dir() && !paths.contains(&p) {
             paths.push(p);
         }
     };
 
-    push_if_exists("/opt/homebrew/bin".to_string());
-    push_if_exists("/usr/local/bin".to_string());
-    if let Some(home) = dirs::home_dir() {
-        for rel in [
-            ".cargo/bin",
-            ".local/bin",
-            ".local/share/pnpm",
-            "Library/pnpm",
-            ".volta/bin",
-            ".asdf/shims",
-        ] {
-            push_if_exists(home.join(rel).to_string_lossy().to_string());
-        }
-    }
-    if let Ok(existing) = std::env::var("PATH") {
-        for seg in existing.split(':') {
-            if !seg.is_empty() && !paths.contains(&seg.to_string()) {
-                paths.push(seg.to_string());
+    #[cfg(not(windows))]
+    {
+        push_if_exists(PathBuf::from("/opt/homebrew/bin"));
+        push_if_exists(PathBuf::from("/usr/local/bin"));
+        if let Some(home) = dirs::home_dir() {
+            for rel in [
+                ".cargo/bin",
+                ".local/bin",
+                ".local/share/pnpm",
+                "Library/pnpm",
+                ".volta/bin",
+                ".asdf/shims",
+            ] {
+                push_if_exists(home.join(rel));
             }
         }
     }
-    for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-        if !paths.contains(&sys.to_string()) {
-            paths.push(sys.to_string());
+
+    #[cfg(windows)]
+    {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            push_if_exists(PathBuf::from(pf).join(r"Git\cmd"));
+        }
+        if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+            push_if_exists(PathBuf::from(lad).join(r"Programs\Git\cmd"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            push_if_exists(home.join(r"scoop\shims"));
         }
     }
-    paths.join(":")
+
+    if let Some(existing) = std::env::var_os("PATH") {
+        for seg in std::env::split_paths(&existing) {
+            if !seg.as_os_str().is_empty() && !paths.contains(&seg) {
+                paths.push(seg);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        let p = PathBuf::from(sys);
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+
+    std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn curl_binary() -> &'static str {
+    if cfg!(windows) { "curl.exe" } else { "curl" }
 }
 
 fn curl_get_text(url: &str, timeout_secs: u32, github_api: bool) -> Result<String, String> {
     let ua = format!("CliOrbit/{}", env!("CARGO_PKG_VERSION"));
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(curl_binary());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.args([
         "-fsSL",
         "--max-time",
@@ -307,7 +383,7 @@ fn fetch_release_manifest(owner: &str, repo: &str, tag: &str) -> Result<ReleaseM
         .map_err(|e| format!("解析更新清单 latest.json 失败: {e}"))
 }
 
-fn git_ls_remote_sha(repo_url: &str, branch: &str, path_env: &str) -> Result<String, String> {
+fn git_ls_remote_sha(repo_url: &str, branch: &str, path_env: &OsString) -> Result<String, String> {
     let refs = [
         format!("refs/heads/{branch}"),
         format!("refs/tags/{branch}^{{}}"),
@@ -315,7 +391,13 @@ fn git_ls_remote_sha(repo_url: &str, branch: &str, path_env: &str) -> Result<Str
     ];
     let mut last_err = String::new();
     for r in &refs {
-        let out = Command::new("git")
+        let mut cmd = Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd
             .env("PATH", path_env)
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["ls-remote", repo_url, r])
@@ -431,12 +513,13 @@ pub fn get_app_version_info() -> AppVersionInfo {
 
     let (install_mode, can_auto_update, cannot_update_reason) = match bundle_path.as_deref() {
         Some(bundle) => {
-            let parent = bundle.parent().unwrap_or_else(|| Path::new("/Applications"));
-            let mode = meta
-                .as_ref()
-                .and_then(|m| m.install_mode.clone())
-                .unwrap_or_else(|| "prebuilt-release".to_string());
-            if cfg!(target_os = "macos") {
+            #[cfg(target_os = "macos")]
+            {
+                let parent = bundle.parent().unwrap_or_else(|| Path::new("/Applications"));
+                let mode = meta
+                    .as_ref()
+                    .and_then(|m| m.install_mode.clone())
+                    .unwrap_or_else(|| "prebuilt-release".to_string());
                 if is_dir_writable(parent) {
                     (mode, true, None)
                 } else {
@@ -449,18 +532,44 @@ pub fn get_app_version_info() -> AppVersionInfo {
                         )),
                     )
                 }
-            } else {
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let mode = meta
+                    .as_ref()
+                    .and_then(|m| m.install_mode.clone())
+                    .unwrap_or_else(|| "nsis".to_string());
+                if mode == "portable" && !is_dir_writable(bundle) {
+                    (
+                        mode,
+                        false,
+                        Some(format!(
+                            "当前便携版目录 {} 无写入权限，请使用升级脚本更新。",
+                            bundle.display()
+                        )),
+                    )
+                } else {
+                    (mode, true, None)
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                let _ = bundle;
+                let mode = meta
+                    .as_ref()
+                    .and_then(|m| m.install_mode.clone())
+                    .unwrap_or_else(|| "prebuilt-release".to_string());
                 (
                     mode,
                     false,
-                    Some("当前仅支持 macOS 自动替换升级。".to_string()),
+                    Some("当前平台暂不支持应用内自动替换升级。".to_string()),
                 )
             }
         }
         None => (
             "dev".to_string(),
             false,
-            Some("当前处于开发调试模式（非 .app 安装包），请直接 git pull 更新。".to_string()),
+            Some("当前处于开发调试模式（非正式安装包），请直接 git pull 更新。".to_string()),
         ),
     };
 
@@ -589,28 +698,37 @@ fn emit_progress(app: &AppHandle, ev: UpdateProgressEvent) {
     let _ = app.emit("app-update-progress", &ev);
 }
 
+#[cfg(target_os = "macos")]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+#[cfg(target_os = "windows")]
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
 fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let out = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(path)
-        .output()
-        .map_err(|e| format!("无法调用 shasum 校验安装包: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "shasum 校验失败: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("无法打开安装包进行 SHA-256 校验: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取安装包校验失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
-        .split_whitespace()
-        .next()
-        .map(|s| s.to_lowercase())
-        .ok_or_else(|| "无法解析 shasum 输出".to_string())
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
 }
 
 impl UpdaterManager {
@@ -644,7 +762,7 @@ impl UpdaterManager {
     }
 
     fn run_prebuilt_update_worker(self: Arc<Self>, app: AppHandle, info: AppVersionInfo) {
-        let arch = host_arch_key();
+        let asset_key = host_asset_key(&info.install_mode);
         let Some((owner, repo)) = extract_github_owner_repo(&info.repo_url) else {
             let err = format!("无法从仓库地址解析 GitHub 仓库: {}", info.repo_url);
             emit_progress(
@@ -668,7 +786,7 @@ impl UpdaterManager {
             &app,
             UpdateProgressEvent {
                 stage: "syncing".to_string(),
-                message: format!("正在获取预编译更新清单 (macOS {arch})…"),
+                message: format!("正在获取预编译更新清单 ({asset_key})…"),
                 log_line: Some(format!(
                     "==> Fetching https://github.com/{owner}/{repo}/releases/download/{DEFAULT_RELEASE_TAG}/latest.json"
                 )),
@@ -720,9 +838,9 @@ impl UpdaterManager {
             return;
         }
 
-        let Some(asset) = manifest.assets.get(arch) else {
+        let Some(asset) = manifest.assets.get(asset_key) else {
             let err = format!(
-                "最新 Release 清单中未包含 macOS ({arch}) 预编译包，请稍后重试。"
+                "最新 Release 清单中未包含 ({asset_key}) 预编译包，请稍后重试。"
             );
             emit_progress(
                 &app,
@@ -793,7 +911,7 @@ impl UpdaterManager {
             },
         );
 
-        let mut dl_cmd = Command::new("curl");
+        let mut dl_cmd = Command::new(curl_binary());
         dl_cmd
             .args([
                 "-fSL",
@@ -812,6 +930,11 @@ impl UpdaterManager {
         {
             use std::os::unix::process::CommandExt;
             dl_cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            dl_cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
         let mut child = match dl_cmd.spawn() {
@@ -976,63 +1099,136 @@ impl UpdaterManager {
             }
         }
 
-        let extract_dir = tmp_dir.join("extract");
-        if let Err(e) = std::fs::create_dir_all(&extract_dir) {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            let err = format!("创建解压目录失败: {e}");
-            emit_progress(
-                &app,
-                UpdateProgressEvent {
-                    stage: "error".to_string(),
-                    message: "解压安装包失败".to_string(),
-                    log_line: Some(err.clone()),
-                    built_app_path: None,
-                    built_commit: None,
-                    built_short_commit: None,
-                    built_version: None,
-                    error: Some(err),
-                },
-            );
-            return;
-        }
+        #[cfg(target_os = "macos")]
+        let (built_path, ready_install_mode) = {
+            let extract_dir = tmp_dir.join("extract");
+            if let Err(e) = std::fs::create_dir_all(&extract_dir) {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                let err = format!("创建解压目录失败: {e}");
+                emit_progress(
+                    &app,
+                    UpdateProgressEvent {
+                        stage: "error".to_string(),
+                        message: "解压安装包失败".to_string(),
+                        log_line: Some(err.clone()),
+                        built_app_path: None,
+                        built_commit: None,
+                        built_short_commit: None,
+                        built_version: None,
+                        error: Some(err),
+                    },
+                );
+                return;
+            }
 
-        let tar_out = Command::new("tar")
-            .args(["-xzf"])
-            .arg(&archive_path)
-            .arg("-C")
-            .arg(&extract_dir)
-            .output();
-        let extracted_app = extract_dir.join("CliOrbit.app");
-        if !tar_out.as_ref().map(|o| o.status.success()).unwrap_or(false) || !extracted_app.is_dir()
-        {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            let stderr = tar_out
-                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-                .unwrap_or_else(|e| e.to_string());
-            let err = format!("解压 CliOrbit.app 失败: {stderr}");
-            emit_progress(
-                &app,
-                UpdateProgressEvent {
-                    stage: "error".to_string(),
-                    message: "解压安装包失败".to_string(),
-                    log_line: Some(err.clone()),
-                    built_app_path: None,
-                    built_commit: None,
-                    built_short_commit: None,
-                    built_version: None,
-                    error: Some(err),
-                },
-            );
-            return;
-        }
+            let tar_out = Command::new("tar")
+                .args(["-xzf"])
+                .arg(&archive_path)
+                .arg("-C")
+                .arg(&extract_dir)
+                .output();
+            let extracted_app = extract_dir.join("CliOrbit.app");
+            if !tar_out.as_ref().map(|o| o.status.success()).unwrap_or(false)
+                || !extracted_app.is_dir()
+            {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                let stderr = tar_out
+                    .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                    .unwrap_or_else(|e| e.to_string());
+                let err = format!("解压 CliOrbit.app 失败: {stderr}");
+                emit_progress(
+                    &app,
+                    UpdateProgressEvent {
+                        stage: "error".to_string(),
+                        message: "解压安装包失败".to_string(),
+                        log_line: Some(err.clone()),
+                        built_app_path: None,
+                        built_commit: None,
+                        built_short_commit: None,
+                        built_version: None,
+                        error: Some(err),
+                    },
+                );
+                return;
+            }
 
-        // Remove any quarantine xattrs; ad-hoc signing runs right after writing install-meta.json during apply
-        let _ = Command::new("xattr")
-            .args(["-cr"])
-            .arg(&extracted_app)
-            .status();
+            // Remove any quarantine xattrs; ad-hoc signing runs right after writing install-meta.json during apply
+            let _ = Command::new("xattr")
+                .args(["-cr"])
+                .arg(&extracted_app)
+                .status();
 
-        let app_path_str = extracted_app.to_string_lossy().to_string();
+            (extracted_app, "prebuilt-release".to_string())
+        };
+
+        #[cfg(target_os = "windows")]
+        let (built_path, ready_install_mode) = {
+            use std::os::windows::process::CommandExt;
+            let lower_name = asset.name.to_ascii_lowercase();
+            if lower_name.ends_with(".zip") {
+                let extract_dir = tmp_dir.join("extract");
+                if let Err(e) = std::fs::create_dir_all(&extract_dir) {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    let err = format!("创建解压目录失败: {e}");
+                    emit_progress(
+                        &app,
+                        UpdateProgressEvent {
+                            stage: "error".to_string(),
+                            message: "解压安装包失败".to_string(),
+                            log_line: Some(err.clone()),
+                            built_app_path: None,
+                            built_commit: None,
+                            built_short_commit: None,
+                            built_version: None,
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+                let ps_cmd = format!(
+                    "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
+                    ps_quote(&archive_path.to_string_lossy()),
+                    ps_quote(&extract_dir.to_string_lossy())
+                );
+                let out = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                let extracted_exe = extract_dir.join("CliOrbit.exe");
+                if !out.as_ref().map(|o| o.status.success()).unwrap_or(false)
+                    || !extracted_exe.is_file()
+                {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    let stderr = out
+                        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                        .unwrap_or_else(|e| e.to_string());
+                    let err = format!("解压便携版安装包失败: {stderr}");
+                    emit_progress(
+                        &app,
+                        UpdateProgressEvent {
+                            stage: "error".to_string(),
+                            message: "解压安装包失败".to_string(),
+                            log_line: Some(err.clone()),
+                            built_app_path: None,
+                            built_commit: None,
+                            built_short_commit: None,
+                            built_version: None,
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+                (extract_dir, "portable".to_string())
+            } else {
+                // NSIS installer executable: run silently during apply step
+                (archive_path.clone(), "nsis".to_string())
+            }
+        };
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let (built_path, ready_install_mode) = (archive_path.clone(), info.install_mode.clone());
+
+        let app_path_str = built_path.to_string_lossy().to_string();
         let tmp_dir_str = tmp_dir.to_string_lossy().to_string();
         {
             let mut guard = self.inner.lock().expect("updater mutex poisoned");
@@ -1041,7 +1237,7 @@ impl UpdaterManager {
                 built_commit: commit.clone(),
                 built_short_commit: short.clone(),
                 built_version: version.clone(),
-                install_mode: "prebuilt-release".to_string(),
+                install_mode: ready_install_mode,
                 repo_url: info.repo_url.clone(),
                 branch: info.branch.clone(),
                 src_dir: info.src_dir.clone(),
@@ -1077,6 +1273,17 @@ impl UpdaterManager {
                     .args(["-TERM", "--", &format!("-{pid}")])
                     .status();
             }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
             return true;
         }
         false
@@ -1095,61 +1302,65 @@ impl UpdaterManager {
         }
         .ok_or_else(|| "尚未准备好新版本，请先下载更新包。".to_string())?;
 
-        if !Path::new(&ready.built_app_path).is_dir() {
+        if !Path::new(&ready.built_app_path).exists() {
             return Err(format!(
                 "待替换的新版安装包不存在: {}",
                 ready.built_app_path
             ));
         }
 
-        let dest_app = detect_app_bundle_path().ok_or_else(|| {
-            "未检测到当前运行中的 CliOrbit.app 路径（开发模式不支持原地替换）。".to_string()
-        })?;
-        let dest_dir = dest_app
-            .parent()
-            .ok_or_else(|| "无法解析应用安装目录".to_string())?;
-        if !is_dir_writable(dest_dir) {
-            return Err(format!(
-                "安装目录 {} 无写入权限，请在终端使用 install.sh 升级。",
-                dest_dir.display()
-            ));
-        }
-
         let current_pid = std::process::id();
-        let dest_app_str = dest_app.to_string_lossy().to_string();
-        let dest_dir_str = dest_dir.to_string_lossy().to_string();
-        let stage_app_str = dest_dir
-            .join(".CliOrbit.app.installing")
-            .to_string_lossy()
-            .to_string();
-        let backup_app_str = dest_dir
-            .join(".CliOrbit.app.bak")
-            .to_string_lossy()
-            .to_string();
         let temp_cleanup_str = ready.temp_dir.clone().unwrap_or_default();
         let repo_slug = extract_github_owner_repo(&ready.repo_url)
             .map(|(o, r)| format!("{o}/{r}"))
             .unwrap_or_else(|| "Sy724/CliOrbit".to_string());
 
         let installed_at = chrono::Utc::now().to_rfc3339();
-        let meta_json = serde_json::json!({
-            "installMode": ready.install_mode,
-            "repo": ready.repo_url,
-            "branch": ready.branch,
-            "releaseTag": DEFAULT_RELEASE_TAG,
-            "version": ready.built_version,
-            "commit": ready.built_commit,
-            "shortCommit": ready.built_short_commit,
-            "srcDir": ready.src_dir,
-            "installDir": dest_dir_str,
-            "installedAt": installed_at,
-        });
-        let meta_pretty =
-            serde_json::to_string_pretty(&meta_json).map_err(|e| e.to_string())?;
 
-        let helper_path = std::env::temp_dir().join(format!("cliorbit-apply-{current_pid}.sh"));
-        let helper_script = format!(
-            r#"#!/bin/sh
+        #[cfg(target_os = "macos")]
+        {
+            let dest_app = detect_app_bundle_path().ok_or_else(|| {
+                "未检测到当前运行中的 CliOrbit.app 路径（开发模式不支持原地替换）。".to_string()
+            })?;
+            let dest_dir = dest_app
+                .parent()
+                .ok_or_else(|| "无法解析应用安装目录".to_string())?;
+            if !is_dir_writable(dest_dir) {
+                return Err(format!(
+                    "安装目录 {} 无写入权限，请在终端使用 install.sh 升级。",
+                    dest_dir.display()
+                ));
+            }
+
+            let dest_app_str = dest_app.to_string_lossy().to_string();
+            let dest_dir_str = dest_dir.to_string_lossy().to_string();
+            let stage_app_str = dest_dir
+                .join(".CliOrbit.app.installing")
+                .to_string_lossy()
+                .to_string();
+            let backup_app_str = dest_dir
+                .join(".CliOrbit.app.bak")
+                .to_string_lossy()
+                .to_string();
+
+            let meta_json = serde_json::json!({
+                "installMode": ready.install_mode,
+                "repo": ready.repo_url,
+                "branch": ready.branch,
+                "releaseTag": DEFAULT_RELEASE_TAG,
+                "version": ready.built_version,
+                "commit": ready.built_commit,
+                "shortCommit": ready.built_short_commit,
+                "srcDir": ready.src_dir,
+                "installDir": dest_dir_str,
+                "installedAt": installed_at,
+            });
+            let meta_pretty =
+                serde_json::to_string_pretty(&meta_json).map_err(|e| e.to_string())?;
+
+            let helper_path = std::env::temp_dir().join(format!("cliorbit-apply-{current_pid}.sh"));
+            let helper_script = format!(
+                r#"#!/bin/sh
 set -eu
 OLD_PID={old_pid}
 BUILT_APP={built_app}
@@ -1226,37 +1437,158 @@ if [ -n "$TEMP_CLEANUP" ] && [ -d "$TEMP_CLEANUP" ]; then
 fi
 rm -f "$0"
 "#,
-            old_pid = current_pid,
-            built_app = shell_quote(&ready.built_app_path),
-            dest_app = shell_quote(&dest_app_str),
-            stage_app = shell_quote(&stage_app_str),
-            backup_app = shell_quote(&backup_app_str),
-            src_dir = shell_quote(&ready.src_dir),
-            dest_dir = shell_quote(&dest_dir_str),
-            repo_slug = shell_quote(&repo_slug),
-            temp_cleanup = shell_quote(&temp_cleanup_str),
-            meta_pretty = meta_pretty,
-        );
+                old_pid = current_pid,
+                built_app = shell_quote(&ready.built_app_path),
+                dest_app = shell_quote(&dest_app_str),
+                stage_app = shell_quote(&stage_app_str),
+                backup_app = shell_quote(&backup_app_str),
+                src_dir = shell_quote(&ready.src_dir),
+                dest_dir = shell_quote(&dest_dir_str),
+                repo_slug = shell_quote(&repo_slug),
+                temp_cleanup = shell_quote(&temp_cleanup_str),
+                meta_pretty = meta_pretty,
+            );
 
-        std::fs::write(&helper_path, helper_script)
-            .map_err(|e| format!("写入更新替换脚本失败: {e}"))?;
+            std::fs::write(&helper_path, helper_script)
+                .map_err(|e| format!("写入更新替换脚本失败: {e}"))?;
 
-        let mut helper_cmd = Command::new("/bin/sh");
-        helper_cmd
-            .arg(&helper_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            let mut helper_cmd = Command::new("/bin/sh");
+            helper_cmd
+                .arg(&helper_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            helper_cmd.process_group(0);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                helper_cmd.process_group(0);
+            }
+
+            helper_cmd
+                .spawn()
+                .map_err(|e| format!("启动脱离式更新脚本失败: {e}"))?;
         }
 
-        helper_cmd
-            .spawn()
-            .map_err(|e| format!("启动脱离式更新脚本失败: {e}"))?;
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let install_dir = detect_windows_install_dir().ok_or_else(|| {
+                "未检测到当前安装目录（开发模式不支持自动更新）。".to_string()
+            })?;
+            let exe_path = std::env::current_exe()
+                .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let install_dir_str = install_dir.to_string_lossy().to_string();
+            let exe_path_str = exe_path.to_string_lossy().to_string();
+            let is_portable = ready.install_mode == "portable";
+
+            let meta_json = serde_json::json!({
+                "installMode": ready.install_mode,
+                "repo": ready.repo_url,
+                "branch": ready.branch,
+                "releaseTag": DEFAULT_RELEASE_TAG,
+                "version": ready.built_version,
+                "commit": ready.built_commit,
+                "shortCommit": ready.built_short_commit,
+                "srcDir": ready.src_dir,
+                "installDir": install_dir_str,
+                "installedAt": installed_at,
+            });
+            let meta_pretty =
+                serde_json::to_string_pretty(&meta_json).map_err(|e| e.to_string())?;
+
+            let helper_path =
+                std::env::temp_dir().join(format!("cliorbit-apply-{current_pid}.ps1"));
+            let helper_script = format!(
+                r#"$ErrorActionPreference = 'SilentlyContinue'
+$OldPid = {old_pid}
+$BuiltPath = {built_path}
+$InstallDir = {install_dir}
+$ExePath = {exe_path}
+$TempCleanup = {temp_cleanup}
+$IsPortable = {is_portable}
+$MetaJson = @'
+{meta_pretty}
+'@
+
+for ($i = 0; $i -lt 30; $i++) {{
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 500
+}}
+if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {{
+  Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}}
+
+if ($IsPortable) {{
+  if (Test-Path -LiteralPath $BuiltPath) {{
+    Copy-Item -Path (Join-Path $BuiltPath '*') -Destination $InstallDir -Recurse -Force
+  }}
+  $MetaPath = Join-Path $InstallDir 'install-meta.json'
+  Set-Content -LiteralPath $MetaPath -Value $MetaJson -Encoding UTF8
+  if (Test-Path -LiteralPath $ExePath) {{
+    Start-Process -FilePath $ExePath | Out-Null
+  }}
+}} else {{
+  if (Test-Path -LiteralPath $BuiltPath) {{
+    Start-Process -FilePath $BuiltPath -ArgumentList '/S' -Wait | Out-Null
+  }}
+  $CandidateExe = $ExePath
+  if (-not (Test-Path -LiteralPath $CandidateExe)) {{
+    $FallbackExe = Join-Path $env:LOCALAPPDATA 'CliOrbit\CliOrbit.exe'
+    if (Test-Path -LiteralPath $FallbackExe) {{
+      $CandidateExe = $FallbackExe
+    }}
+  }}
+  $CandidateDir = Split-Path -Parent $CandidateExe
+  if ($CandidateDir -and (Test-Path -LiteralPath $CandidateDir)) {{
+    Set-Content -LiteralPath (Join-Path $CandidateDir 'install-meta.json') -Value $MetaJson -Encoding UTF8 -ErrorAction SilentlyContinue
+  }}
+  if (Test-Path -LiteralPath $CandidateExe) {{
+    Start-Process -FilePath $CandidateExe | Out-Null
+  }}
+}}
+
+if ($TempCleanup -and (Test-Path -LiteralPath $TempCleanup)) {{
+  Remove-Item -LiteralPath $TempCleanup -Recurse -Force -ErrorAction SilentlyContinue
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+"#,
+                old_pid = current_pid,
+                built_path = ps_quote(&ready.built_app_path),
+                install_dir = ps_quote(&install_dir_str),
+                exe_path = ps_quote(&exe_path_str),
+                temp_cleanup = ps_quote(&temp_cleanup_str),
+                is_portable = if is_portable { "$true" } else { "$false" },
+                meta_pretty = meta_pretty,
+            );
+
+            std::fs::write(&helper_path, helper_script)
+                .map_err(|e| format!("写入更新脚本失败: {e}"))?;
+
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                ])
+                .arg(&helper_path)
+                .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("启动脱离式更新脚本失败: {e}"))?;
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (current_pid, temp_cleanup_str, repo_slug, installed_at);
+            return Err("当前平台暂不支持应用内自动重启更新".to_string());
+        }
 
         emit_progress(
             &app,
@@ -1284,5 +1616,27 @@ rm -f "$0"
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_known_sha256_digest() {
+        let dir = std::env::temp_dir().join(format!(
+            "cliorbit-sha256-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello.txt");
+        std::fs::write(&file, b"hello world").unwrap();
+        let got = compute_file_sha256(&file).unwrap();
+        assert_eq!(
+            got,
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

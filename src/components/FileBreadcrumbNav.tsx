@@ -11,6 +11,17 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import {
+  isAbsolutePath,
+  isSubPath,
+  isWindowsStylePath,
+  joinPath,
+  normalizeWorkspacePath,
+  pathBasename,
+  pathDirname,
+  pathsEqual,
+  relativePath,
+} from "../utils/path";
 import { fileIconColor } from "./FileTree";
 import type { FilePreviewTarget } from "./MarkdownRenderer";
 import type { DirEntryItem } from "../types";
@@ -33,15 +44,11 @@ interface FileBreadcrumbNavProps {
 const dirCache = new Map<string, DirEntryItem[]>();
 
 function basename(p: string): string {
-  const clean = p.replace(/\/+$/, "");
-  return clean.split("/").filter(Boolean).pop() ?? clean;
+  return pathBasename(p);
 }
 
 function parentDir(p: string): string {
-  const clean = p.replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  if (idx <= 0) return "/";
-  return clean.slice(0, idx);
+  return pathDirname(p);
 }
 
 export function FileBreadcrumbNav({
@@ -77,7 +84,7 @@ export function FileBreadcrumbNav({
 
   const { segments, truncated } = useMemo(() => {
     const segs: BreadcrumbSegment[] = [];
-    const cleanRoot = workspaceRoot?.replace(/\/+$/, "") || null;
+    const cleanRoot = workspaceRoot ? normalizeWorkspacePath(workspaceRoot) : null;
 
     if (!filePath) {
       if (cleanRoot) {
@@ -91,28 +98,28 @@ export function FileBreadcrumbNav({
       return { segments: segs, truncated: false };
     }
 
-    if (cleanRoot && filePath.startsWith(`${cleanRoot}/`)) {
-      const rel = filePath.slice(cleanRoot.length + 1);
-      const relParts = rel.split("/").filter(Boolean);
+    if (cleanRoot && isSubPath(filePath, cleanRoot)) {
+      const rel = relativePath(filePath, cleanRoot);
+      const relParts = rel.split(/[\\/]+/).filter(Boolean);
       segs.push({
         label: basename(cleanRoot),
         path: cleanRoot,
         targetDir: cleanRoot,
         isFile: false,
-        highlightPath: relParts.length > 0 ? `${cleanRoot}/${relParts[0]}` : undefined,
+        highlightPath: relParts.length > 0 ? joinPath(cleanRoot, relParts[0]) : undefined,
       });
 
       let cur = cleanRoot;
       for (let i = 0; i < relParts.length; i++) {
         const part = relParts[i];
-        const nextPath = `${cur}/${part}`;
+        const nextPath = joinPath(cur, part);
         const isLast = i === relParts.length - 1;
         segs.push({
           label: part,
           path: nextPath,
           targetDir: isLast ? cur : nextPath,
           isFile: isLast,
-          highlightPath: isLast ? filePath : `${nextPath}/${relParts[i + 1]}`,
+          highlightPath: isLast ? filePath : joinPath(nextPath, relParts[i + 1]),
         });
         cur = nextPath;
       }
@@ -120,17 +127,19 @@ export function FileBreadcrumbNav({
     }
 
     // Outside workspaceRoot or no workspaceRoot: show last 4 segments
-    const allParts = filePath.split("/").filter(Boolean);
+    const isWin = isWindowsStylePath(filePath);
+    const sep = isWin ? "\\" : "/";
+    const allParts = filePath.split(/[\\/]+/).filter(Boolean);
     const maxSegs = 4;
     const isTruncated = allParts.length > maxSegs;
     const startIdx = isTruncated ? allParts.length - maxSegs : 0;
-    const prefix = filePath.startsWith("/") ? "/" : "";
+    const prefix = isAbsolutePath(filePath) && !isWin ? "/" : "";
 
     for (let i = startIdx; i < allParts.length; i++) {
-      const segPath = prefix + allParts.slice(0, i + 1).join("/");
+      const segPath = prefix + allParts.slice(0, i + 1).join(sep);
       const isLast = i === allParts.length - 1;
       const nextChild = !isLast
-        ? prefix + allParts.slice(0, i + 2).join("/")
+        ? prefix + allParts.slice(0, i + 2).join(sep)
         : filePath;
       segs.push({
         label: allParts[i],
@@ -267,18 +276,20 @@ export function FileBreadcrumbNav({
   const isDrilledDown =
     openIndex !== null &&
     openedInitialDir !== "" &&
-    browseDir !== openedInitialDir &&
-    browseDir.startsWith(`${openedInitialDir}/`);
+    !pathsEqual(browseDir, openedInitialDir) &&
+    isSubPath(browseDir, openedInitialDir);
 
   const drilledLabel = isDrilledDown
-    ? browseDir.slice(openedInitialDir.length + 1)
+    ? relativePath(browseDir, openedInitialDir)
     : "";
 
   const handleGoUp = () => {
     if (!isDrilledDown) return;
     const up = parentDir(browseDir);
     setBrowseDir(
-      up.startsWith(openedInitialDir) ? up : openedInitialDir
+      pathsEqual(up, openedInitialDir) || isSubPath(up, openedInitialDir)
+        ? up
+        : openedInitialDir
     );
     setFilter("");
     requestAnimationFrame(() => inputRef.current?.focus());

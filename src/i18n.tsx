@@ -1,6 +1,17 @@
 import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { isMac, isWindows } from "./utils/platform";
 
 export type Locale = "zh" | "en";
+
+const MOD_K = isMac ? "⌘K" : "Ctrl+K";
+const MOD_F = isMac ? "⌘F" : "Ctrl+F";
+const MOD_ENTER = isMac ? "⌘Enter" : "Ctrl+Enter";
+const MOD_RET = isMac ? "⌘↩" : "Ctrl+Enter";
+const FILE_MANAGER_ZH = isWindows ? "文件资源管理器" : "Finder";
+const FILE_MANAGER_EN = isWindows ? "Explorer" : "Finder";
+const OS_NAME = isWindows ? "Windows" : "macOS";
+const TRAY_ZH = isWindows ? "系统托盘" : "菜单栏";
+const TRAY_EN = isWindows ? "system tray" : "menu bar";
 
 const MESSAGES = {
   zh: {
@@ -51,7 +62,7 @@ const MESSAGES = {
     "sidebar.projectErrorTooltip": "{count} 个会话执行异常",
 
     // SessionList
-    "sessionList.searchPlaceholder": "全文搜索会话… (⌘K)",
+    "sessionList.searchPlaceholder": `全文搜索会话… (${MOD_K})`,
     "sessionList.quickNewBoth": "在 {cli} · {workspace} 中新建对话",
     "sessionList.quickNewWorkspace": "在 {workspace} 中新建对话",
     "sessionList.quickNewCli": "在 {cli} 中新建对话",
@@ -94,7 +105,7 @@ const MESSAGES = {
     "conv.composeHeroTitle": "在 {workspace} 中开始新对话",
     "conv.composeHeroHint": "可在下方直接选择模型、思考强度与执行权限，输入 `/` 调用快捷 Prompt 模板",
     "conv.emptyTitle": "选择左侧任意会话查看或续聊，也可以同时并行开启多个对话",
-    "conv.emptyHint": "支持 ⌘K 全局检索 · ⌘F 会话内查找 · `/` 快捷 Prompt 模板 · Git 集成",
+    "conv.emptyHint": `支持 ${MOD_K} 全局检索 · ${MOD_F} 会话内查找 · \`/\` 快捷 Prompt 模板 · Git 集成`,
     "conv.emptyNewChat": "新建 CLI 对话",
     "conv.btnPin": "置顶会话",
     "conv.btnUnpin": "取消置顶",
@@ -174,7 +185,7 @@ const MESSAGES = {
     "conv.btnCopiedResumeTooltip": "已复制恢复命令",
     "conv.btnFindTooltip": "会话内搜索",
     "conv.btnExportTooltip": "导出对话为 Markdown 到 Downloads",
-    "conv.btnRevealTooltip": "在 Finder 中定位原始日志",
+    "conv.btnRevealTooltip": `在 ${FILE_MANAGER_ZH} 中定位原始日志`,
     "conv.recordCount": "{count} 条记录",
     "conv.showToolResults": "显示工具调用",
     "conv.findPlaceholder": "在当前会话中查找…",
@@ -220,7 +231,7 @@ const MESSAGES = {
     "composer.modeTooltip": "切换 CLI 执行权限模式",
     "composer.templatesBtn": "模板",
     "composer.templatesBtnTooltip": "插入快捷 Prompt 模板（输入 / 触发）",
-    "composer.shortcutHint": "⌘↩ / Enter 发送 · Shift+Enter 换行 · `/` 模板",
+    "composer.shortcutHint": `${MOD_RET} / Enter 发送 · Shift+Enter 换行 · \`/\` 模板`,
     "composer.placeholderRunning": "当前会话正在生成回复，你可以切换到其他会话并行操作…",
     "composer.placeholderReady": "输入消息继续对话… (输入 / 调用快捷模板)",
     "composer.stop": "停止",
@@ -255,7 +266,7 @@ const MESSAGES = {
 
     // WorkspaceDrawer
     "drawer.previewOpenEditor": "在 VS Code 打开",
-    "drawer.previewReveal": "在 Finder 显示",
+    "drawer.previewReveal": `在 ${FILE_MANAGER_ZH} 显示`,
     "drawer.refreshTreeTooltip": "刷新项目目录",
     "drawer.noWorkspace": "当前会话未关联本地目录",
     "drawer.pickWorkspaceBtn": "选择本地项目目录",
@@ -359,7 +370,7 @@ const MESSAGES = {
     "newChat.model": "模型选择",
     "newChat.effort": "思考强度",
     "newChat.mode": "执行权限",
-    "newChat.promptLabel": "首条消息（支持多行，⌘Enter 快速发送）",
+    "newChat.promptLabel": `首条消息（支持多行，${MOD_ENTER} 快速发送）`,
     "newChat.promptPlaceholder": "输入你想让 {cli} 完成的任务…",
     "newChat.submit": "开始对话",
 
@@ -377,7 +388,7 @@ const MESSAGES = {
     // SettingsModal
     "settings.title": "偏好设置",
     "settings.language": "界面语言 / Language",
-    "settings.languageHint": "切换后立即生效，覆盖全部界面与菜单栏提示",
+    "settings.languageHint": `切换后立即生效，覆盖全部界面与${TRAY_ZH}提示`,
     "settings.langZh": "简体中文",
     "settings.langEn": "English",
     "settings.theme": "外观主题",
@@ -399,11 +410,13 @@ const MESSAGES = {
     "settings.terminal": "「在终端继续」使用的应用",
     "settings.defaultMode": "默认执行权限模式",
     "settings.autostartTitle": "开机自动启动",
-    "settings.autostartDesc": "登录 macOS 时自动在后台启动 CliOrbit 并常驻菜单栏",
+    "settings.autostartDesc": `登录 ${OS_NAME} 时自动在后台启动 CliOrbit 并常驻${TRAY_ZH}`,
     "settings.notifyTitle": "回复完成系统通知",
-    "settings.notifyDesc": "并行对话或长任务执行完成/出错时弹出 macOS 通知",
-    "settings.trayTitle": "关闭窗口时最小化到菜单栏",
-    "settings.trayDesc": "点击左上角红点隐藏窗口，后台继续实时监听会话与执行任务",
+    "settings.notifyDesc": `并行对话或长任务执行完成/出错时弹出 ${OS_NAME} 通知`,
+    "settings.trayTitle": `关闭窗口时最小化到${TRAY_ZH}`,
+    "settings.trayDesc": isWindows
+      ? "点击关闭按钮隐藏窗口，后台继续实时监听会话与执行任务"
+      : "点击左上角红点隐藏窗口，后台继续实时监听会话与执行任务",
     "settings.templatesTitle": "快捷 Prompt 模板（在输入框输入 `/` 唤起）",
     "settings.templatesAdd": "新增模板",
     "settings.templatesTriggerPlaceholder": "命令名，如 test",
@@ -535,7 +548,7 @@ const MESSAGES = {
     "sidebar.projectErrorTooltip": "{count} failed",
 
     // SessionList
-    "sessionList.searchPlaceholder": "Search sessions… (⌘K)",
+    "sessionList.searchPlaceholder": `Search sessions… (${MOD_K})`,
     "sessionList.quickNewBoth": "New chat in {cli} · {workspace}",
     "sessionList.quickNewWorkspace": "New chat in {workspace}",
     "sessionList.quickNewCli": "New chat with {cli}",
@@ -578,7 +591,7 @@ const MESSAGES = {
     "conv.composeHeroTitle": "Start a new chat in {workspace}",
     "conv.composeHeroHint": "Choose model, reasoning effort & execution mode below, or type `/` for prompt templates",
     "conv.emptyTitle": "Select a session on the left to view or continue, or run multiple chats in parallel",
-    "conv.emptyHint": "⌘K global search · ⌘F in-session find · `/` prompt templates · Git panel",
+    "conv.emptyHint": `${MOD_K} global search · ${MOD_F} in-session find · \`/\` prompt templates · Git panel`,
     "conv.emptyNewChat": "New CLI Chat",
     "conv.btnPin": "Pin session",
     "conv.btnUnpin": "Unpin session",
@@ -658,7 +671,7 @@ const MESSAGES = {
     "conv.btnCopiedResumeTooltip": "Resume command copied",
     "conv.btnFindTooltip": "Find in conversation",
     "conv.btnExportTooltip": "Export conversation as Markdown to Downloads",
-    "conv.btnRevealTooltip": "Reveal raw session file in Finder",
+    "conv.btnRevealTooltip": `Reveal raw session file in ${FILE_MANAGER_EN}`,
     "conv.recordCount": "{count} entries",
     "conv.showToolResults": "Show tool calls",
     "conv.findPlaceholder": "Find in conversation…",
@@ -704,7 +717,7 @@ const MESSAGES = {
     "composer.modeTooltip": "Switch CLI execution permission mode",
     "composer.templatesBtn": "Templates",
     "composer.templatesBtnTooltip": "Insert a quick prompt template (type /)",
-    "composer.shortcutHint": "⌘↩ / Enter Send · Shift+Enter Newline · `/` Templates",
+    "composer.shortcutHint": `${MOD_RET} / Enter Send · Shift+Enter Newline · \`/\` Templates`,
     "composer.placeholderRunning": "Generating response… You can switch to another session in parallel.",
     "composer.placeholderReady": "Type a message to continue… (type / for templates)",
     "composer.stop": "Stop",
@@ -739,7 +752,7 @@ const MESSAGES = {
 
     // WorkspaceDrawer
     "drawer.previewOpenEditor": "Open in VS Code",
-    "drawer.previewReveal": "Reveal in Finder",
+    "drawer.previewReveal": `Reveal in ${FILE_MANAGER_EN}`,
     "drawer.refreshTreeTooltip": "Refresh file tree",
     "drawer.noWorkspace": "No local workspace attached",
     "drawer.pickWorkspaceBtn": "Select project directory",
@@ -843,7 +856,7 @@ const MESSAGES = {
     "newChat.model": "Model",
     "newChat.effort": "Reasoning Effort",
     "newChat.mode": "Execution Mode",
-    "newChat.promptLabel": "Initial Message (⌘Enter to send)",
+    "newChat.promptLabel": `Initial Message (${MOD_ENTER} to send)`,
     "newChat.promptPlaceholder": "Describe what you want {cli} to do…",
     "newChat.submit": "Start Chat",
 
@@ -861,7 +874,7 @@ const MESSAGES = {
     // SettingsModal
     "settings.title": "Preferences",
     "settings.language": "Language / 界面语言",
-    "settings.languageHint": "Applies immediately across all screens and the macOS menu bar",
+    "settings.languageHint": `Applies immediately across all screens and the ${TRAY_EN}`,
     "settings.langZh": "简体中文",
     "settings.langEn": "English",
     "settings.theme": "Appearance",
@@ -883,10 +896,12 @@ const MESSAGES = {
     "settings.terminal": "Terminal App for “Resume in Terminal”",
     "settings.defaultMode": "Default Execution Mode",
     "settings.autostartTitle": "Launch at Login",
-    "settings.autostartDesc": "Start CliOrbit automatically in the menu bar when signing into macOS",
+    "settings.autostartDesc": `Start CliOrbit automatically in the ${TRAY_EN} when signing into ${OS_NAME}`,
     "settings.notifyTitle": "Completion Notifications",
-    "settings.notifyDesc": "Show a macOS notification when a chat turn completes or fails",
-    "settings.trayTitle": "Minimize to Menu Bar on Close",
+    "settings.notifyDesc": `Show a ${OS_NAME} notification when a chat turn completes or fails`,
+    "settings.trayTitle": isWindows
+      ? "Minimize to System Tray on Close"
+      : "Minimize to Menu Bar on Close",
     "settings.trayDesc": "Hide window on close while keeping background watchers and tasks alive",
     "settings.templatesTitle": "Prompt Templates (type `/` in composer)",
     "settings.templatesAdd": "Add Template",

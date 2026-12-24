@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { isAbsolutePath, isSubPath, joinPath, relativePath } from "../utils/path";
 import { ChangesFileSidebar } from "./ChangesFileSidebar";
 import { Tooltip } from "./Tooltip";
 import type { FilePreviewTarget } from "./MarkdownRenderer";
@@ -71,17 +72,16 @@ function normalizeDisplayPath(
   rawPath: string,
   baseRoot: string | null
 ): { relPath: string; fullPath: string } {
-  const cleanRoot = baseRoot?.replace(/\/+$/, "") || null;
-  if (rawPath.startsWith("/")) {
-    if (cleanRoot && rawPath.startsWith(`${cleanRoot}/`)) {
+  if (isAbsolutePath(rawPath)) {
+    if (baseRoot && isSubPath(rawPath, baseRoot)) {
       return {
-        relPath: rawPath.slice(cleanRoot.length + 1),
+        relPath: relativePath(rawPath, baseRoot),
         fullPath: rawPath,
       };
     }
     return { relPath: rawPath, fullPath: rawPath };
   }
-  const fullPath = cleanRoot ? `${cleanRoot}/${rawPath}` : rawPath;
+  const fullPath = baseRoot ? joinPath(baseRoot, rawPath) : rawPath;
   return { relPath: rawPath, fullPath };
 }
 

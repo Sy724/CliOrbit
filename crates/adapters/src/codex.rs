@@ -1,4 +1,4 @@
-use crate::shell_escape;
+use crate::build_resume_command;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -610,11 +610,11 @@ impl CliAdapter for CodexAdapter {
     }
 
     fn resume_command(&self, native_id: &str, workspace_path: Option<&str>) -> Option<String> {
-        let cmd = format!("codex resume {}", shell_escape(native_id));
-        match workspace_path {
-            Some(dir) if !dir.is_empty() => Some(format!("cd {} && {}", shell_escape(dir), cmd)),
-            _ => Some(cmd),
-        }
+        Some(build_resume_command(
+            "codex",
+            &["resume", native_id],
+            workspace_path,
+        ))
     }
 
     fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()> {

@@ -4,7 +4,12 @@ pub mod parser;
 use anyhow::{anyhow, Result};
 use parser::{parse_stream_line, StreamParseState};
 use serde::{Deserialize, Serialize};
-use session_hub_core::{join_paths_prioritizing, resolve_login_path, CliSource};
+use session_hub_core::{
+    join_paths_prioritizing, prepare_cli_command, resolve_executable, resolve_login_path, CliSource,
+};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -72,16 +77,40 @@ pub fn codex_thread_has_active_writer_in(codex_root: &Path, native_id: &str) -> 
     if !lock_path.is_file() {
         return false;
     }
-    let Ok(file) = std::fs::File::open(&lock_path) else {
-        return false;
-    };
-    match file.try_lock() {
-        Ok(()) => {
-            let _ = file.unlock();
-            false
+    #[cfg(windows)]
+    {
+        let file = match std::fs::File::open(&lock_path) {
+            Ok(f) => f,
+            Err(e) => {
+                // ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33) means another writer holds it
+                return matches!(e.raw_os_error(), Some(32) | Some(33));
+            }
+        };
+        // On Windows, `try_lock()` (LOCKFILE_EXCLUSIVE_LOCK) requires write access, whereas
+        // `try_lock_shared()` works on read-only handles and still returns WouldBlock when
+        // another process holds an exclusive writer lock.
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(_) => false,
         }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(_) => false,
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(file) = std::fs::File::open(&lock_path) else {
+            return false;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(_) => false,
+        }
     }
 }
 
@@ -647,7 +676,10 @@ fn parse_codex_config_and_catalog(codex_root: &Path) -> (Option<String>, Vec<Cli
 
     let mut catalog_models = Vec::new();
     if let Some(raw_cat) = catalog_path_str {
-        let cat_path = if let Some(rest) = raw_cat.strip_prefix("~/") {
+        let cat_path = if let Some(rest) = raw_cat
+            .strip_prefix("~/")
+            .or_else(|| raw_cat.strip_prefix("~\\"))
+        {
             dirs::home_dir()
                 .map(|h| h.join(rest))
                 .unwrap_or_else(|| PathBuf::from(&raw_cat))
@@ -940,12 +972,17 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
     }
 
     let paths = resolve_login_path().await;
-    let Some(bin) = find_executable("agy", &paths) else {
+    let Some(bin) = resolve_executable("agy", &paths) else {
         return Vec::new();
     };
 
-    let mut cmd = Command::new(&bin);
-    cmd.arg("models").stdin(Stdio::null());
+    let (program, prefix_args) = prepare_cli_command(&bin, &paths);
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args).arg("models").stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     if let Some(p) = join_paths_prioritizing(&bin, &paths) {
         cmd.env("PATH", p);
     }
@@ -983,27 +1020,6 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
         *lock.write().await = Some((Instant::now(), parsed.clone()));
     }
     parsed
-}
-
-fn find_executable(binary_name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
-    search_paths
-        .iter()
-        .map(|d| d.join(binary_name))
-        .find(|p| is_exec(p))
-}
-
-fn is_exec(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(m) = std::fs::metadata(path) {
-            return m.permissions().mode() & 0o111 != 0;
-        }
-    }
-    true
 }
 
 #[derive(Default)]
@@ -1053,19 +1069,25 @@ impl ChatManager {
         let built = build_cli_command(&req);
         let search_paths = resolve_login_path().await;
 
-        let bin_path = find_executable(built.binary_name, &search_paths)
+        let bin_path = resolve_executable(built.binary_name, &search_paths)
             .ok_or_else(|| anyhow!("未找到可执行文件 `{}`，请确认已安装该 CLI", built.binary_name))?;
 
         let joined_path = join_paths_prioritizing(&bin_path, &search_paths);
+        let (program, prefix_args) = prepare_cli_command(&bin_path, &search_paths);
 
-        let mut cmd = Command::new(&bin_path);
-        cmd.args(&built.args)
+        let mut cmd = Command::new(&program);
+        cmd.args(&prefix_args)
+            .args(&built.args)
             .current_dir(&built.cwd)
             .env_remove("CLAUDECODE")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         if let Some(p) = joined_path {
             cmd.env("PATH", p);
         }
@@ -1139,6 +1161,17 @@ impl ChatManager {
                 tokio::select! {
                     _ = &mut cancel_rx => {
                         cancelled = true;
+                        #[cfg(windows)]
+                        if let Some(pid) = child.id() {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("taskkill")
+                                .args(["/F", "/T", "/PID", &pid.to_string()])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                        }
                         let _ = child.kill().await;
                         break;
                     }

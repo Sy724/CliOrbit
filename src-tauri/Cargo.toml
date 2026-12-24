@@ -19,10 +19,16 @@ notify-debouncer-mini.workspace = true
 portable-pty = "0.9"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 session-hub-adapters = { path = "../crates/adapters" }
 session-hub-core = { path = "../crates/core" }
 session-hub-indexer = { path = "../crates/indexer" }
 session-hub-runner = { path = "../crates/runner" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

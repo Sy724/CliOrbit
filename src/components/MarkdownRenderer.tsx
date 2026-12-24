@@ -5,6 +5,7 @@ import hljs from "highlight.js/lib/common";
 import { Check, Copy } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { isAbsolutePath, joinPath, stripFileUriPrefix } from "../utils/path";
 
 export interface FilePreviewTarget {
   path: string;
@@ -41,16 +42,16 @@ function parseFileLink(
   }
 
   if (rawPath.startsWith("file://")) {
-    rawPath = rawPath.slice("file://".length);
+    rawPath = stripFileUriPrefix(rawPath);
+  } else {
+    try {
+      rawPath = decodeURIComponent(rawPath);
+    } catch {
+      // keep rawPath if malformed percent encoding
+    }
   }
 
-  try {
-    rawPath = decodeURIComponent(rawPath);
-  } catch {
-    // keep rawPath if malformed percent encoding
-  }
-
-  // Handle optional `:line` suffix like `/path/foo.rs:42`
+  // Handle optional `:line` suffix like `/path/foo.rs:42` or `C:\path\foo.rs:42`
   let lineStart: number | undefined;
   let lineEnd: number | undefined;
 
@@ -68,10 +69,9 @@ function parseFileLink(
     lineEnd = hashMatch[2] ? Number(hashMatch[2]) : lineStart;
   }
 
-  if (!rawPath.startsWith("/")) {
+  if (!isAbsolutePath(rawPath)) {
     if (workspacePath) {
-      const base = workspacePath.replace(/\/+$/, "");
-      rawPath = `${base}/${rawPath.replace(/^\.\//, "")}`;
+      rawPath = joinPath(workspacePath, rawPath);
     } else {
       return null;
     }

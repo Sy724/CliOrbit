@@ -1,5 +1,6 @@
 import type { Locale } from "./i18n";
 import { api } from "./api";
+import { coerceTerminalApp, getDefaultTerminalApp } from "./utils/platform";
 import type {
   CliSource,
   ExecutionMode,
@@ -89,7 +90,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   treeFontSize: 12.5,
   uiFont: "system",
   monoFont: "sf-mono",
-  terminalApp: "Terminal",
+  terminalApp: getDefaultTerminalApp(),
   defaultExecutionMode: "default",
   notifyOnComplete: true,
   closeToTray: true,
@@ -121,6 +122,7 @@ export function loadSettings(): AppSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       locale: parsed.locale === "en" ? "en" : "zh",
+      terminalApp: coerceTerminalApp(parsed.terminalApp),
       fontSize: validFontSize,
       previewFontSize:
         typeof parsed.previewFontSize === "number" &&
@@ -266,18 +268,20 @@ export function applyAppearance(settings: AppSettings) {
 
   const uiFontMap: Record<UiFontOption, string> = {
     system:
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif',
+      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif',
     pingfang:
-      '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif',
+      '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, sans-serif',
     rounded:
-      '"SF Pro Rounded", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
+      '"SF Pro Rounded", "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif',
   };
   root.style.setProperty("--hub-font-sans", uiFontMap[settings.uiFont]);
 
   const monoFontMap: Record<MonoFontOption, string> = {
-    "sf-mono": '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace',
-    jetbrains: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace',
-    menlo: 'Menlo, Monaco, "Courier New", monospace',
+    "sf-mono":
+      '"SF Mono", "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, Menlo, Monaco, monospace',
+    jetbrains:
+      '"JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono", Menlo, Consolas, monospace',
+    menlo: 'Menlo, Consolas, Monaco, "Courier New", monospace',
   };
   root.style.setProperty("--hub-font-mono", monoFontMap[settings.monoFont]);
 }

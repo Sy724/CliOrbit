@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { pathBasename } from "../utils/path";
 import { isImeComposingKeyEvent } from "../utils/ime";
 import type { GitStatusReport } from "../types";
 
@@ -33,8 +34,7 @@ type SubView = "menu" | "branches" | "commit";
 
 function shortRepoName(path: string | null | undefined): string {
   if (!path) return "";
-  const parts = path.split("/").filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : path;
+  return pathBasename(path);
 }
 
 export function SummaryCard({

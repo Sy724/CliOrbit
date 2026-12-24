@@ -98,6 +98,14 @@
 .tray-popover-item:hover {
   background: rgba(255, 255, 255, 0.1);
 }
+:root[data-platform="windows"] .tray-popover-card {
+  background: rgba(24, 24, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+:root[data-platform="windows"][data-theme="light"] .tray-popover-card {
+  background: rgba(248, 248, 252, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
 :root[data-theme="light"] .tray-popover-card {
   background: rgba(255, 255, 255, 0.44);
   border: 0.5px solid rgba(0, 0, 0, 0.1);
@@ -419,6 +427,11 @@
   --shadow-xl: 0 24px 64px rgba(0,0,0,.28), 0 0 0 .5px rgba(0,0,0,.08);
   --shadow-2xl: 0 32px 80px rgba(0,0,0,.34), 0 0 0 .5px rgba(0,0,0,.08);
 }
+:root[data-platform="windows"],
+:root[data-platform="other"] {
+  --inset-traffic: 0px;
+}
+
 /* Indigo / violet accents -> Apple system blue */
 :root:not([data-theme="light"]) {
   --color-indigo-950: #0a2a4d; --color-indigo-500: #0a84ff; --color-indigo-400: #409cff;

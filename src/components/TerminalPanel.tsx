@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { pathBasename } from "../utils/path";
 import { Tooltip } from "./Tooltip";
 import type { TerminalExitEvent, TerminalOutputEvent } from "../types";
 
@@ -111,8 +112,7 @@ const LIGHT_THEME = {
 
 function shortDirName(path: string | null): string {
   if (!path) return "~";
-  const parts = path.split("/").filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : path;
+  return pathBasename(path);
 }
 
 function resolveTabDisplayName(tab: TerminalTab): string {

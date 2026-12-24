@@ -16,7 +16,17 @@ export interface CliModelOption {
   isDefault?: boolean;
 }
 
-export type TerminalApp = "Terminal" | "iTerm" | "Ghostty" | "Warp" | "WezTerm";
+export type TerminalApp =
+  | "Terminal"
+  | "iTerm"
+  | "Ghostty"
+  | "Warp"
+  | "WezTerm"
+  | "WindowsTerminal"
+  | "PowerShell7"
+  | "PowerShell"
+  | "Cmd"
+  | "GitBash";
 
 export interface TerminalInfo {
   id: string;

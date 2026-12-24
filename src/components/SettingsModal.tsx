@@ -30,6 +30,7 @@ import type {
   UiFontOption,
 } from "../settings";
 import type { ExecutionMode, PromptTemplate, TerminalApp } from "../types";
+import { getTerminalAppOptions, isWindows } from "../utils/platform";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -41,13 +42,7 @@ interface SettingsModalProps {
   onNotify: (msg: string) => void;
 }
 
-const TERMINALS: { value: TerminalApp; label: string }[] = [
-  { value: "Terminal", label: "macOS Terminal" },
-  { value: "iTerm", label: "iTerm2" },
-  { value: "Ghostty", label: "Ghostty" },
-  { value: "Warp", label: "Warp" },
-  { value: "WezTerm", label: "WezTerm" },
-];
+const TERMINALS = getTerminalAppOptions();
 
 type SettingsTab = "general" | "appearance" | "terminal" | "templates" | "about";
 const TABS: {
@@ -404,7 +399,13 @@ export function SettingsModal({
           <section className="space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-zinc-500">
               <Bell className="h-3.5 w-3.5" />
-              {locale === "en" ? "macOS Integration" : "macOS 桌面集成"}
+              {locale === "en"
+                ? isWindows
+                  ? "Windows Integration"
+                  : "macOS Integration"
+                : isWindows
+                ? "Windows 桌面集成"
+                : "macOS 桌面集成"}
             </h3>
             <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
               <div>

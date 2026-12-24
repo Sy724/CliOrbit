@@ -1,13 +1,13 @@
 mod export;
 mod git;
-mod macos;
+mod platform;
 mod terminal;
 mod tray;
 mod updater;
 mod watcher;
 
 use git::{GitScopeFilesReport, GitStatusReport};
-use macos::{DirEntryItem, FilePreview, SearchFileItem};
+use platform::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
 use session_hub_adapters::{
@@ -256,9 +256,11 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
             let p = Path::new(tp);
             if p.is_file() {
                 if let Ok(cont_msgs) = adapter.parse_messages(p) {
+                    let norm_origin = summary.file_path.replace('\\', "/");
+                    let norm_target = tp.replace('\\', "/");
                     let is_agy_desktop_to_cli = summary.source == CliSource::Agy
-                        && summary.file_path.contains("/.gemini/antigravity/")
-                        && tp.contains("/.gemini/antigravity-cli/");
+                        && norm_origin.contains("/.gemini/antigravity/")
+                        && norm_target.contains("/.gemini/antigravity-cli/");
                     messages =
                         merge_continuation_messages(messages, cont_msgs, is_agy_desktop_to_cli);
                 }
@@ -598,14 +600,18 @@ async fn cancel_chat(state: State<'_, AppState>, run_id: String) -> Result<bool,
 fn get_home_dir() -> String {
     dirs::home_dir()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "/".to_string())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "C:\\".to_string()
+            } else {
+                "/".to_string()
+            }
+        })
 }
 
 #[tauri::command]
-async fn pick_directory() -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(macos::pick_directory)
-        .await
-        .map_err(|e| e.to_string())?
+async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
+    platform::pick_directory(&app).await
 }
 
 #[tauri::command]
@@ -642,7 +648,7 @@ async fn open_in_terminal(
     terminal_app: Option<String>,
 ) -> Result<(), String> {
     let hint = tokio::task::spawn_blocking(move || {
-        macos::open_in_terminal(&command, terminal_app.as_deref())
+        platform::open_in_terminal(&command, terminal_app.as_deref())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -658,29 +664,31 @@ async fn open_in_terminal(
 }
 
 #[tauri::command]
-async fn reveal_in_finder(path: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || macos::reveal_in_finder(&path))
-        .await
-        .map_err(|e| e.to_string())?
+async fn reveal_in_finder(app: AppHandle, path: String) -> Result<(), String> {
+    platform::reveal_in_file_manager(&app, &path)
 }
 
 #[tauri::command]
-async fn open_in_editor(path: String, editor: Option<String>) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || macos::open_in_editor(&path, editor.as_deref()))
+async fn open_in_editor(
+    app: AppHandle,
+    path: String,
+    editor: Option<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || platform::open_in_editor(&app, &path, editor.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn read_file_preview(path: String) -> Result<FilePreview, String> {
-    tokio::task::spawn_blocking(move || macos::read_file_preview(&path))
+    tokio::task::spawn_blocking(move || platform::read_file_preview(&path))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn list_directory(path: String) -> Result<Vec<DirEntryItem>, String> {
-    tokio::task::spawn_blocking(move || macos::list_directory(&path))
+    tokio::task::spawn_blocking(move || platform::list_directory(&path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -692,26 +700,24 @@ async fn search_workspace_files(
     limit: Option<usize>,
 ) -> Result<Vec<SearchFileItem>, String> {
     let max_items = limit.unwrap_or(150);
-    tokio::task::spawn_blocking(move || macos::search_workspace_files(&root_path, &query, max_items))
+    tokio::task::spawn_blocking(move || platform::search_workspace_files(&root_path, &query, max_items))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn open_external_url(url: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || macos::open_external_url(&url))
-        .await
-        .map_err(|e| e.to_string())?
+async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    platform::open_external_url(&app, &url)
 }
 
 #[tauri::command]
 fn get_autostart() -> bool {
-    macos::is_autostart_enabled()
+    platform::is_autostart_enabled()
 }
 
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<bool, String> {
-    macos::set_autostart(enabled)
+    platform::set_autostart(enabled)
 }
 
 #[tauri::command]
@@ -1007,7 +1013,9 @@ pub fn run() {
     let exit_updater_manager = updater_manager.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             index,
             adapters,

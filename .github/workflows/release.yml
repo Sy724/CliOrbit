@@ -1,4 +1,4 @@
-name: Build & Publish macOS Release
+name: Build & Publish Release
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-macos:
     name: Build macOS (${{ matrix.arch }})
     runs-on: macos-latest
     strategy:
@@ -88,9 +88,104 @@ jobs:
           path: dist-release/*
           retention-days: 5
 
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: |
+          if ! CI=true pnpm install --frozen-lockfile; then
+            CI=true pnpm install --no-frozen-lockfile
+          fi
+
+      - name: Build CliOrbit Windows x64 (NSIS)
+        run: pnpm tauri build --bundles nsis --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows.conf.json
+
+      - name: Package Windows NSIS installer, portable zip & checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Path "dist-release" -Force | Out-Null
+
+          $nsisDirs = @(
+            "target/x86_64-pc-windows-msvc/release/bundle/nsis",
+            "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          )
+          $setupExe = $null
+          foreach ($d in $nsisDirs) {
+            if (Test-Path $d) {
+              $setupExe = Get-ChildItem -Path $d -Filter "*-setup.exe" | Select-Object -First 1
+              if ($setupExe) { break }
+            }
+          }
+          if (-not $setupExe) {
+            throw "Could not find NSIS setup.exe in bundle output"
+          }
+
+          $nsisOut = "dist-release/CliOrbit-windows-x64-setup.exe"
+          Copy-Item -LiteralPath $setupExe.FullName -Destination $nsisOut -Force
+
+          $binCandidates = @(
+            "target/x86_64-pc-windows-msvc/release/cli-orbit.exe",
+            "target/x86_64-pc-windows-msvc/release/CliOrbit.exe",
+            "src-tauri/target/x86_64-pc-windows-msvc/release/cli-orbit.exe",
+            "src-tauri/target/x86_64-pc-windows-msvc/release/CliOrbit.exe"
+          )
+          $appExe = $binCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $appExe) {
+            throw "Could not find built Windows executable"
+          }
+
+          $stageDir = "dist-release/portable-stage"
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          Copy-Item -LiteralPath $appExe -Destination (Join-Path $stageDir "CliOrbit.exe") -Force
+          $zipOut = "dist-release/CliOrbit-windows-x64-portable.zip"
+          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipOut -Force
+          Remove-Item -LiteralPath $stageDir -Recurse -Force
+
+          foreach ($f in @($nsisOut, $zipOut)) {
+            $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()
+            $name = Split-Path -Leaf $f
+            Set-Content -LiteralPath "$f.sha256" -Value "$hash  $name" -NoNewline
+          }
+          Get-ChildItem dist-release
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cliorbit-windows-x64
+          path: dist-release/*
+          retention-days: 5
+
   publish:
     name: Publish GitHub Release & latest.json
-    needs: build
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -114,7 +209,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-files
-          cp artifacts/*.tar.gz release-files/
+          for ext in tar.gz exe zip; do
+            if compgen -G "artifacts/*.${ext}" >/dev/null; then
+              cp artifacts/*.${ext} release-files/
+            fi
+          done
 
           # Determine release tag (rolling 'latest' on main, or version tag vX.Y.Z)
           if [ "$GITHUB_REF_TYPE_VAL" = "tag" ]; then
@@ -126,7 +225,7 @@ jobs:
           fi
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
-          (cd release-files && sha256sum *.tar.gz > SHA256SUMS.txt)
+          (cd release-files && sha256sum *.tar.gz *.exe *.zip > SHA256SUMS.txt)
 
           python3 - <<'PY'
           import json, os, subprocess, datetime, hashlib
@@ -159,8 +258,13 @@ jobs:
                   })
 
           assets = {}
-          for arch in ("arm64", "x64"):
-              name = f"CliOrbit-macos-{arch}.app.tar.gz"
+          asset_specs = [
+              ("arm64", "CliOrbit-macos-arm64.app.tar.gz"),
+              ("x64", "CliOrbit-macos-x64.app.tar.gz"),
+              ("windows-x64", "CliOrbit-windows-x64-setup.exe"),
+              ("windows-x64-portable", "CliOrbit-windows-x64-portable.zip"),
+          ]
+          for key, name in asset_specs:
               path = os.path.join("release-files", name)
               if not os.path.isfile(path):
                   continue
@@ -168,7 +272,7 @@ jobs:
               with open(path, "rb") as f:
                   for chunk in iter(lambda: f.read(1024 * 1024), b""):
                       h.update(chunk)
-              assets[arch] = {
+              assets[key] = {
                   "name": name,
                   "url": f"https://github.com/{repo}/releases/download/{release_tag}/{name}",
                   "sha256": h.hexdigest(),
@@ -197,6 +301,12 @@ jobs:
               "```sh",
               f"curl -fsSL https://raw.githubusercontent.com/{repo}/main/scripts/install.sh | sh",
               "```",
+              "",
+              "### Install / Update (Windows x64, Win10 1903+ / Win11)",
+              "```powershell",
+              f"irm https://raw.githubusercontent.com/{repo}/main/scripts/install.ps1 | iex",
+              "```",
+              "> Note: Unsigned Windows builds may trigger Microsoft Defender SmartScreen on first launch — click **More info → Run anyway**.",
               "",
               "### Recent Changes",
           ]

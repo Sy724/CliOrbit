@@ -51,12 +51,36 @@ pub struct GitScopeFilesReport {
 
 fn enriched_git_path() -> Option<std::ffi::OsString> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-        dirs.push(std::path::PathBuf::from(extra));
+    #[cfg(not(windows))]
+    {
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            dirs.push(std::path::PathBuf::from(extra));
+        }
     }
     if let Some(existing) = std::env::var_os("PATH") {
         for seg in std::env::split_paths(&existing) {
             if !dirs.contains(&seg) {
+                dirs.push(seg);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut extras = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            extras.push(std::path::PathBuf::from(pf).join(r"Git\cmd"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            extras.push(std::path::PathBuf::from(pf86).join(r"Git\cmd"));
+        }
+        if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+            extras.push(std::path::PathBuf::from(lad).join(r"Programs\Git\cmd"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            extras.push(home.join(r"scoop\shims"));
+        }
+        for seg in extras {
+            if seg.is_dir() && !dirs.contains(&seg) {
                 dirs.push(seg);
             }
         }
@@ -66,7 +90,15 @@ fn enriched_git_path() -> Option<std::ffi::OsString> {
 
 fn run_git(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-c").arg("core.quotepath=false").args(args).current_dir(cwd);
+    cmd.arg("-c")
+        .arg("core.quotepath=false")
+        .args(args)
+        .current_dir(cwd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     if let Some(p) = enriched_git_path() {
         cmd.env("PATH", p);
     }
@@ -184,7 +216,17 @@ pub fn git_status(workspace_path: &str) -> Result<GitStatusReport, String> {
             total_deletions: 0,
         });
     }
-    let repo_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+    let repo_root = {
+        let raw = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+        #[cfg(windows)]
+        {
+            raw.replace('/', "\\")
+        }
+        #[cfg(not(windows))]
+        {
+            raw
+        }
+    };
 
     // Parse porcelain v1 with branch header
     let status_out = run_git(&repo_root, &["status", "--porcelain=v1", "-b"])?;

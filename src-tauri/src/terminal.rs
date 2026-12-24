@@ -71,30 +71,76 @@ impl TerminalManager {
             .openpty(size)
             .map_err(|e| format!("无法创建终端 PTY: {e}"))?;
 
-        let shell_path = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.trim().is_empty() && PathBuf::from(s).exists())
-            .unwrap_or_else(|| "/bin/zsh".to_string());
+        #[cfg(not(windows))]
+        let (shell_path, shell_name, shell_args, effective_cwd) = {
+            let shell_path = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.trim().is_empty() && PathBuf::from(s).exists())
+                .unwrap_or_else(|| "/bin/zsh".to_string());
 
-        let shell_name = PathBuf::from(&shell_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("zsh")
-            .to_string();
+            let shell_name = PathBuf::from(&shell_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("zsh")
+                .to_string();
 
-        let effective_cwd = cwd
-            .map(|p| PathBuf::from(p.trim()))
-            .filter(|p| p.is_dir())
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("/"));
+            let effective_cwd = cwd
+                .map(|p| PathBuf::from(p.trim()))
+                .filter(|p| p.is_dir())
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("/"));
+
+            (shell_path, shell_name, vec!["-l".to_string()], effective_cwd)
+        };
+
+        #[cfg(windows)]
+        let (shell_path, shell_name, shell_args, effective_cwd) = {
+            let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).collect())
+                .unwrap_or_default();
+
+            let pwsh_path = session_hub_core::resolve_executable("pwsh", &path_dirs).or_else(|| {
+                std::env::var_os("ProgramFiles")
+                    .map(|pf| PathBuf::from(pf).join(r"PowerShell\7\pwsh.exe"))
+                    .filter(|p| p.is_file())
+            });
+
+            let (shell_path, shell_args) = if let Some(pwsh) = pwsh_path {
+                (pwsh.to_string_lossy().to_string(), vec!["-NoLogo".to_string()])
+            } else if let Some(ps) = session_hub_core::resolve_executable("powershell", &path_dirs) {
+                (ps.to_string_lossy().to_string(), vec!["-NoLogo".to_string()])
+            } else {
+                let comspec = std::env::var("COMSPEC")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty() && PathBuf::from(s).is_file())
+                    .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".to_string());
+                (comspec, Vec::new())
+            };
+
+            let shell_name = PathBuf::from(&shell_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("powershell")
+                .to_string();
+
+            let effective_cwd = cwd
+                .map(|p| PathBuf::from(p.trim()))
+                .filter(|p| p.is_dir())
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from(r"C:\"));
+
+            (shell_path, shell_name, shell_args, effective_cwd)
+        };
 
         let mut cmd = CommandBuilder::new(&shell_path);
-        // Launch interactive login shell so user PATH / aliases / nvm / homebrew load cleanly
-        cmd.arg("-l");
+        for arg in &shell_args {
+            cmd.arg(arg);
+        }
         cmd.cwd(&effective_cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "CliOrbit");
+        #[cfg(not(windows))]
         if std::env::var("LANG").is_err() {
             cmd.env("LANG", "en_US.UTF-8");
         }
@@ -237,17 +283,26 @@ impl TerminalManager {
     }
 
     pub fn close(&self, id: &str) -> Result<(), String> {
-        let mut guard = self.sessions.lock().expect("terminal mutex poisoned");
-        if let Some(mut sess) = guard.remove(id) {
+        let removed = {
+            let mut guard = self.sessions.lock().expect("terminal mutex poisoned");
+            guard.remove(id)
+        };
+        if let Some(mut sess) = removed {
             let _ = sess.child.kill();
+            // Drop writer and master outside the lock so ConPTY EOF unblocks the reader cleanly
+            drop(sess);
         }
         Ok(())
     }
 
     pub fn close_all(&self) {
-        let mut guard = self.sessions.lock().expect("terminal mutex poisoned");
-        for (_, mut sess) in guard.drain() {
+        let drained: Vec<PtySession> = {
+            let mut guard = self.sessions.lock().expect("terminal mutex poisoned");
+            guard.drain().map(|(_, sess)| sess).collect()
+        };
+        for mut sess in drained {
             let _ = sess.child.kill();
+            drop(sess);
         }
     }
 }

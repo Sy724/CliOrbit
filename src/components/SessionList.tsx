@@ -24,6 +24,7 @@ import {
   totalTokens,
 } from "../api";
 import { useI18n } from "../i18n";
+import { pathBasename } from "../utils/path";
 import { Tooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
 import type { SessionTerminalStats } from "./TerminalPanel";
@@ -35,8 +36,7 @@ import type {
 } from "../types";
 
 function shortDirName(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : path;
+  return pathBasename(path);
 }
 
 interface SessionListProps {
@@ -189,7 +189,7 @@ export function SessionList({
     );
   };
   const selectedWsName = selectedWorkspace
-    ? selectedWorkspace.split("/").filter(Boolean).pop() ?? selectedWorkspace
+    ? pathBasename(selectedWorkspace)
     : null;
   const quickNewTitle =
     selectedSource && selectedWsName
@@ -473,7 +473,7 @@ export function SessionList({
               : undefined;
             const tok = totalTokens(session.usage);
             const wsName = session.workspacePath
-              ? session.workspacePath.split("/").filter(Boolean).pop()
+              ? pathBasename(session.workspacePath)
               : null;
 
             return (

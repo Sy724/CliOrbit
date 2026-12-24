@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
+import { normalizeWorkspacePath } from "../utils/path";
 import { Tooltip } from "./Tooltip";
 import { handleTitlebarMouseDown } from "../windowDrag";
 import type {
@@ -425,7 +426,7 @@ export function Sidebar({
                 const isRemovable =
                   ws.sessionCount === 0 &&
                   customOnlyWorkspaces.has(ws.workspacePath);
-                const normPath = ws.workspacePath.replace(/\/+$/, "") || "/";
+                const normPath = normalizeWorkspacePath(ws.workspacePath);
                 const activity = workspaceActivityByPath[normPath];
                 return (
                   <div

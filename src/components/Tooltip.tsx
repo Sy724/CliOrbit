@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { formatShortcut } from "../utils/platform";
 
 interface TooltipProps {
   content: ReactNode;
@@ -109,7 +110,7 @@ export function Tooltip({
                 <span className="truncate">{content}</span>
                 {shortcut && (
                   <kbd className="rounded border border-zinc-700 bg-zinc-800 px-1 py-0.2 font-mono text-micro text-zinc-300">
-                    {shortcut}
+                    {formatShortcut(shortcut)}
                   </kbd>
                 )}
               </div>
@@ -118,7 +119,7 @@ export function Tooltip({
                 {content}
                 {shortcut && (
                   <kbd className="self-start rounded border border-zinc-700 bg-zinc-800 px-1 py-0.2 font-mono text-micro text-zinc-300">
-                    {shortcut}
+                    {formatShortcut(shortcut)}
                   </kbd>
                 )}
               </div>

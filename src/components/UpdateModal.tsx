@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { getUpdateScriptCommand } from "../utils/platform";
 import type {
   AppVersionInfo,
   TerminalApp,
@@ -51,8 +52,7 @@ interface UpdateModalProps {
   onNotify: (msg: string) => void;
 }
 
-const SCRIPT_UPDATE_CMD =
-  "curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh";
+const SCRIPT_UPDATE_CMD = getUpdateScriptCommand();
 
 const STAGE_ORDER: UpdateStage[] = ["syncing", "deps", "building", "ready"];
 

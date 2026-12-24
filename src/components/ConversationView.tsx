@@ -40,6 +40,7 @@ import {
   totalTokens,
 } from "../api";
 import { useI18n } from "../i18n";
+import { pathBasename } from "../utils/path";
 import { Tooltip } from "./Tooltip";
 import type {
   ActiveChatTurn,
@@ -825,9 +826,7 @@ export function ConversationView({
 
   if (!detail && composeTarget) {
     const meta = SOURCE_META[composeTarget.source];
-    const wsName =
-      composeTarget.workspacePath.split("/").filter(Boolean).pop() ??
-      composeTarget.workspacePath;
+    const wsName = pathBasename(composeTarget.workspacePath);
 
     return (
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">

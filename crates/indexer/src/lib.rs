@@ -153,6 +153,12 @@ impl SessionIndex {
             [],
         );
 
+        // One-time cleanup: re-parse Codex sessions whose cached title/preview/body captured injected AGENTS.md / <INSTRUCTIONS> blocks
+        let _ = conn.execute(
+            "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND (title LIKE '%AGENTS.md instructions%' OR preview LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%<INSTRUCTIONS>%')",
+            [],
+        );
+
         // Backfill all active continuations into multi-hop continuation target history
         let _ = conn.execute(
             "INSERT OR IGNORE INTO session_continuation_targets (origin_session_id, target_session_id, target_native_id, created_at)
@@ -425,17 +431,39 @@ impl SessionIndex {
             }
         }
 
-        // Auto-link forked sessions (e.g. Codex forked rollouts) to their root origin session
+        // Auto-link forked sessions (e.g. Codex forked rollouts) to their root origin session.
+        // Sort deterministically by timestamp and resolve multi-hop chains via an in-batch map
+        // so `A -> B -> C` links `C` directly to root `A` regardless of HashMap iteration order.
+        forked_links.sort_by(|a, b| a.4.cmp(&b.4).then_with(|| a.0.cmp(&b.0)));
+        let batch_parent: HashMap<String, String> = forked_links
+            .iter()
+            .map(|(child_sid, _, source, parent_nid, _)| {
+                (child_sid.clone(), format!("{}:{parent_nid}", source.as_str()))
+            })
+            .collect();
+
         for (child_sid, child_nid, source, parent_nid, child_updated_at) in forked_links {
-            let parent_sid = format!("{}:{parent_nid}", source.as_str());
-            let root_origin: String = tx
-                .query_row(
-                    "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
-                    [&parent_sid],
-                    |r| r.get(0),
-                )
-                .ok()
-                .unwrap_or(parent_sid);
+            let mut root_origin = format!("{}:{parent_nid}", source.as_str());
+            let mut visited: HashSet<String> = HashSet::new();
+            visited.insert(child_sid.clone());
+            while visited.insert(root_origin.clone()) {
+                if let Some(next_parent) = batch_parent.get(&root_origin) {
+                    root_origin = next_parent.clone();
+                    continue;
+                }
+                let db_origin: Option<String> = tx
+                    .query_row(
+                        "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
+                        [&root_origin],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                if let Some(orig) = db_origin {
+                    root_origin = orig;
+                } else {
+                    break;
+                }
+            }
             if root_origin == child_sid {
                 continue;
             }

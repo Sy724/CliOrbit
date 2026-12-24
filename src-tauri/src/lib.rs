@@ -11,11 +11,13 @@ use macos::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
 use session_hub_adapters::{
-    adapter_for, default_adapters, promote_codex_exec_thread_to_interactive,
+    adapter_for, default_adapters, lookup_codex_rollout_path,
+    promote_codex_exec_thread_to_interactive, supersede_codex_fork_parent,
 };
 use session_hub_core::{
-    discover_all_clis, invalidate_path_cache, CliAdapter, CliScanResult, CliSource, DetectedCli,
-    SessionDetail, SessionQuery, SessionSummary, SyncReport, TokenStatsReport, WorkspaceStat,
+    discover_all_clis, invalidate_path_cache, CliAdapter, CliScanResult, CliSource, ContentBlock,
+    DetectedCli, MessageRole, SessionDetail, SessionMessage, SessionQuery, SessionSummary,
+    SyncReport, TokenStatsReport, WorkspaceStat,
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
@@ -159,6 +161,67 @@ async fn get_session_detail(
         .map_err(|e| e.to_string())?
 }
 
+fn extract_user_texts(messages: &[SessionMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m.role == MessageRole::User)
+        .filter_map(|m| {
+            let text = m
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.trim()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        })
+        .collect()
+}
+
+fn merge_continuation_messages(
+    mut origin_msgs: Vec<SessionMessage>,
+    mut cont_msgs: Vec<SessionMessage>,
+    force_append: bool,
+) -> Vec<SessionMessage> {
+    if cont_msgs.is_empty() {
+        return origin_msgs;
+    }
+    if origin_msgs.is_empty() {
+        return cont_msgs;
+    }
+    if force_append {
+        for m in &mut cont_msgs {
+            m.id = format!("cont-{}", m.id);
+        }
+        origin_msgs.extend(cont_msgs);
+        return origin_msgs;
+    }
+
+    let origin_users = extract_user_texts(&origin_msgs);
+    let cont_users = extract_user_texts(&cont_msgs);
+    let is_full_superset = !origin_users.is_empty()
+        && (cont_users.starts_with(&origin_users)
+            || (cont_users.first() == origin_users.first()
+                && cont_msgs.len() >= origin_msgs.len()));
+
+    if is_full_superset {
+        cont_msgs
+    } else {
+        for m in &mut cont_msgs {
+            m.id = format!("cont-{}", m.id);
+        }
+        origin_msgs.extend(cont_msgs);
+        origin_msgs
+    }
+}
+
 fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> {
     let summary = index
         .get_session(id)
@@ -173,38 +236,31 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
 
     // If this session has a linked CLI continuation:
     // - Antigravity Desktop -> agy CLI: continuation contains only new turns, so append them.
-    // - Full-history replacements (Codex, Claude, or agy CLI -> CLI): replace with target messages.
+    // - Other sources: replace only when the continuation is a full-history superset; otherwise
+    //   append so earlier turns from the origin session are never lost.
     if let Ok(Some((_target_sid, target_native_id, target_file_opt))) =
         index.get_continuation(id)
     {
-        let target_path = target_file_opt.or_else(|| {
-            if summary.source == CliSource::Agy {
-                dirs::home_dir().map(|h| {
-                    h.join(".gemini/antigravity-cli/brain")
-                        .join(&target_native_id)
-                        .join(".system_generated/logs/transcript.jsonl")
-                        .to_string_lossy()
-                        .to_string()
-                })
-            } else {
-                None
-            }
+        let target_path = target_file_opt.or_else(|| match summary.source {
+            CliSource::Agy => dirs::home_dir().map(|h| {
+                h.join(".gemini/antigravity-cli/brain")
+                    .join(&target_native_id)
+                    .join(".system_generated/logs/transcript.jsonl")
+                    .to_string_lossy()
+                    .to_string()
+            }),
+            CliSource::Codex => lookup_codex_rollout_path(&target_native_id),
+            CliSource::Claude => None,
         });
         if let Some(ref tp) = target_path {
             let p = Path::new(tp);
             if p.is_file() {
-                if let Ok(mut cont_msgs) = adapter.parse_messages(p) {
+                if let Ok(cont_msgs) = adapter.parse_messages(p) {
                     let is_agy_desktop_to_cli = summary.source == CliSource::Agy
                         && summary.file_path.contains("/.gemini/antigravity/")
                         && tp.contains("/.gemini/antigravity-cli/");
-                    if is_agy_desktop_to_cli {
-                        for m in &mut cont_msgs {
-                            m.id = format!("cont-{}", m.id);
-                        }
-                        messages.extend(cont_msgs);
-                    } else if !cont_msgs.is_empty() {
-                        messages = cont_msgs;
-                    }
+                    messages =
+                        merge_continuation_messages(messages, cont_msgs, is_agy_desktop_to_cli);
                 }
             }
         }
@@ -409,12 +465,28 @@ async fn send_chat_message(
         }
 
         let request_source = request.source;
+        let codex_fork_parent_nid: Option<String> =
+            if request.source == CliSource::Codex && request.fork_session {
+                request.native_session_id.clone()
+            } else {
+                None
+            };
+        let turn_succeeded = Arc::new(AtomicBool::new(false));
+        let turn_succeeded_for_emit = turn_succeeded.clone();
         let app_emit = app.clone();
         let index_for_emit = index.clone();
         let origin_for_emit = linked_origin_session_id.clone();
         let fallback_for_emit = fallback_origin_id.clone();
         let res = chat_manager
             .run_turn(request, move |mut ev| {
+                if let ChatStreamEvent::Completed {
+                    exit_code, error, ..
+                } = &ev
+                {
+                    if *exit_code == 0 && error.is_none() {
+                        turn_succeeded_for_emit.store(true, Ordering::Relaxed);
+                    }
+                }
                 let effective_origin = origin_for_emit.as_ref().or(fallback_for_emit.as_ref());
                 if let Some(origin_id) = effective_origin {
                     match &mut ev {
@@ -477,15 +549,24 @@ async fn send_chat_message(
         };
 
         // Ensure Codex threads created/forked via `codex exec` are marked `source = 'cli'`
-        // so VS Code's Codex extension lists them alongside interactive sessions.
+        // so the Codex client lists them, and archive the superseded fork parent once the
+        // child turn succeeded so only a single active session remains in the Codex client.
         if request_source == CliSource::Codex {
             if let Some(nid) = resolved_sid
                 .as_deref()
                 .and_then(|s| s.strip_prefix("codex:"))
                 .map(str::to_string)
             {
+                let succeeded = turn_succeeded.load(Ordering::Relaxed);
                 let _ = tokio::task::spawn_blocking(move || {
-                    promote_codex_exec_thread_to_interactive(&nid)
+                    promote_codex_exec_thread_to_interactive(&nid);
+                    if succeeded {
+                        if let Some(parent_nid) = codex_fork_parent_nid {
+                            if parent_nid != nid {
+                                supersede_codex_fork_parent(&parent_nid, &nid);
+                            }
+                        }
+                    }
                 })
                 .await;
             }
@@ -1050,4 +1131,73 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, role: MessageRole, text: &str) -> SessionMessage {
+        SessionMessage {
+            id: id.to_string(),
+            role,
+            timestamp: None,
+            model: None,
+            usage: None,
+            blocks: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn merge_continuation_replaces_when_full_history_superset() {
+        let origin = vec![
+            msg("u1", MessageRole::User, "Turn 1"),
+            msg("a1", MessageRole::Assistant, "Reply 1"),
+        ];
+        let cont = vec![
+            msg("u1", MessageRole::User, "Turn 1"),
+            msg("a1", MessageRole::Assistant, "Reply 1"),
+            msg("u2", MessageRole::User, "Turn 2"),
+            msg("a2", MessageRole::Assistant, "Reply 2"),
+        ];
+        let merged = merge_continuation_messages(origin, cont, false);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].id, "u1");
+        assert_eq!(merged[2].id, "u2");
+    }
+
+    #[test]
+    fn merge_continuation_appends_when_continuation_missing_origin_turns() {
+        let origin = vec![
+            msg("u1", MessageRole::User, "Turn 1"),
+            msg("a1", MessageRole::Assistant, "Reply 1"),
+        ];
+        let cont = vec![
+            msg("u2", MessageRole::User, "Turn 2"),
+            msg("a2", MessageRole::Assistant, "Reply 2"),
+        ];
+        let merged = merge_continuation_messages(origin, cont, false);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].id, "u1");
+        assert_eq!(merged[2].id, "cont-u2");
+        assert_eq!(merged[3].id, "cont-a2");
+    }
+
+    #[test]
+    fn merge_continuation_force_appends_even_if_user_text_matches() {
+        let origin = vec![
+            msg("u1", MessageRole::User, "continue"),
+            msg("a1", MessageRole::Assistant, "Reply 1"),
+        ];
+        let cont = vec![
+            msg("u2", MessageRole::User, "continue"),
+            msg("a2", MessageRole::Assistant, "Reply 2"),
+        ];
+        let merged = merge_continuation_messages(origin, cont, true);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].id, "u1");
+        assert_eq!(merged[2].id, "cont-u2");
+    }
 }

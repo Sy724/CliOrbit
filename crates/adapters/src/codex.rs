@@ -203,6 +203,7 @@ impl CodexAdapter {
                             if let Some(msg) = payload.get("message").and_then(Value::as_str) {
                                 let trimmed_msg = msg.trim();
                                 if !trimmed_msg.is_empty()
+                                    && !is_codex_injected_context(trimmed_msg)
                                     && last_user_text.as_deref() != Some(trimmed_msg)
                                 {
                                     if first_user_text.is_none() {
@@ -519,13 +520,15 @@ impl CodexAdapter {
 }
 
 fn extract_codex_message_text(content: Option<&Value>) -> String {
-    let Some(arr) = content.and_then(Value::as_array) else {
-        return String::new();
-    };
-    arr.iter()
-        .filter_map(|item| item.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n")
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 fn is_codex_injected_context(text: &str) -> bool {
@@ -533,8 +536,13 @@ fn is_codex_injected_context(text: &str) -> bool {
     t.starts_with("<environment_context>")
         || t.starts_with("<user_instructions>")
         || t.starts_with("<permissions instructions>")
+        || t.starts_with("<skills_instructions>")
+        || t.starts_with("<INSTRUCTIONS>")
         || t.starts_with("<AGENTS.md")
-        || t.starts_with("# AGENTS.md instructions for ")
+        || t.starts_with("# AGENTS.md instructions")
+        || t.starts_with("AGENTS.md instructions\n")
+        || t.starts_with("AGENTS.md instructions\r\n")
+        || (t.starts_with("AGENTS.md instructions") && t.contains("<INSTRUCTIONS>"))
 }
 
 fn extract_codex_reasoning(payload: &Value) -> String {
@@ -767,6 +775,93 @@ fn rewrite_codex_rollout_meta_source(rollout_path: &Path, new_source: &str) -> R
     Ok(())
 }
 
+/// Look up the rollout JSONL file path for a Codex thread ID in `~/.codex/state_5.sqlite`.
+/// Returns `Some(path)` only if the path is non-empty and exists as a file on disk.
+pub fn lookup_codex_rollout_path(native_id: &str) -> Option<String> {
+    let home = dirs::home_dir()?;
+    lookup_codex_rollout_path_in(&home.join(".codex"), native_id)
+}
+
+pub fn lookup_codex_rollout_path_in(codex_root: &Path, native_id: &str) -> Option<String> {
+    let id = native_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let db_path = codex_root.join("state_5.sqlite");
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let path: String = conn
+        .query_row(
+            "SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let trimmed = path.trim();
+    if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Archive a superseded Codex parent thread in `~/.codex/state_5.sqlite` after a fork
+/// has succeeded and the child thread is active and visible (`archived = 0` and `source != 'exec'`),
+/// so the Codex client shows only the unified child thread containing all turns.
+pub fn supersede_codex_fork_parent(parent_native_id: &str, child_native_id: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    supersede_codex_fork_parent_in(&home.join(".codex"), parent_native_id, child_native_id)
+}
+
+pub fn supersede_codex_fork_parent_in(
+    codex_root: &Path,
+    parent_native_id: &str,
+    child_native_id: &str,
+) -> bool {
+    let parent_id = parent_native_id.trim();
+    let child_id = child_native_id.trim();
+    if parent_id.is_empty() || child_id.is_empty() || parent_id == child_id {
+        return false;
+    }
+    let db_path = codex_root.join("state_5.sqlite");
+    if !db_path.is_file() {
+        return false;
+    }
+    let Ok(conn) = Connection::open(&db_path) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+
+    let child_active_visible: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1 AND archived = 0 AND source != 'exec')",
+            [child_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+    if !child_active_visible {
+        return false;
+    }
+
+    let now_secs = chrono::Utc::now().timestamp();
+    let updated = conn
+        .execute(
+            "UPDATE threads SET archived = 1, archived_at = ?1 WHERE id = ?2 AND archived = 0",
+            rusqlite::params![now_secs, parent_id],
+        )
+        .unwrap_or(0);
+    updated > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,5 +996,132 @@ mod tests {
         assert!(matches!(&msgs[3].blocks[0], ContentBlock::Text { text } if text == "已完成第一步"));
         assert!(matches!(&msgs[4].blocks[0], ContentBlock::Text { text } if text == "继续"));
         assert!(matches!(&msgs[5].blocks[0], ContentBlock::Text { text } if text == "已完成第二步"));
+    }
+
+    #[test]
+    fn supersedes_codex_fork_parent_only_when_child_is_active_and_visible() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("state_5.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL, rollout_path TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, source, rollout_path, archived) VALUES ('parent-1', 'vscode', '/tmp/p.jsonl', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, source, rollout_path, archived) VALUES ('child-exec', 'exec', '/tmp/ce.jsonl', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, source, rollout_path, archived) VALUES ('child-cli', 'cli', '/tmp/cc.jsonl', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Refuses when child is missing or still `source = 'exec'`
+        assert!(!supersede_codex_fork_parent_in(tmp.path(), "parent-1", "missing"));
+        assert!(!supersede_codex_fork_parent_in(tmp.path(), "parent-1", "child-exec"));
+        assert!(!supersede_codex_fork_parent_in(tmp.path(), "parent-1", "parent-1"));
+
+        let conn = Connection::open(&db_path).unwrap();
+        let arch_before: i64 = conn
+            .query_row("SELECT archived FROM threads WHERE id = 'parent-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(arch_before, 0);
+        drop(conn);
+
+        // Succeeds when child is active and non-`exec`
+        assert!(supersede_codex_fork_parent_in(tmp.path(), "parent-1", "child-cli"));
+        // Idempotent on second call
+        assert!(!supersede_codex_fork_parent_in(tmp.path(), "parent-1", "child-cli"));
+
+        let conn = Connection::open(&db_path).unwrap();
+        let (arch_after, arch_at): (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT archived, archived_at FROM threads WHERE id = 'parent-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(arch_after, 1);
+        assert!(arch_at.is_some_and(|t| t > 1_000_000_000));
+    }
+
+    #[test]
+    fn looks_up_codex_rollout_path_in_db() {
+        let tmp = TempDir::new().unwrap();
+        let rollout = tmp.path().join("rollout-exists.jsonl");
+        std::fs::write(&rollout, b"{}\n").unwrap();
+
+        let db_path = tmp.path().join("state_5.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, rollout_path) VALUES ('t-exists', ?1)",
+            [rollout.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, rollout_path) VALUES ('t-missing-file', ?1)",
+            [tmp.path().join("missing.jsonl").to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            lookup_codex_rollout_path_in(tmp.path(), "t-exists").as_deref(),
+            Some(rollout.to_string_lossy().as_ref())
+        );
+        assert_eq!(lookup_codex_rollout_path_in(tmp.path(), "t-missing-file"), None);
+        assert_eq!(lookup_codex_rollout_path_in(tmp.path(), "t-unknown"), None);
+    }
+
+    #[test]
+    fn filters_agents_md_injected_context_without_for_suffix() {
+        assert!(is_codex_injected_context("# AGENTS.md instructions\n\n<INSTRUCTIONS>"));
+        assert!(is_codex_injected_context("# AGENTS.md instructions for /repo\n..."));
+        assert!(is_codex_injected_context(
+            "AGENTS.md instructions\n<INSTRUCTIONS> <!-- postman-cli:installation:start -->"
+        ));
+        assert!(is_codex_injected_context("<INSTRUCTIONS>\nrule\n</INSTRUCTIONS>"));
+        assert!(is_codex_injected_context("<skills_instructions>\n...\n</skills_instructions>"));
+        assert!(!is_codex_injected_context("Explain AGENTS.md instructions"));
+    }
+
+    #[test]
+    fn excludes_injected_agents_md_from_parsed_messages_and_summary() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/12/24");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let rollout = sess_dir.join("rollout-2026-12-24-agents.jsonl");
+        let mut f = File::create(&rollout).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-24T10:00:00Z","type":"session_meta","payload":{{"id":"agents-1","source":"cli","cwd":"/tmp"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-24T10:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"AGENTS.md instructions\n<INSTRUCTIONS> <!-- postman-cli:installation:start -->"}}}}"#).unwrap();
+        writeln!(f, r##"{{"timestamp":"2026-12-24T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"# AGENTS.md instructions\n\n<INSTRUCTIONS>\nPostman CLI"}}]}}}}"##).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-24T10:00:02Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Real user question"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-24T10:00:03Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Real reply"}}]}}}}"#).unwrap();
+
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&rollout).unwrap().unwrap();
+        assert_eq!(parsed.summary.message_count, 2);
+        assert_eq!(parsed.summary.title, "Real user question");
+        assert_eq!(parsed.summary.preview, "Real user question");
+        assert!(!parsed.searchable_text.contains("<INSTRUCTIONS>"));
+
+        let msgs = adapter.parse_messages(&rollout).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Real user question"));
+        assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "Real reply"));
     }
 }

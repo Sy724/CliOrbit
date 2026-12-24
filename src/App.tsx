@@ -1381,6 +1381,16 @@ export default function App() {
           void api
             .getSessionDetail(item.sessionId)
             .then((d) => {
+              const curTurn = turnsByKeyRef.current[item.oldKey];
+              if (
+                curTurn &&
+                curTurn.status === "done" &&
+                curTurn.baseMessageCount !== null &&
+                d.messages.length <= curTurn.baseMessageCount
+              ) {
+                // Keep the completed turn visible until the new turn is indexed on disk
+                return;
+              }
               setTurnsByKey((prev) => {
                 if (!(item.oldKey in prev)) return prev;
                 const next = { ...prev };

@@ -1,14 +1,20 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use tauri::image::Image;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 #[cfg(not(target_os = "macos"))]
 use tauri::PhysicalPosition;
 use tauri::utils::config::WindowEffectsConfig;
-use tauri::window::{Effect, EffectState};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tauri::window::Effect;
+#[cfg(target_os = "macos")]
+use tauri::window::EffectState;
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Rect, WebviewUrl,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, Rect, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
 };
 

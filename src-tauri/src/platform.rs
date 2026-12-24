@@ -492,12 +492,14 @@ pub fn open_in_terminal(command: &str, terminal_app: Option<&str>) -> Result<Opt
         "GitBash" => {
             let mut candidates = Vec::new();
             if let Some(pf) = std::env::var_os("ProgramFiles") {
-                candidates.push(std::path::PathBuf::from(pf).join(r"Git\git-bash.exe"));
-                candidates.push(std::path::PathBuf::from(pf).join(r"Git\bin\bash.exe"));
+                let pf_dir = std::path::PathBuf::from(pf);
+                candidates.push(pf_dir.join(r"Git\git-bash.exe"));
+                candidates.push(pf_dir.join(r"Git\bin\bash.exe"));
             }
             if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
-                candidates.push(std::path::PathBuf::from(lad).join(r"Programs\Git\git-bash.exe"));
-                candidates.push(std::path::PathBuf::from(lad).join(r"Programs\Git\bin\bash.exe"));
+                let lad_dir = std::path::PathBuf::from(lad);
+                candidates.push(lad_dir.join(r"Programs\Git\git-bash.exe"));
+                candidates.push(lad_dir.join(r"Programs\Git\bin\bash.exe"));
             }
             let bash_exe = candidates
                 .into_iter()

@@ -1473,6 +1473,7 @@ rm -f "$0"
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
+            let _ = repo_slug;
             let install_dir = detect_windows_install_dir().ok_or_else(|| {
                 "未检测到当前安装目录（开发模式不支持自动更新）。".to_string()
             })?;

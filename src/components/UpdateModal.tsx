@@ -178,7 +178,7 @@ export function UpdateModal({
                     {t("update.currentVersion")}
                   </div>
                   <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100">
-                    v{current?.version ?? "0.1.5"}
+                    v{current?.version ?? "0.1.6"}
                     <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-micro font-normal text-zinc-400">
                       {current?.gitShortSha ?? "unknown"}
                     </span>
@@ -197,7 +197,7 @@ export function UpdateModal({
                         {state.builtVersion ??
                           state.checkResult.latestVersion ??
                           current?.version ??
-                          "0.1.5"}
+                          "0.1.6"}
                         <span className="ml-1.5 rounded bg-indigo-500/20 px-1.5 py-0.5 text-micro font-normal text-indigo-300">
                           {state.builtShortCommit ??
                             state.checkResult.latestShortSha}

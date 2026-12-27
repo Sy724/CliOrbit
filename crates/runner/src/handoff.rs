@@ -73,7 +73,8 @@ pub fn build_handoff_draft(detail: &SessionDetail) -> HandoffDraft {
 
     if let Some(first_u) = user_turns.first() {
         prompt.push_str("\n### 最初需求\n");
-        prompt.push_str(&clip(first_u, 500));
+        let compacted = collapse_code_fences(first_u);
+        prompt.push_str(&clip(&compacted, 500));
         prompt.push('\n');
     }
 
@@ -88,11 +89,12 @@ pub fn build_handoff_draft(detail: &SessionDetail) -> HandoffDraft {
 
     if let Some(last_a) = assistant_turns.last() {
         prompt.push_str("\n### 上一个 AI 的最新进展与结论\n");
-        prompt.push_str(&clip(last_a, 1200));
+        let compacted = collapse_code_fences(last_a);
+        prompt.push_str(&clip(&compacted, 1200));
         prompt.push('\n');
     }
 
-    prompt.push_str("\n---\n请先快速确认你已理解以上上下文，然后按以下新要求继续：\n（在这里补充你希望新 CLI 接着做的具体事项）");
+    prompt.push_str("\n---\n请直接基于以上上下文处理以下新要求（无需复述背景）：\n（在这里补充你希望新 CLI 接着做的具体事项）");
 
     HandoffDraft {
         source: s.source,
@@ -230,6 +232,50 @@ fn collect_paths(val: &serde_json::Value, out: &mut BTreeSet<String>) {
     }
 }
 
+fn collapse_code_fences(input: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    let mut open_line = String::new();
+    let mut body: Vec<String> = Vec::new();
+
+    for line in input.lines() {
+        let trimmed = line.trim_start();
+        if !in_fence {
+            if trimmed.starts_with("```") {
+                in_fence = true;
+                open_line = line.to_string();
+                body.clear();
+            } else {
+                out.push(line.to_string());
+            }
+        } else if trimmed.starts_with("```") {
+            let line_count = body.len();
+            let char_count: usize = body.iter().map(|l| l.chars().count() + 1).sum();
+            out.push(open_line.clone());
+            if line_count > 8 || char_count > 320 {
+                out.push(format!(
+                    "... (已省略 {line_count} 行代码片段，需要时请直接读取对应文件) ..."
+                ));
+            } else {
+                out.extend(body.iter().cloned());
+            }
+            out.push(line.to_string());
+            in_fence = false;
+            open_line.clear();
+            body.clear();
+        } else {
+            body.push(line.to_string());
+        }
+    }
+
+    if in_fence {
+        out.push(open_line);
+        out.extend(body);
+    }
+
+    out.join("\n")
+}
+
 fn clip(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     let mut chars = trimmed.chars();
@@ -311,5 +357,58 @@ mod tests {
         assert!(draft.prompt.contains("Claude Code"));
         assert!(draft.prompt.contains("crates/indexer/src/lib.rs"));
         assert!(draft.prompt.contains("已启用 WAL 模式"));
+        assert!(draft.prompt.contains("无需复述背景"));
+    }
+
+    #[test]
+    fn collapses_long_code_fences_in_handoff_draft() {
+        let long_code = (1..=12)
+            .map(|i| format!("let x{i} = {i};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let short_code = "let a = 1;\nlet b = 2;";
+        let assistant_text = format!(
+            "说明文字保留\n```rust\n{short_code}\n```\n长代码折叠：\n```rust\n{long_code}\n```\n结尾保留"
+        );
+        let detail = SessionDetail {
+            summary: SessionSummary {
+                id: "codex:s2".into(),
+                source: CliSource::Codex,
+                native_id: "s2".into(),
+                title: "折叠测试".into(),
+                preview: String::new(),
+                workspace_path: None,
+                git_branch: None,
+                models: vec![],
+                created_at: 0,
+                updated_at: 0,
+                message_count: 1,
+                usage: TokenUsage::default(),
+                file_path: "/tmp/s2.jsonl".into(),
+                file_mtime: 0,
+                file_size: 0,
+                pinned: false,
+                archived: false,
+            },
+            messages: vec![SessionMessage {
+                id: "a1".into(),
+                role: MessageRole::Assistant,
+                timestamp: None,
+                model: None,
+                usage: None,
+                blocks: vec![ContentBlock::Text {
+                    text: assistant_text,
+                }],
+            }],
+            resume_command: None,
+            touched_files: vec![],
+        };
+
+        let draft = build_handoff_draft(&detail);
+        assert!(draft.prompt.contains("说明文字保留"));
+        assert!(draft.prompt.contains("let a = 1;"));
+        assert!(draft.prompt.contains("已省略 12 行代码片段"));
+        assert!(!draft.prompt.contains("let x10 = 10;"));
+        assert!(draft.prompt.contains("结尾保留"));
     }
 }

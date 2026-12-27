@@ -7,7 +7,7 @@ use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -102,10 +102,74 @@ impl CodexAdapter {
         meta
     }
 
+    fn preload_thread_meta(&self) -> HashMap<String, CodexThreadMeta> {
+        let mut map: HashMap<String, CodexThreadMeta> = HashMap::new();
+
+        // 1. Load all thread metadata from state_5.sqlite in a single pass
+        let db_path = self.root_dir.join("state_5.sqlite");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open_with_flags(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                if let Ok(mut stmt) =
+                    conn.prepare("SELECT id, title, cwd, model, git_branch FROM threads")
+                {
+                    if let Ok(rows) = stmt.query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            map.insert(
+                                row.0,
+                                CodexThreadMeta {
+                                    title: row.1.filter(|s| !s.trim().is_empty()),
+                                    cwd: row.2.filter(|s| !s.trim().is_empty()),
+                                    model: row.3.filter(|s| !s.trim().is_empty()),
+                                    git_branch: row.4.filter(|s| !s.trim().is_empty()),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Fill missing titles from session_index.jsonl in a single streaming pass
+        let index_path = self.root_dir.join("session_index.jsonl");
+        if let Ok(file) = File::open(index_path) {
+            let reader = BufReader::new(file);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if let (Some(id), Some(name)) = (
+                        v.get("id").and_then(Value::as_str),
+                        v.get("thread_name").and_then(Value::as_str),
+                    ) {
+                        let name_trimmed = name.trim();
+                        if !id.is_empty() && !name_trimmed.is_empty() {
+                            let entry = map.entry(id.to_string()).or_default();
+                            if entry.title.is_none() {
+                                entry.title = Some(name_trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        map
+    }
+
     fn parse_internal(
         &self,
         file_path: &Path,
         include_messages: bool,
+        preloaded_meta: Option<&HashMap<String, CodexThreadMeta>>,
     ) -> Result<Option<(ParsedSession, Vec<SessionMessage>)>> {
         let (file_mtime, file_size) = file_stat(file_path)?;
         let file = File::open(file_path)?;
@@ -459,7 +523,10 @@ impl CodexAdapter {
         }
 
         let native_id = native_id.unwrap_or(fallback_native_id);
-        let meta = self.load_thread_meta(&native_id);
+        let meta = match preloaded_meta {
+            Some(map) => map.get(&native_id).cloned().unwrap_or_default(),
+            None => self.load_thread_meta(&native_id),
+        };
 
         if workspace_path.is_none() {
             workspace_path = meta.cwd;
@@ -599,12 +666,26 @@ impl CliAdapter for CodexAdapter {
     }
 
     fn parse_summary_and_text(&self, file_path: &Path) -> Result<Option<ParsedSession>> {
-        Ok(self.parse_internal(file_path, false)?.map(|(parsed, _)| parsed))
+        Ok(self
+            .parse_internal(file_path, false, None)?
+            .map(|(parsed, _)| parsed))
+    }
+
+    fn parse_summaries_batch(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(PathBuf, Result<Option<ParsedSession>>)> {
+        let meta_map = self.preload_thread_meta();
+        session_hub_core::adapter::parse_paths_parallel(paths, |p| {
+            Ok(self
+                .parse_internal(p, false, Some(&meta_map))?
+                .map(|(parsed, _)| parsed))
+        })
     }
 
     fn parse_messages(&self, file_path: &Path) -> Result<Vec<SessionMessage>> {
         Ok(self
-            .parse_internal(file_path, true)?
+            .parse_internal(file_path, true, None)?
             .map(|(_, msgs)| msgs)
             .unwrap_or_default())
     }

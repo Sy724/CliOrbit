@@ -1,9 +1,11 @@
 use notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use session_hub_core::{
-    discover_all_clis, invalidate_path_cache, watchable_bin_dirs, CliAdapter, DetectedCli,
+    clear_cli_version_cache, discover_all_clis, invalidate_path_cache, watchable_bin_dirs,
+    CliAdapter, DetectedCli,
 };
 use session_hub_indexer::SessionIndex;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -138,19 +140,25 @@ fn start_cli_watcher(
     .ok();
 
     if let Some(ref mut d) = debouncer {
-        for dir in bin_dirs {
-            let _ = d.watcher().watch(&dir, RecursiveMode::NonRecursive);
+        for dir in &bin_dirs {
+            let _ = d.watcher().watch(dir, RecursiveMode::NonRecursive);
         }
     }
 
-    // Periodic background probe (catches new nvm/Homebrew/pipx directories created later)
+    // Check infrequently whether new bin directories (e.g. nvm/Homebrew/pipx) appeared
+    // instead of unconditionally invalidating PATH cache and re-running shell probes every 45s.
     let tx_timer = tx.clone();
+    let mut known_bin_dirs: HashSet<PathBuf> = bin_dirs.into_iter().collect();
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(45));
+        let mut interval = tokio::time::interval(Duration::from_secs(600));
         interval.tick().await; // skip immediate first tick
         loop {
             interval.tick().await;
-            let _ = tx_timer.send(());
+            let current: HashSet<PathBuf> = watchable_bin_dirs().into_iter().collect();
+            if current != known_bin_dirs {
+                known_bin_dirs = current;
+                let _ = tx_timer.send(());
+            }
         }
     });
 
@@ -159,6 +167,7 @@ fn start_cli_watcher(
             while rx.try_recv().is_ok() {}
 
             invalidate_path_cache().await;
+            clear_cli_version_cache();
             let counts = index.counts_by_source().unwrap_or_default();
             let scan = discover_all_clis(&counts).await;
 

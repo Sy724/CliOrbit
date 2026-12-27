@@ -1,6 +1,7 @@
 use crate::models::{CliSource, SessionMessage, SessionSummary, TurnUsageRecord};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct ParsedSession {
@@ -28,6 +29,17 @@ pub trait CliAdapter: Send + Sync {
     /// Returning `Ok(None)` skips empty or non-conversation files.
     fn parse_summary_and_text(&self, file_path: &Path) -> Result<Option<ParsedSession>>;
 
+    /// Parse multiple changed session files in batch (default runs in parallel via scoped threads).
+    fn parse_summaries_batch(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(PathBuf, Result<Option<ParsedSession>>)>
+    where
+        Self: Sync,
+    {
+        parse_paths_parallel(paths, |p| self.parse_summary_and_text(p))
+    }
+
     /// Parse full ordered conversation messages when a user opens a session.
     fn parse_messages(&self, file_path: &Path) -> Result<Vec<SessionMessage>>;
 
@@ -37,6 +49,60 @@ pub trait CliAdapter: Send + Sync {
     /// Permanently delete local session files on disk for a single session.
     /// Implementations MUST verify that `file_path` lies within the adapter's data directory.
     fn delete_session_files(&self, file_path: &Path, native_id: &str) -> Result<()>;
+}
+
+/// Parse multiple file paths in parallel using bounded scoped worker threads.
+pub fn parse_paths_parallel<F>(
+    paths: &[PathBuf],
+    f: F,
+) -> Vec<(PathBuf, Result<Option<ParsedSession>>)>
+where
+    F: Fn(&Path) -> Result<Option<ParsedSession>> + Sync,
+{
+    if paths.len() <= 2 {
+        return paths
+            .iter()
+            .map(|p| (p.clone(), f(p.as_path())))
+            .collect();
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8)
+        .min(paths.len());
+    let next_idx = AtomicUsize::new(0);
+
+    let per_worker: Vec<Vec<(PathBuf, Result<Option<ParsedSession>>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let next_idx = &next_idx;
+                let f = &f;
+                s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if i >= paths.len() {
+                            break;
+                        }
+                        let p = &paths[i];
+                        local.push((p.clone(), f(p.as_path())));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let mut out = Vec::with_capacity(paths.len());
+    for batch in per_worker {
+        out.extend(batch);
+    }
+    out
 }
 
 /// Truncate a string cleanly on UTF-8 character boundaries for titles/previews.

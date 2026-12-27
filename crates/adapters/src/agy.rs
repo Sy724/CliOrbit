@@ -31,7 +31,7 @@ impl Default for AgyAdapter {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct AgyDbMeta {
     title: Option<String>,
     preview: Option<String>,
@@ -135,10 +135,50 @@ impl AgyAdapter {
         AgyDbMeta::default()
     }
 
+    fn preload_db_meta(&self) -> HashMap<String, AgyDbMeta> {
+        let mut map: HashMap<String, AgyDbMeta> = HashMap::new();
+        for root in self.all_roots() {
+            let db_path = root.join("conversation_summaries.db");
+            if !db_path.exists() {
+                continue;
+            }
+            let Ok(conn) = Connection::open_with_flags(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) else {
+                continue;
+            };
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT conversation_id, title, preview, workspace_uris FROM conversation_summaries",
+            ) else {
+                continue;
+            };
+            let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1).ok().flatten(),
+                    row.get::<_, Option<String>>(2).ok().flatten(),
+                    row.get::<_, Option<String>>(3).ok().flatten(),
+                ))
+            }) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                map.entry(row.0).or_insert_with(|| AgyDbMeta {
+                    title: row.1.filter(|s| !s.trim().is_empty()),
+                    preview: row.2.filter(|s| !s.trim().is_empty()),
+                    workspace_path: row.3.and_then(|raw| parse_first_workspace_uri(&raw)),
+                });
+            }
+        }
+        map
+    }
+
     fn parse_internal(
         &self,
         file_path: &Path,
         include_messages: bool,
+        preloaded_meta: Option<&HashMap<String, AgyDbMeta>>,
     ) -> Result<Option<(ParsedSession, Vec<SessionMessage>)>> {
         let (file_mtime, file_size) = file_stat(file_path)?;
 
@@ -400,7 +440,10 @@ impl AgyAdapter {
             return Ok(None);
         }
 
-        let db_meta = self.load_db_meta(file_path, &native_id);
+        let db_meta = match preloaded_meta {
+            Some(map) => map.get(&native_id).cloned().unwrap_or_default(),
+            None => self.load_db_meta(file_path, &native_id),
+        };
         let title = db_meta
             .title
             .map(|t| truncate_text(&t, 72))
@@ -590,12 +633,26 @@ impl CliAdapter for AgyAdapter {
     }
 
     fn parse_summary_and_text(&self, file_path: &Path) -> Result<Option<ParsedSession>> {
-        Ok(self.parse_internal(file_path, false)?.map(|(parsed, _)| parsed))
+        Ok(self
+            .parse_internal(file_path, false, None)?
+            .map(|(parsed, _)| parsed))
+    }
+
+    fn parse_summaries_batch(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(PathBuf, Result<Option<ParsedSession>>)> {
+        let meta_map = self.preload_db_meta();
+        session_hub_core::adapter::parse_paths_parallel(paths, |p| {
+            Ok(self
+                .parse_internal(p, false, Some(&meta_map))?
+                .map(|(parsed, _)| parsed))
+        })
     }
 
     fn parse_messages(&self, file_path: &Path) -> Result<Vec<SessionMessage>> {
         Ok(self
-            .parse_internal(file_path, true)?
+            .parse_internal(file_path, true, None)?
             .map(|(_, msgs)| msgs)
             .unwrap_or_default())
     }

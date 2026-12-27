@@ -1,9 +1,11 @@
 use crate::models::{CliScanResult, CliSource, DetectedCli};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 #[cfg(not(windows))]
 use tokio::io::AsyncReadExt;
@@ -12,9 +14,106 @@ use tokio::sync::RwLock;
 
 type PathCacheEntry = Option<(Instant, Duration, Vec<PathBuf>)>;
 static PATH_CACHE: OnceLock<RwLock<PathCacheEntry>> = OnceLock::new();
+static PATH_FORCE_REPROBE: AtomicBool = AtomicBool::new(false);
+type VersionCacheMap = HashMap<String, (i64, u64, Option<String>)>;
+static VERSION_CACHE: OnceLock<Mutex<VersionCacheMap>> = OnceLock::new();
 const PATH_CACHE_TTL: Duration = Duration::from_secs(300);
+const DISK_PATH_CACHE_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+const DISK_SCAN_CACHE_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 #[cfg(not(windows))]
 const PATH_CACHE_FALLBACK_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistentCliCache {
+    #[serde(default)]
+    saved_at_ms: i64,
+    #[serde(default)]
+    shell_paths: Vec<String>,
+    #[serde(default)]
+    version_cache: VersionCacheMap,
+    #[serde(default)]
+    last_scan: Vec<DetectedCli>,
+}
+
+fn cli_cache_path() -> Option<PathBuf> {
+    let data_root = dirs::data_local_dir().or_else(dirs::home_dir)?;
+    Some(data_root.join("com.local.cli-orbit").join("cli_cache.json"))
+}
+
+fn load_persistent_cli_cache() -> Option<PersistentCliCache> {
+    if cfg!(test) {
+        return None;
+    }
+    let path = cli_cache_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<PersistentCliCache>(&raw).ok()
+}
+
+fn update_persistent_cli_cache(f: impl FnOnce(&mut PersistentCliCache)) {
+    if cfg!(test) {
+        return;
+    }
+    let Some(path) = cli_cache_path() else {
+        return;
+    };
+    let mut cache = load_persistent_cli_cache().unwrap_or_default();
+    f(&mut cache);
+    cache.saved_at_ms = chrono::Utc::now().timestamp_millis();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(&cache) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn version_cache() -> &'static Mutex<VersionCacheMap> {
+    VERSION_CACHE.get_or_init(|| {
+        let initial = load_persistent_cli_cache()
+            .map(|c| c.version_cache)
+            .unwrap_or_default();
+        Mutex::new(initial)
+    })
+}
+
+pub fn clear_cli_version_cache() {
+    if let Ok(mut guard) = version_cache().lock() {
+        guard.clear();
+    }
+}
+
+pub fn load_cached_cli_scan(session_counts: &HashMap<CliSource, usize>) -> Option<CliScanResult> {
+    let cache = load_persistent_cli_cache()?;
+    if cache.last_scan.is_empty() {
+        return None;
+    }
+    let age_ms = chrono::Utc::now()
+        .timestamp_millis()
+        .saturating_sub(cache.saved_at_ms);
+    if age_ms > DISK_SCAN_CACHE_MAX_AGE_MS {
+        return None;
+    }
+    let mut clis = cache.last_scan;
+    for cli in &mut clis {
+        if cli.installed {
+            let exists = cli
+                .binary_path
+                .as_deref()
+                .is_some_and(|p| Path::new(p).is_file());
+            if !exists {
+                return None;
+            }
+        }
+        cli.session_count = cli
+            .source
+            .and_then(|s| session_counts.get(&s).copied())
+            .unwrap_or(0);
+    }
+    Some(CliScanResult {
+        clis,
+        scanned_at: cache.saved_at_ms,
+    })
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -31,6 +130,7 @@ const FISH_PATH_CMD: &str =
     "printf '\\n__CLIORBIT_PATH_START__%s__CLIORBIT_PATH_END__\\n' (string join : $PATH)";
 
 pub async fn invalidate_path_cache() {
+    PATH_FORCE_REPROBE.store(true, Ordering::Relaxed);
     let lock = PATH_CACHE.get_or_init(|| RwLock::new(None));
     *lock.write().await = None;
 }
@@ -378,7 +478,226 @@ fn read_windows_registry_paths() -> Vec<PathBuf> {
     out
 }
 
-/// Resolve a comprehensive PATH suitable for GUI apps (cached in memory with TTL).
+#[cfg(not(windows))]
+fn collect_static_search_paths() -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_path = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            paths.push(p);
+        }
+    };
+
+    if let Some(env_path) = std::env::var_os("PATH") {
+        for segment in std::env::split_paths(&env_path) {
+            push_path(segment);
+        }
+    }
+
+    if let Some(val) = std::env::var_os("PNPM_HOME").filter(|v| !v.is_empty()) {
+        push_path(PathBuf::from(val));
+    }
+    for (var, rel) in [
+        ("VOLTA_HOME", "bin"),
+        ("BUN_INSTALL", "bin"),
+        ("CARGO_HOME", "bin"),
+        ("NPM_CONFIG_PREFIX", "bin"),
+    ] {
+        if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            push_path(PathBuf::from(val).join(rel));
+        }
+    }
+    if let Some(nvm_dir) = std::env::var_os("NVM_DIR").filter(|v| !v.is_empty()) {
+        for dir in collect_versioned_bin_dirs(&PathBuf::from(nvm_dir).join("versions/node"), "bin") {
+            push_path(dir);
+        }
+    }
+    if let Some(fnm_dir) = std::env::var_os("FNM_DIR").filter(|v| !v.is_empty()) {
+        let fnm_path = PathBuf::from(fnm_dir);
+        push_path(fnm_path.join("aliases/default/bin"));
+        for dir in collect_versioned_bin_dirs(&fnm_path.join("node-versions"), "installation/bin") {
+            push_path(dir);
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".local/bin",
+            ".claude/local",
+            ".claude/local/node_modules/.bin",
+            ".cargo/bin",
+            "Library/pnpm",
+            ".local/share/pnpm",
+            ".npm-global/bin",
+            ".npm-packages/bin",
+            ".npm/bin",
+            ".yarn/bin",
+            ".config/yarn/global/node_modules/.bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".local/share/mise/shims",
+            ".local/share/rtx/shims",
+            ".asdf/shims",
+            ".nodenv/shims",
+            ".pyenv/shims",
+            "n/bin",
+            "go/bin",
+            "miniconda3/bin",
+            "anaconda3/bin",
+            "miniforge3/bin",
+            ".antigravity/antigravity/bin",
+        ] {
+            push_path(home.join(rel));
+        }
+
+        for fnm_rel in [
+            "Library/Application Support/fnm",
+            ".local/share/fnm",
+            ".fnm",
+        ] {
+            let fnm_root = home.join(fnm_rel);
+            push_path(fnm_root.join("aliases/default/bin"));
+            for dir in collect_versioned_bin_dirs(&fnm_root.join("node-versions"), "installation/bin") {
+                push_path(dir);
+            }
+        }
+
+        for dir in collect_versioned_bin_dirs(&home.join(".nvm/versions/node"), "bin") {
+            push_path(dir);
+        }
+    }
+
+    for common in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"] {
+        push_path(PathBuf::from(common));
+    }
+    for dir in collect_versioned_bin_dirs(Path::new("/usr/local/n/versions/node"), "bin") {
+        push_path(dir);
+    }
+    for sys in [
+        "/Applications/Antigravity.app/Contents/Resources/app/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
+        push_path(PathBuf::from(sys));
+    }
+
+    paths
+}
+
+#[cfg(windows)]
+fn collect_static_search_paths() -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let mut push_path = |p: PathBuf| {
+        if !p.as_os_str().is_empty() {
+            let key = p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            if !key.is_empty() && seen.insert(key) {
+                paths.push(p);
+            }
+        }
+    };
+
+    if let Some(env_path) = std::env::var_os("PATH") {
+        for segment in std::env::split_paths(&env_path) {
+            push_path(segment);
+        }
+    }
+
+    for segment in read_windows_registry_paths() {
+        push_path(segment);
+    }
+
+    for var in ["PNPM_HOME", "NPM_CONFIG_PREFIX", "NVM_SYMLINK"] {
+        if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            push_path(PathBuf::from(val));
+        }
+    }
+    for (var, rel) in [
+        ("VOLTA_HOME", "bin"),
+        ("BUN_INSTALL", "bin"),
+        ("CARGO_HOME", "bin"),
+    ] {
+        if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            push_path(PathBuf::from(val).join(rel));
+        }
+    }
+    if let Some(nvm_home) = std::env::var_os("NVM_HOME").filter(|v| !v.is_empty()) {
+        for dir in collect_versioned_bin_dirs(&PathBuf::from(nvm_home), "") {
+            push_path(dir);
+        }
+    }
+    if let Some(fnm_dir) = std::env::var_os("FNM_DIR").filter(|v| !v.is_empty()) {
+        let fnm_path = PathBuf::from(fnm_dir);
+        push_path(fnm_path.join("aliases").join("default"));
+        for dir in collect_versioned_bin_dirs(&fnm_path.join("node-versions"), "installation") {
+            push_path(dir);
+        }
+    }
+
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        let ad = PathBuf::from(appdata);
+        push_path(ad.join("npm"));
+        push_path(ad.join("fnm").join("aliases").join("default"));
+    }
+    if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let lad = PathBuf::from(local_appdata);
+        push_path(lad.join("pnpm"));
+        push_path(lad.join("Microsoft").join("WinGet").join("Links"));
+        push_path(lad.join("Programs").join("Antigravity").join("resources").join("app").join("bin"));
+        push_path(lad.join("Programs").join("Antigravity").join("bin"));
+        push_path(lad.join("Programs").join("Git").join("cmd"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            r".local\bin",
+            r".claude\local",
+            r".claude\local\node_modules\.bin",
+            r".cargo\bin",
+            r".bun\bin",
+            r".volta\bin",
+            r"scoop\shims",
+        ] {
+            push_path(home.join(rel));
+        }
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+        let pf_path = PathBuf::from(pf);
+        push_path(pf_path.join("nodejs"));
+        push_path(pf_path.join("Git").join("cmd"));
+    }
+
+    paths
+}
+
+fn merge_paths_dedup(primary: Vec<PathBuf>, secondary: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(primary.len() + secondary.len());
+    #[cfg(windows)]
+    let mut seen: HashSet<String> = HashSet::new();
+    #[cfg(not(windows))]
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    for p in primary.into_iter().chain(secondary.into_iter()) {
+        if p.as_os_str().is_empty() {
+            continue;
+        }
+        #[cfg(windows)]
+        let inserted = {
+            let key = p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            !key.is_empty() && seen.insert(key)
+        };
+        #[cfg(not(windows))]
+        let inserted = seen.insert(p.clone());
+        if inserted {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Resolve a comprehensive PATH suitable for GUI apps (cached in memory + disk with TTL).
 pub async fn resolve_login_path() -> Vec<PathBuf> {
     let lock = PATH_CACHE.get_or_init(|| RwLock::new(None));
     {
@@ -390,18 +709,30 @@ pub async fn resolve_login_path() -> Vec<PathBuf> {
         }
     }
 
+    let force_reprobe = PATH_FORCE_REPROBE.swap(false, Ordering::Relaxed);
+    if !force_reprobe {
+        if let Some(cache) = load_persistent_cli_cache() {
+            let age_ms = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(cache.saved_at_ms);
+            if !cache.shell_paths.is_empty() && age_ms <= DISK_PATH_CACHE_MAX_AGE_MS {
+                let shell_dirs: Vec<PathBuf> = cache
+                    .shell_paths
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect();
+                let merged = merge_paths_dedup(shell_dirs, collect_static_search_paths());
+                *lock.write().await = Some((Instant::now(), PATH_CACHE_TTL, merged.clone()));
+                return merged;
+            }
+        }
+    }
+
     #[cfg(not(windows))]
     let (paths, ttl) = {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let static_paths = collect_static_search_paths();
 
-        let mut push_path = |p: PathBuf| {
-            if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
-                paths.push(p);
-            }
-        };
-
-        // 1. Probe user's interactive & login shell PATH concurrently (captures ~/.zshrc, ~/.zprofile, etc.)
+        // 1. Fast non-interactive login shell probe first (avoids heavy interactive .zshrc startup).
         let primary_shell = std::env::var("SHELL")
             .ok()
             .map(|s| s.trim().to_string())
@@ -419,245 +750,71 @@ pub async fn resolve_login_path() -> Vec<PathBuf> {
             .and_then(|s| s.to_str())
             .unwrap_or("");
 
-        let (interactive_paths, login_paths) = match shell_family {
-            "zsh" => {
-                tokio::join!(
-                    probe_shell_path(&primary_shell, &["-l", "-i", "-c", POSIX_PATH_CMD], Duration::from_secs(5)),
-                    probe_shell_path(&primary_shell, &["-l", "-c", POSIX_PATH_CMD], Duration::from_secs(3)),
-                )
-            }
-            "bash" => {
-                tokio::join!(
-                    probe_shell_path(&primary_shell, &["-i", "-c", POSIX_PATH_CMD], Duration::from_secs(4)),
-                    probe_shell_path(&primary_shell, &["-l", "-c", POSIX_PATH_CMD], Duration::from_secs(3)),
-                )
-            }
-            "fish" => {
-                tokio::join!(
-                    probe_shell_path(&primary_shell, &["-l", "-i", "-c", FISH_PATH_CMD], Duration::from_secs(4)),
-                    probe_shell_path(&primary_shell, &["-l", "-c", FISH_PATH_CMD], Duration::from_secs(3)),
-                )
-            }
-            _ => (
-                Vec::new(),
-                probe_shell_path(&primary_shell, &["-l", "-c", POSIX_PATH_CMD], Duration::from_secs(3)).await,
-            ),
+        let login_cmd = if shell_family == "fish" {
+            FISH_PATH_CMD
+        } else {
+            POSIX_PATH_CMD
         };
 
-        let mut shell_probe_ok = !interactive_paths.is_empty() || !login_paths.is_empty();
-        for p in interactive_paths {
-            push_path(p);
-        }
-        for p in login_paths {
-            push_path(p);
+        let mut shell_paths =
+            probe_shell_path(&primary_shell, &["-l", "-c", login_cmd], Duration::from_millis(1500))
+                .await;
+        let mut shell_probe_ok = !shell_paths.is_empty();
+
+        let fast_merged = merge_paths_dedup(shell_paths.clone(), static_paths.clone());
+        let all_core_found = ["agy", "claude", "codex"]
+            .iter()
+            .all(|bin| resolve_executable(bin, &fast_merged).is_some());
+
+        // 2. Only spawn the slower interactive shell when login probe failed or a core CLI is missing.
+        if !shell_probe_ok || !all_core_found {
+            let interactive_args: &[&str] = match shell_family {
+                "bash" => &["-i", "-c", POSIX_PATH_CMD],
+                "fish" => &["-l", "-i", "-c", FISH_PATH_CMD],
+                _ => &["-l", "-i", "-c", POSIX_PATH_CMD],
+            };
+            let interactive_paths =
+                probe_shell_path(&primary_shell, interactive_args, Duration::from_millis(2500))
+                    .await;
+            if !interactive_paths.is_empty() {
+                shell_probe_ok = true;
+                shell_paths = merge_paths_dedup(interactive_paths, shell_paths);
+            }
         }
 
         if !shell_probe_ok && primary_shell != "/bin/zsh" && Path::new("/bin/zsh").is_file() {
             let fallback_zsh =
-                probe_shell_path("/bin/zsh", &["-l", "-c", POSIX_PATH_CMD], Duration::from_secs(3)).await;
+                probe_shell_path("/bin/zsh", &["-l", "-c", POSIX_PATH_CMD], Duration::from_millis(1500))
+                    .await;
             if !fallback_zsh.is_empty() {
                 shell_probe_ok = true;
-                for p in fallback_zsh {
-                    push_path(p);
-                }
+                shell_paths = merge_paths_dedup(fallback_zsh, shell_paths);
             }
         }
 
-        // 2. Include current process PATH
-        if let Some(env_path) = std::env::var_os("PATH") {
-            for segment in std::env::split_paths(&env_path) {
-                push_path(segment);
-            }
+        if shell_probe_ok && !shell_paths.is_empty() {
+            let saved_shell_paths: Vec<String> = shell_paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            update_persistent_cli_cache(|c| {
+                c.shell_paths = saved_shell_paths;
+            });
         }
 
-        // 3. Env-var-configured package manager / runtime directories
-        if let Some(val) = std::env::var_os("PNPM_HOME").filter(|v| !v.is_empty()) {
-            push_path(PathBuf::from(val));
-        }
-        for (var, rel) in [
-            ("VOLTA_HOME", "bin"),
-            ("BUN_INSTALL", "bin"),
-            ("CARGO_HOME", "bin"),
-            ("NPM_CONFIG_PREFIX", "bin"),
-        ] {
-            if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                push_path(PathBuf::from(val).join(rel));
-            }
-        }
-        if let Some(nvm_dir) = std::env::var_os("NVM_DIR").filter(|v| !v.is_empty()) {
-            for dir in collect_versioned_bin_dirs(&PathBuf::from(nvm_dir).join("versions/node"), "bin") {
-                push_path(dir);
-            }
-        }
-        if let Some(fnm_dir) = std::env::var_os("FNM_DIR").filter(|v| !v.is_empty()) {
-            let fnm_path = PathBuf::from(fnm_dir);
-            push_path(fnm_path.join("aliases/default/bin"));
-            for dir in collect_versioned_bin_dirs(&fnm_path.join("node-versions"), "installation/bin") {
-                push_path(dir);
-            }
-        }
-
-        // 4. Common macOS binary directories (local, claude, pnpm, cargo, npm, yarn, bun, volta, mise, fnm, nvm, etc.)
-        if let Some(home) = dirs::home_dir() {
-            for rel in [
-                ".local/bin",
-                ".claude/local",
-                ".claude/local/node_modules/.bin",
-                ".cargo/bin",
-                "Library/pnpm",
-                ".local/share/pnpm",
-                ".npm-global/bin",
-                ".npm-packages/bin",
-                ".npm/bin",
-                ".yarn/bin",
-                ".config/yarn/global/node_modules/.bin",
-                ".bun/bin",
-                ".volta/bin",
-                ".local/share/mise/shims",
-                ".local/share/rtx/shims",
-                ".asdf/shims",
-                ".nodenv/shims",
-                ".pyenv/shims",
-                "n/bin",
-                "go/bin",
-                "miniconda3/bin",
-                "anaconda3/bin",
-                "miniforge3/bin",
-                ".antigravity/antigravity/bin",
-            ] {
-                push_path(home.join(rel));
-            }
-
-            for fnm_rel in [
-                "Library/Application Support/fnm",
-                ".local/share/fnm",
-                ".fnm",
-            ] {
-                let fnm_root = home.join(fnm_rel);
-                push_path(fnm_root.join("aliases/default/bin"));
-                for dir in collect_versioned_bin_dirs(&fnm_root.join("node-versions"), "installation/bin")
-                {
-                    push_path(dir);
-                }
-            }
-
-            for dir in collect_versioned_bin_dirs(&home.join(".nvm/versions/node"), "bin") {
-                push_path(dir);
-            }
-        }
-
-        for common in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"] {
-            push_path(PathBuf::from(common));
-        }
-        for dir in collect_versioned_bin_dirs(Path::new("/usr/local/n/versions/node"), "bin") {
-            push_path(dir);
-        }
-        for sys in [
-            "/Applications/Antigravity.app/Contents/Resources/app/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ] {
-            push_path(PathBuf::from(sys));
-        }
-
+        let merged = merge_paths_dedup(shell_paths, static_paths);
         let ttl = if shell_probe_ok {
             PATH_CACHE_TTL
         } else {
             PATH_CACHE_FALLBACK_TTL
         };
-        (paths, ttl)
+        (merged, ttl)
     };
 
     #[cfg(windows)]
     let (paths, ttl) = {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-
-        let mut push_path = |p: PathBuf| {
-            if !p.as_os_str().is_empty() {
-                let key = p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-                if !key.is_empty() && seen.insert(key) {
-                    paths.push(p);
-                }
-            }
-        };
-
-        // 1. Current process PATH
-        if let Some(env_path) = std::env::var_os("PATH") {
-            for segment in std::env::split_paths(&env_path) {
-                push_path(segment);
-            }
-        }
-
-        // 2. Registry user & system PATH (captures newly installed CLIs without rebooting Explorer)
-        for segment in read_windows_registry_paths() {
-            push_path(segment);
-        }
-
-        // 3. Env-var-configured package manager / runtime directories
-        for var in ["PNPM_HOME", "NPM_CONFIG_PREFIX", "NVM_SYMLINK"] {
-            if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                push_path(PathBuf::from(val));
-            }
-        }
-        for (var, rel) in [
-            ("VOLTA_HOME", "bin"),
-            ("BUN_INSTALL", "bin"),
-            ("CARGO_HOME", "bin"),
-        ] {
-            if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                push_path(PathBuf::from(val).join(rel));
-            }
-        }
-        if let Some(nvm_home) = std::env::var_os("NVM_HOME").filter(|v| !v.is_empty()) {
-            for dir in collect_versioned_bin_dirs(&PathBuf::from(nvm_home), "") {
-                push_path(dir);
-            }
-        }
-        if let Some(fnm_dir) = std::env::var_os("FNM_DIR").filter(|v| !v.is_empty()) {
-            let fnm_path = PathBuf::from(fnm_dir);
-            push_path(fnm_path.join("aliases").join("default"));
-            for dir in collect_versioned_bin_dirs(&fnm_path.join("node-versions"), "installation") {
-                push_path(dir);
-            }
-        }
-
-        // 4. Common Windows binary directories
-        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            let ad = PathBuf::from(appdata);
-            push_path(ad.join("npm"));
-            push_path(ad.join("fnm").join("aliases").join("default"));
-        }
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-            let lad = PathBuf::from(local_appdata);
-            push_path(lad.join("pnpm"));
-            push_path(lad.join("Microsoft").join("WinGet").join("Links"));
-            push_path(lad.join("Programs").join("Antigravity").join("resources").join("app").join("bin"));
-            push_path(lad.join("Programs").join("Antigravity").join("bin"));
-            push_path(lad.join("Programs").join("Git").join("cmd"));
-        }
-        if let Some(home) = dirs::home_dir() {
-            for rel in [
-                r".local\bin",
-                r".claude\local",
-                r".claude\local\node_modules\.bin",
-                r".cargo\bin",
-                r".bun\bin",
-                r".volta\bin",
-                r"scoop\shims",
-            ] {
-                push_path(home.join(rel));
-            }
-        }
-        if let Some(pf) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
-            let pf_path = PathBuf::from(pf);
-            push_path(pf_path.join("nodejs"));
-            push_path(pf_path.join("Git").join("cmd"));
-        }
-
-        (paths, PATH_CACHE_TTL)
+        let merged = collect_static_search_paths();
+        (merged, PATH_CACHE_TTL)
     };
 
     *lock.write().await = Some((Instant::now(), ttl, paths.clone()));
@@ -915,7 +1072,7 @@ pub fn prepare_cli_command(bin_path: &Path, search_paths: &[PathBuf]) -> (PathBu
     (bin_path.to_path_buf(), Vec::new())
 }
 
-/// Find binary path and query `<binary> --version` asynchronously with timeout.
+/// Find binary path and query `<binary> --version` asynchronously with timeout (cached by path + mtime + size).
 pub async fn detect_cli_binary(
     binary_name: &str,
     search_paths: &[PathBuf],
@@ -925,6 +1082,17 @@ pub async fn detect_cli_binary(
     };
 
     let path_str = bin_path.to_string_lossy().to_string();
+    let stat = crate::adapter::file_stat(&bin_path).ok();
+
+    if let Some((mtime, size)) = stat {
+        if let Ok(guard) = version_cache().lock() {
+            if let Some((c_mtime, c_size, c_ver)) = guard.get(&path_str) {
+                if *c_mtime == mtime && *c_size == size && c_ver.is_some() {
+                    return (Some(path_str), c_ver.clone());
+                }
+            }
+        }
+    }
 
     // Put the binary's parent directory first so node-based CLIs (like codex/claude)
     // always resolve their sibling `node` runtime ahead of other versions.
@@ -961,6 +1129,12 @@ pub async fn detect_cli_binary(
         }
         _ => None,
     };
+
+    if let Some((mtime, size)) = stat {
+        if let Ok(mut guard) = version_cache().lock() {
+            guard.insert(path_str.clone(), (mtime, size, version.clone()));
+        }
+    }
 
     (Some(path_str), version)
 }
@@ -1033,6 +1207,16 @@ pub async fn discover_all_clis(session_counts: &HashMap<CliSource, usize>) -> Cl
             .cmp(&a.session_supported)
             .then_with(|| b.installed.cmp(&a.installed))
             .then_with(|| a.display_name.cmp(&b.display_name))
+    });
+
+    let ver_snapshot = version_cache()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let clis_snapshot = clis.clone();
+    update_persistent_cli_cache(|c| {
+        c.version_cache = ver_snapshot;
+        c.last_scan = clis_snapshot;
     });
 
     CliScanResult {

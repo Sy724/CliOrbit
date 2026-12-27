@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api, formatTokens, formatUsd, SOURCE_META } from "../api";
 import { applyAppearance, loadSettings } from "../settings";
+import { isWindows } from "../utils/platform";
 import type { TokenStatsReport } from "../types";
 
 interface TrayDataPayload {
@@ -58,7 +59,9 @@ export function TrayPopover() {
       "tray-data-updated",
       (ev) => {
         setRunningCount(ev.payload.runningCount);
-        void refresh();
+        if (!document.hidden) {
+          void refresh();
+        }
       }
     );
 
@@ -131,10 +134,8 @@ export function TrayPopover() {
     todayStats?.bySource.filter((s) => s.totalTokens > 0).slice(0, 3) ?? [];
 
   return (
-    <div
-      ref={cardRef}
-      className="tray-popover-card w-full overflow-hidden rounded-[16px] p-3 text-zinc-100 select-none"
-    >
+    <div ref={cardRef} className={isWindows ? "p-1.5" : ""}>
+      <div className="tray-popover-card w-full overflow-hidden rounded-[16px] p-3 text-zinc-100 select-none">
       {/* Header */}
       <div className="tray-popover-divider flex items-center justify-between gap-2 border-b pb-2.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -145,13 +146,13 @@ export function TrayPopover() {
             <div className="truncate text-[13px] font-semibold leading-tight text-zinc-100">
               CliOrbit
             </div>
-            <div className="mt-0.5 truncate text-[10.5px] leading-tight text-zinc-400">
+            <div className="mt-0.5 truncate text-[11px] leading-tight text-zinc-400">
               {isEn ? "Local AI CLI Hub" : "本地 AI CLI 统一中枢"}
             </div>
           </div>
         </div>
         <span
-          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium leading-none ${
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none ${
             runningCount > 0
               ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-400"
               : "tray-popover-chip text-zinc-300"
@@ -176,7 +177,7 @@ export function TrayPopover() {
         onClick={() => handleAction("analytics-today")}
         className="tray-popover-surface mt-2.5 block w-full rounded-xl p-2.5 text-left transition"
       >
-        <div className="flex items-center justify-between text-[11px] leading-none text-zinc-400">
+        <div className="flex items-center justify-between text-[11.5px] leading-none text-zinc-400">
           <span className="inline-flex items-center gap-1 font-medium">
             <BarChart3 className="h-3 w-3 text-indigo-400" />
             {isEn ? "Today's Usage" : "今日消耗"}
@@ -191,14 +192,14 @@ export function TrayPopover() {
             <span className="font-mono text-[20px] font-semibold leading-none tracking-tight text-zinc-100 tabular-nums">
               {loading ? "—" : formatTokens(todayTokens)}
             </span>
-            <span className="text-[11px] leading-none text-zinc-400">tok</span>
+            <span className="text-[11.5px] leading-none text-zinc-400">tok</span>
           </div>
           <span className="font-mono text-[13px] font-semibold leading-none text-emerald-400 tabular-nums">
             {loading ? "—" : formatUsd(todayCost)}
           </span>
         </div>
 
-        <div className="tray-popover-divider mt-2 flex items-center justify-between border-t pt-2 text-[11px] leading-none text-zinc-400">
+        <div className="tray-popover-divider mt-2 flex items-center justify-between border-t pt-2 text-[11.5px] leading-none text-zinc-400">
           <span>{isEn ? "Last 7 days" : "近 7 天"}</span>
           <span className="font-mono text-zinc-300 tabular-nums">
             {loading
@@ -221,13 +222,13 @@ export function TrayPopover() {
                   key={s.source}
                   className="tray-popover-chip flex min-w-0 flex-col rounded-lg px-2 py-1.5"
                 >
-                  <div className="flex items-center gap-1 text-[9.5px] font-medium leading-none text-zinc-400">
+                  <div className="flex items-center gap-1 text-[10.5px] font-medium leading-none text-zinc-400">
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                     />
                     <span className="truncate">{meta.short}</span>
                   </div>
-                  <div className="mt-1 truncate font-mono text-[11px] font-medium leading-none text-zinc-100 tabular-nums">
+                  <div className="mt-1 truncate font-mono text-[11.5px] font-medium leading-none text-zinc-100 tabular-nums">
                     {formatTokens(s.totalTokens)}
                   </div>
                 </div>
@@ -273,6 +274,7 @@ export function TrayPopover() {
             {isEn ? "Quit CliOrbit" : "退出 CliOrbit"}
           </span>
         </button>
+      </div>
       </div>
     </div>
   );

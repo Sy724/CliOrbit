@@ -36,8 +36,6 @@ pub struct TrayDataPayload {
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let _ = ensure_popover_window(app);
-
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .show_menu_on_left_click(false)
         .tooltip("CliOrbit")
@@ -93,16 +91,20 @@ pub fn update_tray_status(
         let _ = tray.set_tooltip(Some(tip));
     }
 
-    let _ = app.emit_to(
-        POPOVER_LABEL,
-        "tray-data-updated",
-        TrayDataPayload {
-            running_count,
-            today_tokens,
-            today_cost_usd,
-            locale: locale.to_string(),
-        },
-    );
+    if let Some(pop) = app.get_webview_window(POPOVER_LABEL) {
+        if pop.is_visible().unwrap_or(false) {
+            let _ = app.emit_to(
+                POPOVER_LABEL,
+                "tray-data-updated",
+                TrayDataPayload {
+                    running_count,
+                    today_tokens,
+                    today_cost_usd,
+                    locale: locale.to_string(),
+                },
+            );
+        }
+    }
 }
 
 pub fn handle_tray_action(app: &AppHandle, action: &str) {
@@ -138,7 +140,7 @@ pub fn hide_popover(app: &AppHandle) {
 }
 
 pub fn resize_popover(app: &AppHandle, height: f64) {
-    let clamped = height.clamp(180.0, 480.0);
+    let clamped = height.clamp(180.0, 500.0);
     if let Some(win) = app.get_webview_window(POPOVER_LABEL) {
         let _ = win.set_size(LogicalSize::new(POPOVER_WIDTH, clamped));
         if let Ok(guard) = LAST_TRAY_RECT.lock() {
@@ -177,7 +179,7 @@ fn ensure_popover_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow>
         #[cfg(target_os = "windows")]
         {
             WindowEffectsConfig {
-                effects: vec![Effect::Acrylic],
+                effects: vec![],
                 state: None,
                 radius: None,
                 color: None,
@@ -257,7 +259,7 @@ fn toggle_popover(app: &AppHandle, rect: Rect) {
 
     let running_count = app
         .try_state::<crate::AppState>()
-        .map(|s| s.chat_manager.active_count())
+        .map(|s| s.chat_manager.active_count() + s.workflow_manager.active_count())
         .unwrap_or(0);
     let _ = app.emit_to(
         POPOVER_LABEL,

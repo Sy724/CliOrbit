@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FileCode2,
   FileDiff,
@@ -13,13 +13,18 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { handleTitlebarMouseDown } from "../windowDrag";
+import { titlebarDragProps } from "../windowDrag";
 import { ResizeHandle } from "./ResizeHandle";
 import { SummaryCard } from "./SummaryCard";
 import { Tooltip } from "./Tooltip";
-import { ChangesTabView } from "./ChangesTabView";
-import { FilePreviewTabView } from "./FilePreviewTabView";
 import type { FilePreviewTarget } from "./MarkdownRenderer";
+
+const ChangesTabView = lazy(() =>
+  import("./ChangesTabView").then((m) => ({ default: m.ChangesTabView }))
+);
+const FilePreviewTabView = lazy(() =>
+  import("./FilePreviewTabView").then((m) => ({ default: m.FilePreviewTabView }))
+);
 import type { SessionTerminalStats } from "./TerminalPanel";
 import type { ConversationTurn } from "../turnChanges";
 import type {
@@ -45,6 +50,7 @@ interface WorkspaceTabDrawerProps {
   maxWidth: number;
   drawerWidth: number;
   drawerPreviewWidth: number;
+  previewFontSize?: number;
   terminalHost: ReactNode;
   onToggleSummary: () => void;
   onToggleTabs: () => void;
@@ -78,6 +84,7 @@ export function WorkspaceTabDrawer({
   maxWidth,
   drawerWidth,
   drawerPreviewWidth,
+  previewFontSize = 13,
   terminalHost,
   onToggleSummary,
   onToggleTabs,
@@ -226,8 +233,7 @@ export function WorkspaceTabDrawer({
           className="drawer-pane flex h-full min-w-0 shrink-0 flex-col border-l border-zinc-800/80"
         >
           <div
-            data-tauri-drag-region
-            onMouseDown={handleTitlebarMouseDown}
+            {...titlebarDragProps}
             className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3.5"
           >
             <span className="text-xs font-semibold text-zinc-200">
@@ -306,11 +312,10 @@ export function WorkspaceTabDrawer({
       >
         {/* Browser-style tab bar */}
         <div
-          data-tauri-drag-region
-          onMouseDown={handleTitlebarMouseDown}
+          {...titlebarDragProps}
           className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-2.5 select-none"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((item) => {
               const isActive = activeTab?.id === item.id;
               const isEditing =
@@ -457,7 +462,7 @@ export function WorkspaceTabDrawer({
                     className="h-10 w-full rounded-full border border-zinc-700/70 bg-zinc-900/75 pl-10 pr-4 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30"
                   />
                   {launcherQuery.trim().length > 0 && launcherFiles.length > 0 && (
-                    <div className="absolute right-0 left-0 top-full z-20 mt-2 max-h-60 space-y-0.5 overflow-y-auto rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl backdrop-blur-md">
+                    <div className="popover-surface absolute right-0 left-0 top-full z-20 mt-2 max-h-60 space-y-0.5 overflow-y-auto rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl">
                       {launcherFiles.map((item) => (
                         <button
                           key={item.fullPath}
@@ -535,31 +540,48 @@ export function WorkspaceTabDrawer({
           )}
 
           {activeTab?.kind === "changes" && (
-            <ChangesTabView
-              workspacePath={workspacePath}
-              inferredProjectRoot={inferredProjectRoot}
-              gitInfo={gitInfo}
-              loadingGit={loadingGit}
-              turns={turns}
-              onRefreshGit={onRefreshGit}
-              onOpenFile={onOpenNewFileTab}
-              onNotify={onNotify}
-            />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+                  {t("common.loading")}
+                </div>
+              }
+            >
+              <ChangesTabView
+                workspacePath={workspacePath}
+                inferredProjectRoot={inferredProjectRoot}
+                gitInfo={gitInfo}
+                loadingGit={loadingGit}
+                turns={turns}
+                onRefreshGit={onRefreshGit}
+                onOpenFile={onOpenNewFileTab}
+                onNotify={onNotify}
+              />
+            </Suspense>
           )}
 
           {activeTab?.kind === "file" && (
-            <FilePreviewTabView
-              key={`file-tab-${activeTab.id}`}
-              filePath={activeTab.filePath}
-              lineStart={activeTab.lineStart}
-              lineEnd={activeTab.lineEnd}
-              workspacePath={effectiveRoot}
-              gitInfo={gitInfo}
-              onSelectFileInTab={(target) => onUpdateFileTab(activeTab.id, target)}
-              onOpenChangesTab={onOpenChangesTab}
-              onRefreshGit={onRefreshGit}
-              onNotify={onNotify}
-            />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+                  {t("common.loading")}
+                </div>
+              }
+            >
+              <FilePreviewTabView
+                key={`file-tab-${activeTab.id}`}
+                filePath={activeTab.filePath}
+                lineStart={activeTab.lineStart}
+                lineEnd={activeTab.lineEnd}
+                workspacePath={effectiveRoot}
+                gitInfo={gitInfo}
+                previewFontSize={previewFontSize}
+                onSelectFileInTab={(target) => onUpdateFileTab(activeTab.id, target)}
+                onOpenChangesTab={onOpenChangesTab}
+                onRefreshGit={onRefreshGit}
+                onNotify={onNotify}
+              />
+            </Suspense>
           )}
 
           {/* Persistently mounted terminal PTY host (hidden when another tab kind is active) */}

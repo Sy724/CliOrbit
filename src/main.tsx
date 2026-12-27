@@ -1,13 +1,19 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
-import { TrayPopover } from "./components/TrayPopover";
 import { loadSettings, resolveEffectiveTheme } from "./settings";
 import { isMac, isWindows } from "./utils/platform";
 import "./index.css";
 
 const isTrayPopover =
   new URLSearchParams(window.location.search).get("view") === "tray";
+
+const RootView = isTrayPopover
+  ? React.lazy(() =>
+      import("./components/TrayPopover").then((m) => ({
+        default: m.TrayPopover,
+      }))
+    )
+  : React.lazy(() => import("./App"));
 
 document.documentElement.setAttribute(
   "data-platform",
@@ -34,6 +40,8 @@ if (isTrayPopover) {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {isTrayPopover ? <TrayPopover /> : <App />}
+    <React.Suspense fallback={null}>
+      <RootView />
+    </React.Suspense>
   </React.StrictMode>
 );

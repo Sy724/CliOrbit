@@ -14,6 +14,7 @@ export default defineConfig({
           charts: ["recharts"],
           highlight: ["highlight.js"],
           markdown: ["react-markdown", "remark-gfm"],
+          terminal: ["@xterm/xterm", "@xterm/addon-fit"],
         },
       },
     },

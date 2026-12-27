@@ -16,13 +16,14 @@ import {
   Settings,
   Sparkles,
   Terminal,
+  Workflow,
   X,
 } from "lucide-react";
 import { SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
 import { normalizeWorkspacePath } from "../utils/path";
 import { Tooltip } from "./Tooltip";
-import { handleTitlebarMouseDown } from "../windowDrag";
+import { titlebarDragProps } from "../windowDrag";
 import type {
   CliSource,
   DetectedCli,
@@ -31,7 +32,7 @@ import type {
   WorkspaceStat,
 } from "../types";
 
-export type ActiveTab = "sessions" | "analytics";
+export type ActiveTab = "sessions" | "workflows" | "analytics";
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -49,6 +50,8 @@ interface SidebarProps {
   workspaceActivityByPath: Record<string, WorkspaceActivity>;
   syncing: boolean;
   runningCount: number;
+  activeWorkflowCount?: number;
+  waitingWorkflowCount?: number;
   totalSessions: number;
   updateAvailableCount: number;
   updateStage: UpdateStage;
@@ -83,6 +86,8 @@ export function Sidebar({
   runningTerminalCount,
   workspaceActivityByPath,
   runningCount,
+  activeWorkflowCount = 0,
+  waitingWorkflowCount = 0,
   totalSessions,
   updateAvailableCount,
   updateStage,
@@ -116,9 +121,8 @@ export function Sidebar({
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/90 select-none">
       {/* macOS titlebar drag region: keep left area completely clear for traffic lights */}
       <div
-        data-tauri-drag-region
-        onMouseDown={handleTitlebarMouseDown}
-        className="flex h-12 shrink-0 items-center gap-2 pl-(--inset-traffic) pr-2.5"
+        {...titlebarDragProps}
+        className="flex h-12 shrink-0 items-center gap-2 pl-[max(var(--inset-traffic),12px)] pr-3"
       >
         <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] bg-gradient-to-b from-indigo-400 to-indigo-500 text-white shadow-sm">
           <Orbit className="h-3.5 w-3.5" />
@@ -149,7 +153,7 @@ export function Sidebar({
       </div>
 
       {/* Primary Action & View Switcher */}
-      <div className="space-y-3 border-b border-zinc-800/60 px-3 pb-3 pt-1">
+      <div className="space-y-2.5 border-b border-zinc-800/60 px-3 pt-2 pb-3">
         <button
           onClick={onOpenNewChat}
           className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-500 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400"
@@ -158,50 +162,55 @@ export function Sidebar({
           {t("sidebar.newChat")}
         </button>
 
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-900/90 p-1">
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-900/90 p-1">
           <button
             onClick={() => onChangeTab("sessions")}
-            className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
               activeTab === "sessions"
                 ? "bg-zinc-800 text-zinc-100 shadow-xs"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <MessageSquareText className="h-3.5 w-3.5" />
-            {t("sidebar.tabSessions")}
+            <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t("sidebar.tabSessions")}</span>
+          </button>
+          <button
+            onClick={() => onChangeTab("workflows")}
+            className={`relative flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
+              activeTab === "workflows"
+                ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Workflow className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t("sidebar.tabWorkflows")}</span>
+            {(activeWorkflowCount > 0 || waitingWorkflowCount > 0) && (
+              <span
+                className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                  waitingWorkflowCount > 0
+                    ? "bg-amber-400"
+                    : "animate-pulse bg-indigo-400"
+                }`}
+              />
+            )}
           </button>
           <button
             onClick={() => onChangeTab("analytics")}
-            className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition ${
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
               activeTab === "analytics"
                 ? "bg-zinc-800 text-zinc-100 shadow-xs"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <BarChart3 className="h-3.5 w-3.5" />
-            {t("sidebar.tabAnalytics")}
+            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t("sidebar.tabAnalytics")}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
-        {/* Tracked CLI Sources */}
-        <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
-              {t("sidebar.cliSources")}
-            </span>
-            <Tooltip content={t("sidebar.envTooltip")}>
-              <button
-                onClick={onOpenCliModal}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-caption text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <Cpu className="h-3 w-3" />
-                {t("sidebar.envCount", { count: installedCount })}
-              </button>
-            </Tooltip>
-          </div>
-
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+        {/* Global Session Views */}
+        <div className="space-y-0.5">
           <button
             onClick={() => {
               onChangeTab("sessions");
@@ -236,7 +245,7 @@ export function Sidebar({
               onChangeTab("sessions");
               onTogglePinnedOnly(!pinnedOnly);
             }}
-            className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
               activeTab === "sessions" && pinnedOnly
                 ? "bg-amber-500/15 text-amber-300"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
@@ -253,7 +262,7 @@ export function Sidebar({
               onChangeTab("sessions");
               onToggleArchivedOnly(!archivedOnly);
             }}
-            className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
               activeTab === "sessions" && archivedOnly
                 ? "bg-indigo-500/15 text-indigo-300"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
@@ -282,7 +291,7 @@ export function Sidebar({
                 onChangeTab("sessions");
                 onToggleTerminalsOnly(!terminalsOnly);
               }}
-              className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
                 activeTab === "sessions" && terminalsOnly
                   ? "bg-emerald-500/15 text-emerald-300"
                   : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
@@ -312,8 +321,26 @@ export function Sidebar({
               )}
             </button>
           )}
+        </div>
 
-          <div className="mt-1 space-y-0.5">
+        {/* Tracked CLI Sources */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2">
+            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
+              {t("sidebar.cliSources")}
+            </span>
+            <Tooltip content={t("sidebar.envTooltip")}>
+              <button
+                onClick={onOpenCliModal}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-caption text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <Cpu className="h-3 w-3" />
+                {t("sidebar.envCount", { count: installedCount })}
+              </button>
+            </Tooltip>
+          </div>
+
+          <div className="space-y-0.5">
             {trackedClis.map((cli) => {
               const source = cli.source!;
               const meta = SOURCE_META[source];

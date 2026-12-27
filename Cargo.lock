@@ -497,12 +497,14 @@ dependencies = [
  "session-hub-core",
  "session-hub-indexer",
  "session-hub-runner",
+ "session-hub-workflow",
  "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
  "winreg 0.56.0",
 ]
@@ -3252,6 +3254,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "winreg 0.56.0",
@@ -3269,6 +3272,7 @@ dependencies = [
  "serde_json",
  "session-hub-adapters",
  "session-hub-core",
+ "session-hub-workflow",
  "tempfile",
  "tokio",
 ]
@@ -3283,6 +3287,18 @@ dependencies = [
  "serde_json",
  "session-hub-core",
  "tokio",
+]
+
+[[package]]
+name = "session-hub-workflow"
+version = "0.1.6"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "session-hub-core",
+ "tempfile",
 ]
 
 [[package]]

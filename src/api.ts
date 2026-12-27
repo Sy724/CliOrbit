@@ -12,6 +12,7 @@ import type {
   GitScopeFilesReport,
   GitStatusReport,
   HandoffDraft,
+  HumanAction,
   ReasoningEffort,
   SearchFileItem,
   SessionDetail,
@@ -22,7 +23,17 @@ import type {
   TerminalInfo,
   TokenStatsReport,
   UpdateCheckResult,
+  WorkflowCostTier,
+  WorkflowRecommendation,
+  WorkflowRun,
+  WorkflowRunDetail,
+  WorkflowRunSummary,
+  WorkflowStage,
+  WorkflowTemplate,
+  WorkspaceProfile,
   WorkspaceStat,
+  WorktreeMergeResult,
+  WorktreeStatusReport,
 } from "./types";
 
 export const api = {
@@ -170,6 +181,80 @@ export const api = {
   startBackgroundUpdate: () => invoke<void>("start_background_update"),
   cancelBackgroundUpdate: () => invoke<boolean>("cancel_background_update"),
   applyUpdateAndRestart: () => invoke<void>("apply_update_and_restart"),
+  listWorkflowTemplates: () =>
+    invoke<WorkflowTemplate[]>("list_workflow_templates"),
+  saveWorkflowTemplate: (template: WorkflowTemplate) =>
+    invoke<WorkflowTemplate>("save_workflow_template", { template }),
+  deleteWorkflowTemplate: (id: string) =>
+    invoke<boolean>("delete_workflow_template", { id }),
+  resetBuiltinWorkflowTemplates: () =>
+    invoke<WorkflowTemplate[]>("reset_builtin_workflow_templates"),
+  listWorkflowRuns: (limit = 100) =>
+    invoke<WorkflowRunSummary[]>("list_workflow_runs", { limit }),
+  getWorkflowRunDetail: (runId: string) =>
+    invoke<WorkflowRunDetail | null>("get_workflow_run_detail", { runId }),
+  startWorkflowRun: (params: {
+    templateId: string;
+    workspacePath: string;
+    goal: string;
+    stagesOverride?: WorkflowStage[] | null;
+    reuseSameCliSession?: boolean;
+    costTier?: WorkflowCostTier;
+    maxBudgetUsd?: number | null;
+    useWorktree?: boolean;
+  }) =>
+    invoke<WorkflowRun>("start_workflow_run", {
+      templateId: params.templateId,
+      workspacePath: params.workspacePath,
+      goal: params.goal,
+      stagesOverride: params.stagesOverride ?? null,
+      reuseSameCliSession: params.reuseSameCliSession ?? true,
+      costTier: params.costTier ?? "standard",
+      maxBudgetUsd: params.maxBudgetUsd ?? null,
+      useWorktree: params.useWorktree ?? false,
+    }),
+  workflowHumanAction: (runId: string, action: HumanAction) =>
+    invoke<WorkflowRun>("workflow_human_action", { runId, action }),
+  cancelWorkflowRun: (runId: string) =>
+    invoke<boolean>("cancel_workflow_run", { runId }),
+  deleteWorkflowRun: (runId: string) =>
+    invoke<boolean>("delete_workflow_run", { runId }),
+  workflowWorktreeStatus: (runId: string) =>
+    invoke<WorktreeStatusReport | null>("workflow_worktree_status", { runId }),
+  workflowMergeWorktree: (
+    runId: string,
+    commitMessage: string,
+    cleanupAfter = true
+  ) =>
+    invoke<WorktreeMergeResult>("workflow_merge_worktree", {
+      runId,
+      commitMessage,
+      cleanupAfter,
+    }),
+  workflowCleanupWorktree: (runId: string, deleteBranch = true) =>
+    invoke<boolean>("workflow_cleanup_worktree", { runId, deleteBranch }),
+  inspectWorkspaceProfile: (workspacePath: string) =>
+    invoke<WorkspaceProfile>("inspect_workspace_profile", { workspacePath }),
+  recommendWorkflowPlan: (
+    goal: string,
+    workspacePath: string,
+    costTier: WorkflowCostTier = "standard"
+  ) =>
+    invoke<WorkflowRecommendation>("recommend_workflow_plan", {
+      goal,
+      workspacePath,
+      costTier,
+    }),
+  aiGenerateWorkflowPlan: (
+    goal: string,
+    workspacePath: string,
+    source?: CliSource | null
+  ) =>
+    invoke<WorkflowRecommendation>("ai_generate_workflow_plan", {
+      goal,
+      workspacePath,
+      source: source ?? null,
+    }),
 };
 
 export function formatTokens(n: number): string {

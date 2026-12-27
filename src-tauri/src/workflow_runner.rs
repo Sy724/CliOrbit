@@ -1,0 +1,1383 @@
+use crate::git;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use session_hub_adapters::promote_codex_exec_thread_to_interactive;
+use session_hub_core::{
+    resolve_login_path, CliAdapter, CliSource, ExecutionMode, ReasoningEffort,
+};
+use session_hub_indexer::SessionIndex;
+use session_hub_runner::{
+    codex_thread_has_active_writer, ChatManager, ChatRequest, ChatStreamEvent,
+};
+use session_hub_workflow::{
+    build_ai_architect_prompt, decide_next_transition, inspect_workspace_profile,
+    parse_ai_architect_output, parse_verdict, pick_cli_for_role, recommend_workflow_plan,
+    render_stage_prompt_with_mode, truncate_utf8_tail, HumanAction, PromptRenderContext,
+    PromptResumeMode, StageKind, StageRole, StageRunStatus, StageVerdict, TransitionOutcome,
+    VerdictConfidence, VerdictDecision, WorkflowCostTier, WorkflowRecommendation, WorkflowRun,
+    WorkflowRunStatus, WorkflowStage, WorkflowStageRun,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::watch;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MAX_DIFF_BYTES: usize = 16_000;
+const MAX_DIFF_BYTES_COMPACT: usize = 10_000;
+const MAX_CMD_LOG_BYTES: usize = 6_000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepStreamEvent {
+    pub workflow_run_id: String,
+    pub stage_run_id: String,
+    pub stage_id: String,
+    pub event: ChatStreamEvent,
+}
+
+struct ActiveWorkflowHandle {
+    cancel_tx: watch::Sender<bool>,
+    active_chat_run_id: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Clone, Default)]
+pub struct WorkflowManager {
+    active_runs: Arc<Mutex<HashMap<String, ActiveWorkflowHandle>>>,
+}
+
+impl WorkflowManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active_runs.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn is_running(&self, run_id: &str) -> bool {
+        self.active_runs
+            .lock()
+            .map(|m| m.contains_key(run_id))
+            .unwrap_or(false)
+    }
+
+    pub fn cancel_run(&self, run_id: &str, chat_manager: &ChatManager) -> bool {
+        let handle_info = {
+            let guard = self.active_runs.lock().expect("workflow mutex poisoned");
+            guard.get(run_id).map(|h| {
+                let chat_id = h.active_chat_run_id.lock().ok().and_then(|g| g.clone());
+                (h.cancel_tx.clone(), chat_id)
+            })
+        };
+        let Some((cancel_tx, chat_id)) = handle_info else {
+            return false;
+        };
+        let _ = cancel_tx.send(true);
+        if let Some(cid) = chat_id {
+            let _ = chat_manager.cancel(&cid);
+        }
+        true
+    }
+
+    pub fn cancel_all(&self, chat_manager: &ChatManager) {
+        let snapshot: Vec<(watch::Sender<bool>, Option<String>)> = {
+            let guard = self.active_runs.lock().expect("workflow mutex poisoned");
+            guard
+                .values()
+                .map(|h| {
+                    let chat_id = h.active_chat_run_id.lock().ok().and_then(|g| g.clone());
+                    (h.cancel_tx.clone(), chat_id)
+                })
+                .collect()
+        };
+        for (cancel_tx, chat_id) in snapshot {
+            let _ = cancel_tx.send(true);
+            if let Some(cid) = chat_id {
+                let _ = chat_manager.cancel(&cid);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_run(
+        &self,
+        app: AppHandle,
+        index: Arc<SessionIndex>,
+        adapters: Vec<Arc<dyn CliAdapter>>,
+        chat_manager: Arc<ChatManager>,
+        template_id: String,
+        workspace_path: String,
+        goal: String,
+        stages_override: Option<Vec<WorkflowStage>>,
+        reuse_same_cli_session: bool,
+        cost_tier: WorkflowCostTier,
+        max_budget_usd: Option<f64>,
+        use_worktree: bool,
+    ) -> Result<WorkflowRun, String> {
+        let goal_trimmed = goal.trim().to_string();
+        if goal_trimmed.is_empty() {
+            return Err("任务目标不能为空".to_string());
+        }
+        let ws = workspace_path.trim().to_string();
+        if ws.is_empty() || !Path::new(&ws).is_dir() {
+            return Err("请选择有效的本地工作目录".to_string());
+        }
+
+        let tpl = index
+            .get_workflow_template(&template_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流模板".to_string())?;
+
+        let stages = stages_override.unwrap_or_else(|| tpl.stages.clone());
+        if stages.is_empty() {
+            return Err("工作流至少需要一个阶段".to_string());
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let short_id = uuid_short();
+        let run_id = format!("wfr-{now}-{short_id}");
+
+        let (effective_ws, origin_ws, wt_path, wt_branch, wt_base) = if use_worktree {
+            let created = git::create_workflow_worktree(&ws, &short_id)?;
+            (
+                created.effective_workspace,
+                Some(ws.clone()),
+                Some(created.worktree_root),
+                Some(created.branch),
+                Some(created.base_branch),
+            )
+        } else {
+            (ws.clone(), None, None, None, None)
+        };
+
+        let run = WorkflowRun {
+            id: run_id.clone(),
+            template_id: tpl.id,
+            template_name: tpl.name,
+            workspace_path: effective_ws,
+            goal: goal_trimmed,
+            stages,
+            status: WorkflowRunStatus::Running,
+            current_stage_index: 0,
+            pause_reason: None,
+            pending_feedback: None,
+            stage_sessions: HashMap::new(),
+            reject_loops: HashMap::new(),
+            reuse_same_cli_session,
+            cost_tier,
+            max_budget_usd: max_budget_usd.filter(|v| *v > 0.0),
+            origin_workspace_path: origin_ws,
+            worktree_path: wt_path,
+            worktree_branch: wt_branch,
+            worktree_base_branch: wt_base,
+            worktree_cleaned: false,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            finished_at: None,
+        };
+
+        index.create_workflow_run(&run).map_err(|e| e.to_string())?;
+        emit_run_updated(&app, &index, &run.id);
+        self.spawn_loop(app, index, adapters, chat_manager, run.clone());
+        Ok(run)
+    }
+
+    pub fn resume_with_action(
+        &self,
+        app: AppHandle,
+        index: Arc<SessionIndex>,
+        adapters: Vec<Arc<dyn CliAdapter>>,
+        chat_manager: Arc<ChatManager>,
+        run_id: String,
+        action: HumanAction,
+    ) -> Result<WorkflowRun, String> {
+        if self.is_running(&run_id) {
+            return Err("该工作流正在运行中，请先停止后再操作".to_string());
+        }
+        let mut run = index
+            .get_workflow_run(&run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流运行记录".to_string())?;
+
+        if run.stages.is_empty() {
+            return Err("工作流没有可执行阶段".to_string());
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let was_interrupted = run.pause_reason.as_deref() == Some("interrupted_by_restart");
+        let was_budget_paused = run.pause_reason.as_deref() == Some("budget_limit_reached");
+        let existing_srs = index.list_stage_runs(&run_id).unwrap_or_default();
+
+        match action {
+            HumanAction::Approve { note } => {
+                if was_budget_paused {
+                    run.max_budget_usd = None;
+                }
+                let note_clean = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(ref n) = note_clean {
+                    attach_human_note_to_latest(&index, &existing_srs, n);
+                    run.pending_feedback = Some(n.clone());
+                }
+                if !was_interrupted {
+                    run.current_stage_index = run.current_stage_index.saturating_add(1);
+                }
+                if run.current_stage_index >= run.stages.len() {
+                    run.status = WorkflowRunStatus::Completed;
+                    run.pause_reason = None;
+                    run.error = None;
+                    run.updated_at = now;
+                    run.finished_at = Some(now);
+                    index.update_workflow_run(&run).map_err(|e| e.to_string())?;
+                    emit_run_updated(&app, &index, &run.id);
+                    send_workflow_notification(
+                        &app,
+                        format!("工作流已完成 · {}", run.template_name),
+                        run.goal.clone(),
+                    );
+                    return Ok(run);
+                }
+                run.status = WorkflowRunStatus::Running;
+                run.pause_reason = None;
+                run.error = None;
+                run.finished_at = None;
+                run.updated_at = now;
+            }
+            HumanAction::Reject {
+                target_stage_id,
+                note,
+            } => {
+                let target_idx = run
+                    .stages
+                    .iter()
+                    .position(|s| s.id == target_stage_id)
+                    .ok_or_else(|| "找不到指定的打回目标阶段".to_string())?;
+                let note_clean = note.trim().to_string();
+                if note_clean.is_empty() {
+                    return Err("打回时请填写修改意见".to_string());
+                }
+                attach_human_note_to_latest(&index, &existing_srs, &note_clean);
+                let current_stage_name = run
+                    .stages
+                    .get(run.current_stage_index)
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("当前阶段");
+                run.pending_feedback = Some(format!(
+                    "人工在阶段「{current_stage_name}」打回并提出以下修改意见：\n\n{note_clean}"
+                ));
+                run.current_stage_index = target_idx;
+                run.status = WorkflowRunStatus::Running;
+                run.pause_reason = None;
+                run.error = None;
+                run.finished_at = None;
+                run.updated_at = now;
+            }
+            HumanAction::Skip { note } => {
+                let stage_idx = run.current_stage_index.min(run.stages.len() - 1);
+                let stage = &run.stages[stage_idx];
+                let attempt = existing_srs
+                    .iter()
+                    .filter(|s| s.stage_id == stage.id)
+                    .count() as u32
+                    + 1;
+                let note_clean = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let sr = WorkflowStageRun {
+                    id: format!("wfs-{now}-{}", uuid_short()),
+                    run_id: run.id.clone(),
+                    stage_id: stage.id.clone(),
+                    stage_name: stage.name.clone(),
+                    stage_index: stage_idx,
+                    attempt,
+                    kind: stage.kind,
+                    source: if stage.kind == StageKind::Agent {
+                        Some(stage.source)
+                    } else {
+                        None
+                    },
+                    model: stage.model.clone(),
+                    native_session_id: None,
+                    session_id: None,
+                    rendered_prompt: String::new(),
+                    output_text: String::new(),
+                    command_exit_code: None,
+                    status: StageRunStatus::Skipped,
+                    verdict: None,
+                    human_note: note_clean,
+                    error: None,
+                    started_at: now,
+                    finished_at: Some(now),
+                };
+                let _ = index.upsert_workflow_stage_run(&sr);
+
+                run.current_stage_index = stage_idx + 1;
+                if run.current_stage_index >= run.stages.len() {
+                    run.status = WorkflowRunStatus::Completed;
+                    run.pause_reason = None;
+                    run.error = None;
+                    run.updated_at = now;
+                    run.finished_at = Some(now);
+                    index.update_workflow_run(&run).map_err(|e| e.to_string())?;
+                    emit_run_updated(&app, &index, &run.id);
+                    return Ok(run);
+                }
+                run.status = WorkflowRunStatus::Running;
+                run.pause_reason = None;
+                run.error = None;
+                run.finished_at = None;
+                run.updated_at = now;
+            }
+            HumanAction::Retry { note } => {
+                if let Some(n) = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    attach_human_note_to_latest(&index, &existing_srs, n);
+                    run.pending_feedback = Some(n.to_string());
+                }
+                run.current_stage_index = run.current_stage_index.min(run.stages.len() - 1);
+                run.status = WorkflowRunStatus::Running;
+                run.pause_reason = None;
+                run.error = None;
+                run.finished_at = None;
+                run.updated_at = now;
+            }
+        }
+
+        index.update_workflow_run(&run).map_err(|e| e.to_string())?;
+        emit_run_updated(&app, &index, &run.id);
+        self.spawn_loop(app, index, adapters, chat_manager, run.clone());
+        Ok(run)
+    }
+
+    fn spawn_loop(
+        &self,
+        app: AppHandle,
+        index: Arc<SessionIndex>,
+        adapters: Vec<Arc<dyn CliAdapter>>,
+        chat_manager: Arc<ChatManager>,
+        run: WorkflowRun,
+    ) {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let active_chat_run_id = Arc::new(Mutex::new(None));
+        {
+            let mut guard = self.active_runs.lock().expect("workflow mutex poisoned");
+            guard.insert(
+                run.id.clone(),
+                ActiveWorkflowHandle {
+                    cancel_tx,
+                    active_chat_run_id: active_chat_run_id.clone(),
+                },
+            );
+        }
+
+        let manager_clone = self.clone();
+        let run_id = run.id.clone();
+        tokio::spawn(async move {
+            execute_workflow_loop(
+                app,
+                index,
+                adapters,
+                chat_manager,
+                run,
+                cancel_rx,
+                active_chat_run_id,
+            )
+            .await;
+
+            if let Ok(mut guard) = manager_clone.active_runs.lock() {
+                guard.remove(&run_id);
+            }
+        });
+    }
+}
+
+fn attach_human_note_to_latest(
+    index: &SessionIndex,
+    existing_srs: &[WorkflowStageRun],
+    note: &str,
+) {
+    if let Some(last) = existing_srs.last() {
+        let mut updated = last.clone();
+        updated.human_note = Some(note.to_string());
+        let _ = index.upsert_workflow_stage_run(&updated);
+    }
+}
+
+fn uuid_short() -> String {
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    format!("{:x}", (nanos as u64) & 0xffff_ffff)
+}
+
+fn emit_run_updated(app: &AppHandle, index: &SessionIndex, run_id: &str) {
+    if let Ok(Some(detail)) = index.get_workflow_run_detail(run_id) {
+        let _ = app.emit("workflow-run-updated", &detail);
+    }
+}
+
+fn send_workflow_notification(app: &AppHandle, title: String, body: String) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
+}
+
+fn summarize_stage_output_for_downstream(sr: &WorkflowStageRun) -> String {
+    if sr.kind == StageKind::Agent {
+        if let Some(ref v) = sr.verdict {
+            if v.confidence == VerdictConfidence::Strict
+                && (!v.summary.trim().is_empty() || !v.issues.is_empty())
+            {
+                let dec = match v.decision {
+                    VerdictDecision::Pass => "PASS",
+                    VerdictDecision::Reject => "REJECT",
+                };
+                let mut out = format!("审查结论：{dec}");
+                if !v.summary.trim().is_empty() {
+                    out.push_str(&format!("\n摘要：{}", v.summary.trim()));
+                }
+                if !v.issues.is_empty() {
+                    out.push_str("\n待修问题：");
+                    for issue in &v.issues {
+                        out.push_str(&format!("\n- {issue}"));
+                    }
+                }
+                return out;
+            }
+        }
+    }
+    sr.output_text.clone()
+}
+
+fn build_prompt_context(
+    run: &WorkflowRun,
+    stage_runs: &[WorkflowStageRun],
+    project_profile: String,
+    git_diff: String,
+) -> PromptRenderContext {
+    let mut stage_outputs: HashMap<String, String> = HashMap::new();
+    let mut prev_output = String::new();
+    let mut command_output = String::new();
+
+    for sr in stage_runs {
+        if sr.status == StageRunStatus::Completed && !sr.output_text.trim().is_empty() {
+            let digest = if sr.kind == StageKind::Command {
+                sr.output_text.clone()
+            } else {
+                summarize_stage_output_for_downstream(sr)
+            };
+            stage_outputs.insert(sr.stage_id.clone(), digest.clone());
+            if sr.kind == StageKind::Command {
+                if sr.command_exit_code == Some(0) {
+                    command_output = format!("✅ 命令 `{}` 验证通过 (exit 0)", sr.rendered_prompt.trim());
+                } else {
+                    command_output = sr.output_text.clone();
+                }
+            }
+            if sr.stage_index < run.current_stage_index {
+                prev_output = digest;
+            }
+        }
+    }
+
+    if prev_output.is_empty() {
+        if let Some(last) = stage_runs
+            .iter()
+            .rev()
+            .find(|s| s.status == StageRunStatus::Completed && !s.output_text.trim().is_empty())
+        {
+            prev_output = if last.kind == StageKind::Command {
+                last.output_text.clone()
+            } else {
+                summarize_stage_output_for_downstream(last)
+            };
+        }
+    }
+
+    PromptRenderContext {
+        goal: run.goal.clone(),
+        project_profile,
+        prev_output,
+        stage_outputs,
+        git_diff,
+        command_output,
+        reject_feedback: run.pending_feedback.clone().unwrap_or_default(),
+    }
+}
+
+/// Runs a single read-only AI architect pass to synthesize a bespoke multi-agent workflow.
+/// Gracefully falls back to the instant heuristic recommender if the CLI output isn't valid JSON.
+pub async fn ai_generate_workflow_plan(
+    chat_manager: Arc<ChatManager>,
+    goal: String,
+    workspace_path: String,
+    installed_clis: Vec<CliSource>,
+    preferred_source: Option<CliSource>,
+) -> Result<WorkflowRecommendation, String> {
+    let ws = workspace_path.clone();
+    let profile = tokio::task::spawn_blocking(move || inspect_workspace_profile(&ws))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let fallback = recommend_workflow_plan(&goal, &profile, &installed_clis);
+    let source = match preferred_source {
+        Some(s) if installed_clis.is_empty() || installed_clis.contains(&s) => s,
+        _ => pick_cli_for_role(
+            &[CliSource::Codex, CliSource::Claude, CliSource::Agy],
+            &installed_clis,
+        ),
+    };
+
+    let prompt = build_ai_architect_prompt(&goal, &profile, &installed_clis);
+    let run_id = format!("wf-plan-{}", uuid_short());
+    let req = ChatRequest {
+        run_id: run_id.clone(),
+        source,
+        native_session_id: None,
+        workspace_path: if Path::new(&workspace_path).is_dir() {
+            Some(workspace_path)
+        } else {
+            None
+        },
+        model: None,
+        execution_mode: ExecutionMode::Plan,
+        reasoning_effort: ReasoningEffort::Low,
+        fork_session: false,
+        max_turns: Some(1),
+        prompt,
+    };
+
+    let text_buf = Arc::new(Mutex::new(String::new()));
+    let text_cb = text_buf.clone();
+    let run_fut = chat_manager.run_turn(req, move |ev| match ev {
+        ChatStreamEvent::TextDelta { text, .. } => {
+            if let Ok(mut g) = text_cb.lock() {
+                g.push_str(&text);
+            }
+        }
+        ChatStreamEvent::TextReplace { text, .. } => {
+            if let Ok(mut g) = text_cb.lock() {
+                *g = text;
+            }
+        }
+        _ => {}
+    });
+
+    let res = tokio::time::timeout(Duration::from_secs(90), run_fut).await;
+    let raw_output = text_buf.lock().map(|g| g.clone()).unwrap_or_default();
+
+    match res {
+        Ok(Ok(_)) => {
+            if let Some(plan) = parse_ai_architect_output(&raw_output, &profile, &installed_clis) {
+                Ok(plan)
+            } else {
+                let mut fb = fallback;
+                fb.rationale = format!(
+                    "{}（AI 编排未返回有效 JSON，已自动回退到智能规则推荐）",
+                    fb.rationale
+                );
+                Ok(fb)
+            }
+        }
+        _ => {
+            let _ = chat_manager.cancel(&run_id);
+            let mut fb = fallback;
+            fb.rationale = format!(
+                "{}（AI 编排超时或执行失败，已自动回退到智能规则推荐）",
+                fb.rationale
+            );
+            Ok(fb)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_workflow_loop(
+    app: AppHandle,
+    index: Arc<SessionIndex>,
+    adapters: Vec<Arc<dyn CliAdapter>>,
+    chat_manager: Arc<ChatManager>,
+    mut run: WorkflowRun,
+    mut cancel_rx: watch::Receiver<bool>,
+    active_chat_run_id: Arc<Mutex<Option<String>>>,
+) {
+    let ws_profile = {
+        let ws = run.workspace_path.clone();
+        tokio::task::spawn_blocking(move || inspect_workspace_profile(&ws).summary)
+            .await
+            .unwrap_or_default()
+    };
+    let mut last_diff_hash_by_session: HashMap<String, [u8; 32]> = HashMap::new();
+
+    while run.status == WorkflowRunStatus::Running && run.current_stage_index < run.stages.len() {
+        if *cancel_rx.borrow() {
+            mark_run_cancelled(&app, &index, &mut run);
+            break;
+        }
+
+        let stage = run.stages[run.current_stage_index].clone();
+        let existing_srs = index.list_stage_runs(&run.id).unwrap_or_default();
+        let attempt = existing_srs
+            .iter()
+            .filter(|s| s.stage_id == stage.id)
+            .count() as u32
+            + 1;
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let stage_run_id = format!("wfs-{now}-{}", uuid_short());
+
+        let mut git_diff = if stage.kind == StageKind::Agent && stage.context.include_git_diff {
+            let ws = run.workspace_path.clone();
+            let compact_diff = attempt > 1 || run.cost_tier == WorkflowCostTier::Eco;
+            let (diff_max, diff_ctx) = if compact_diff {
+                (MAX_DIFF_BYTES_COMPACT, 1)
+            } else {
+                (MAX_DIFF_BYTES, 2)
+            };
+            tokio::task::spawn_blocking(move || {
+                git::collect_workflow_git_diff_with_context(&ws, diff_max, diff_ctx)
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        // 0-Token empty-diff pre-verify intercept: avoid waking an expensive reviewer when no code changed
+        let had_edit_worker = run.stages[..run.current_stage_index].iter().any(|s| {
+            s.kind == StageKind::Agent
+                && matches!(
+                    s.execution_mode,
+                    ExecutionMode::Auto | ExecutionMode::AcceptEdits
+                )
+        });
+        if stage.kind == StageKind::Agent
+            && stage.role == StageRole::Reviewer
+            && stage.context.include_git_diff
+            && had_edit_worker
+            && git_diff.trim().is_empty()
+        {
+            if let Some(target_id) = stage.reject_target_stage_id.as_deref() {
+                if let Some(target_idx) = run.stages.iter().position(|s| s.id == target_id) {
+                    let used = run.reject_loops.get(&stage.id).copied().unwrap_or(0);
+                    if target_idx < run.current_stage_index && used < stage.max_reject_loops {
+                        let sr_skip = WorkflowStageRun {
+                            id: stage_run_id.clone(),
+                            run_id: run.id.clone(),
+                            stage_id: stage.id.clone(),
+                            stage_name: stage.name.clone(),
+                            stage_index: run.current_stage_index,
+                            attempt,
+                            kind: stage.kind,
+                            source: Some(stage.source),
+                            model: None,
+                            native_session_id: None,
+                            session_id: None,
+                            rendered_prompt: "（0 Token 本地预检）工作区 git diff 为空".to_string(),
+                            output_text: "（0 Token 预检拦截）检测到工作区无任何有效代码变更，跳过昂贵验收模型，已自动退回实现阶段。".to_string(),
+                            command_exit_code: None,
+                            status: StageRunStatus::Completed,
+                            verdict: Some(StageVerdict {
+                                decision: VerdictDecision::Reject,
+                                confidence: VerdictConfidence::Strict,
+                                summary: "工作区无代码改动（0 Token 预检拦截）".to_string(),
+                                issues: vec!["尚未检测到任何代码修改，请直接落实修改后再进入验收".to_string()],
+                                raw_json: None,
+                            }),
+                            human_note: None,
+                            error: None,
+                            started_at: now,
+                            finished_at: Some(now),
+                        };
+                        let _ = index.upsert_workflow_stage_run(&sr_skip);
+                        let entry = run.reject_loops.entry(stage.id.clone()).or_insert(0);
+                        *entry = entry.saturating_add(1);
+                        run.pending_feedback = Some(
+                            "（0 Token 预检拦截）上一轮未检测到任何工作区文件改动，请实际落实代码修改后再结束本轮。".to_string(),
+                        );
+                        run.current_stage_index = target_idx;
+                        run.updated_at = now;
+                        let _ = index.update_workflow_run(&run);
+                        emit_run_updated(&app, &index, &run.id);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Choose warm session reuse strategy: same-stage retry > same-CLI cross-stage > fresh cold start
+        let cli_session_key = format!("cli:{}", stage.source.as_str());
+        let (existing_nid, resume_mode) = if stage.kind == StageKind::Agent {
+            if stage.reuse_session_on_retry {
+                if let Some(nid) = run.stage_sessions.get(&stage.id).cloned() {
+                    (Some(nid), PromptResumeMode::SameStageRetry)
+                } else if run.reuse_same_cli_session {
+                    if let Some(nid) = run.stage_sessions.get(&cli_session_key).cloned() {
+                        (Some(nid), PromptResumeMode::SameCliCrossStage)
+                    } else {
+                        (None, PromptResumeMode::Fresh)
+                    }
+                } else {
+                    (None, PromptResumeMode::Fresh)
+                }
+            } else if run.reuse_same_cli_session {
+                if let Some(nid) = run.stage_sessions.get(&cli_session_key).cloned() {
+                    (Some(nid), PromptResumeMode::SameCliCrossStage)
+                } else {
+                    (None, PromptResumeMode::Fresh)
+                }
+            } else {
+                (None, PromptResumeMode::Fresh)
+            }
+        } else {
+            (None, PromptResumeMode::Fresh)
+        };
+
+        let current_diff_hash: Option<[u8; 32]> = if stage.kind == StageKind::Agent
+            && stage.context.include_git_diff
+            && !git_diff.trim().is_empty()
+        {
+            Some(Sha256::digest(git_diff.as_bytes()).into())
+        } else {
+            None
+        };
+        if let (Some(ref nid), Some(hash)) = (&existing_nid, current_diff_hash) {
+            let sess_key = format!("{}:{nid}", stage.source.as_str());
+            if last_diff_hash_by_session.get(&sess_key) == Some(&hash) {
+                git_diff = "（工作区 Git Diff 与当前会话上一轮已注入内容完全一致，已省略重复内容以节省 Token）".to_string();
+            }
+        }
+
+        let rendered_prompt = if stage.kind == StageKind::Agent {
+            let ctx = build_prompt_context(&run, &existing_srs, ws_profile.clone(), git_diff);
+            render_stage_prompt_with_mode(&stage, &ctx, resume_mode)
+        } else {
+            stage.command.clone().unwrap_or_default()
+        };
+
+        let mut sr = WorkflowStageRun {
+            id: stage_run_id.clone(),
+            run_id: run.id.clone(),
+            stage_id: stage.id.clone(),
+            stage_name: stage.name.clone(),
+            stage_index: run.current_stage_index,
+            attempt,
+            kind: stage.kind,
+            source: if stage.kind == StageKind::Agent {
+                Some(stage.source)
+            } else {
+                None
+            },
+            model: stage.model.clone(),
+            native_session_id: existing_nid.clone(),
+            session_id: existing_nid
+                .as_ref()
+                .map(|nid| format!("{}:{nid}", stage.source.as_str())),
+            rendered_prompt: rendered_prompt.clone(),
+            output_text: String::new(),
+            command_exit_code: None,
+            status: StageRunStatus::Running,
+            verdict: None,
+            human_note: None,
+            error: None,
+            started_at: now,
+            finished_at: None,
+        };
+
+        let _ = index.upsert_workflow_stage_run(&sr);
+        run.updated_at = now;
+        let _ = index.update_workflow_run(&run);
+        emit_run_updated(&app, &index, &run.id);
+
+        let mut command_failed_output: Option<String> = None;
+        let mut stage_error: Option<String> = None;
+        let mut cancelled = false;
+
+        match stage.kind {
+            StageKind::Agent => {
+                let chat_run_id = format!("wf-{}-{}", run.id, stage_run_id);
+                if let Ok(mut g) = active_chat_run_id.lock() {
+                    *g = Some(chat_run_id.clone());
+                }
+
+                let fork_session = if stage.source == CliSource::Codex {
+                    existing_nid
+                        .as_deref()
+                        .is_some_and(codex_thread_has_active_writer)
+                } else {
+                    false
+                };
+
+                let max_turns = if stage.role == StageRole::Reviewer
+                    && stage.execution_mode == ExecutionMode::Plan
+                {
+                    Some(if run.cost_tier == WorkflowCostTier::Eco {
+                        4
+                    } else {
+                        8
+                    })
+                } else {
+                    None
+                };
+
+                let req = ChatRequest {
+                    run_id: chat_run_id.clone(),
+                    source: stage.source,
+                    native_session_id: existing_nid.clone(),
+                    workspace_path: Some(run.workspace_path.clone()),
+                    model: stage.model.clone(),
+                    execution_mode: stage.execution_mode,
+                    reasoning_effort: stage.reasoning_effort,
+                    fork_session,
+                    max_turns,
+                    prompt: rendered_prompt,
+                };
+
+                let text_buf = Arc::new(Mutex::new(String::new()));
+                let resolved_nid = Arc::new(Mutex::new(existing_nid.clone()));
+                let resolved_sid = Arc::new(Mutex::new(sr.session_id.clone()));
+                let exit_code_ref = Arc::new(Mutex::new(0i32));
+                let err_ref = Arc::new(Mutex::new(None::<String>));
+                let succeeded_flag = Arc::new(AtomicBool::new(false));
+
+                let app_emit = app.clone();
+                let wf_run_id = run.id.clone();
+                let sr_id_emit = stage_run_id.clone();
+                let st_id_emit = stage.id.clone();
+                let text_cb = text_buf.clone();
+                let nid_cb = resolved_nid.clone();
+                let sid_cb = resolved_sid.clone();
+                let exit_cb = exit_code_ref.clone();
+                let err_cb = err_ref.clone();
+                let ok_cb = succeeded_flag.clone();
+
+                let turn_res = chat_manager
+                    .run_turn(req, move |ev| {
+                        match &ev {
+                            ChatStreamEvent::SessionResolved {
+                                native_session_id,
+                                session_id,
+                                ..
+                            } => {
+                                if let Ok(mut g) = nid_cb.lock() {
+                                    *g = Some(native_session_id.clone());
+                                }
+                                if let Ok(mut g) = sid_cb.lock() {
+                                    *g = Some(session_id.clone());
+                                }
+                            }
+                            ChatStreamEvent::TextDelta { text, .. } => {
+                                if let Ok(mut g) = text_cb.lock() {
+                                    g.push_str(text);
+                                }
+                            }
+                            ChatStreamEvent::TextReplace { text, .. } => {
+                                if let Ok(mut g) = text_cb.lock() {
+                                    *g = text.clone();
+                                }
+                            }
+                            ChatStreamEvent::Completed {
+                                exit_code,
+                                native_session_id,
+                                session_id,
+                                error,
+                                ..
+                            } => {
+                                if let Ok(mut g) = exit_cb.lock() {
+                                    *g = *exit_code;
+                                }
+                                if let Some(nid) = native_session_id {
+                                    if let Ok(mut g) = nid_cb.lock() {
+                                        *g = Some(nid.clone());
+                                    }
+                                }
+                                if let Some(sid) = session_id {
+                                    if let Ok(mut g) = sid_cb.lock() {
+                                        *g = Some(sid.clone());
+                                    }
+                                }
+                                if let Ok(mut g) = err_cb.lock() {
+                                    *g = error.clone();
+                                }
+                                if *exit_code == 0 && error.is_none() {
+                                    ok_cb.store(true, Ordering::Relaxed);
+                                }
+                            }
+                            _ => {}
+                        }
+                        let _ = app_emit.emit(
+                            "workflow-step-stream",
+                            &WorkflowStepStreamEvent {
+                                workflow_run_id: wf_run_id.clone(),
+                                stage_run_id: sr_id_emit.clone(),
+                                stage_id: st_id_emit.clone(),
+                                event: ev,
+                            },
+                        );
+                    })
+                    .await;
+
+                if let Ok(mut g) = active_chat_run_id.lock() {
+                    *g = None;
+                }
+
+                sr.output_text = text_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                sr.native_session_id = resolved_nid.lock().ok().and_then(|g| g.clone());
+                sr.session_id = resolved_sid.lock().ok().and_then(|g| g.clone());
+
+                if *cancel_rx.borrow() {
+                    cancelled = true;
+                } else {
+                    match turn_res {
+                        Ok(_) => {
+                            let code = exit_code_ref.lock().map(|g| *g).unwrap_or(-1);
+                            let err = err_ref.lock().ok().and_then(|g| g.clone());
+                            if code != 0 || err.is_some() {
+                                stage_error =
+                                    err.or_else(|| Some(format!("进程异常退出 (exit code {code})")));
+                            }
+                        }
+                        Err(e) => {
+                            stage_error = Some(e.to_string());
+                        }
+                    }
+                }
+
+                if let Some(ref nid) = sr.native_session_id {
+                    if let Some(hash) = current_diff_hash {
+                        last_diff_hash_by_session
+                            .insert(format!("{}:{nid}", stage.source.as_str()), hash);
+                    }
+                    run.stage_sessions.insert(stage.id.clone(), nid.clone());
+                    if run.reuse_same_cli_session {
+                        run.stage_sessions
+                            .insert(format!("cli:{}", stage.source.as_str()), nid.clone());
+                    }
+                    if stage.source == CliSource::Codex && succeeded_flag.load(Ordering::Relaxed) {
+                        let nid_owned = nid.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = promote_codex_exec_thread_to_interactive(&nid_owned);
+                        })
+                        .await;
+                    }
+                }
+
+                // Refresh indexed sessions & token stats incrementally after each agent stage
+                let idx_sync = index.clone();
+                let adapters_sync = adapters.clone();
+                let app_sync = app.clone();
+                if let Ok(Ok(report)) =
+                    tokio::task::spawn_blocking(move || idx_sync.sync_all(&adapters_sync)).await
+                {
+                    let _ = app_sync.emit("sessions-updated", &report);
+                }
+            }
+            StageKind::Command => {
+                let cmd_str = stage.command.clone().unwrap_or_default();
+                let res = run_shell_command(
+                    &app,
+                    &run.id,
+                    &stage_run_id,
+                    &stage.id,
+                    &run.workspace_path,
+                    &cmd_str,
+                    stage.timeout_seconds.max(5),
+                    &mut cancel_rx,
+                )
+                .await;
+
+                match res {
+                    CommandOutcome::Cancelled => {
+                        cancelled = true;
+                    }
+                    CommandOutcome::Finished { exit_code, output } => {
+                        sr.command_exit_code = Some(exit_code);
+                        sr.output_text = output.clone();
+                        if exit_code != 0 {
+                            command_failed_output = Some(output);
+                        }
+                    }
+                    CommandOutcome::TimedOut { output } => {
+                        sr.command_exit_code = Some(-1);
+                        sr.output_text = output.clone();
+                        command_failed_output = Some(format!(
+                            "命令执行超时（{}s）\n{output}",
+                            stage.timeout_seconds.max(5)
+                        ));
+                    }
+                    CommandOutcome::SpawnError(err) => {
+                        stage_error = Some(err);
+                    }
+                }
+            }
+        }
+
+        let end_ms = chrono::Utc::now().timestamp_millis();
+        sr.finished_at = Some(end_ms);
+
+        if cancelled {
+            sr.status = StageRunStatus::Cancelled;
+            sr.error = Some("已手动停止工作流".to_string());
+            let _ = index.upsert_workflow_stage_run(&sr);
+            mark_run_cancelled(&app, &index, &mut run);
+            break;
+        }
+
+        if let Some(err_msg) = stage_error {
+            sr.status = StageRunStatus::Failed;
+            sr.error = Some(err_msg.clone());
+            let _ = index.upsert_workflow_stage_run(&sr);
+
+            run.status = WorkflowRunStatus::WaitingHuman;
+            run.pause_reason = Some("stage_execution_error".to_string());
+            run.error = Some(err_msg.clone());
+            run.updated_at = end_ms;
+            let _ = index.update_workflow_run(&run);
+            emit_run_updated(&app, &index, &run.id);
+            send_workflow_notification(
+                &app,
+                format!("工作流暂停（执行出错）· {}", run.template_name),
+                err_msg,
+            );
+            break;
+        }
+
+        let verdict = if stage.kind == StageKind::Agent && stage.role == StageRole::Reviewer {
+            parse_verdict(&sr.output_text)
+        } else {
+            None
+        };
+        sr.verdict = verdict.clone();
+        sr.status = StageRunStatus::Completed;
+        let _ = index.upsert_workflow_stage_run(&sr);
+
+        // Clear one-shot feedback after this stage consumed it
+        run.pending_feedback = None;
+        run.error = None;
+
+        let transition = decide_next_transition(
+            &run,
+            &stage,
+            verdict.as_ref(),
+            command_failed_output.as_deref(),
+        );
+
+        // Budget fuse: pause before kicking off another stage if cumulative cost hit the user's cap
+        if let Some(budget_limit) = run.max_budget_usd {
+            if !matches!(transition, TransitionOutcome::Complete) {
+                let all_srs = index.list_stage_runs(&run.id).unwrap_or_default();
+                if let Ok(Some(cost)) = index.compute_workflow_run_cost(&run, &all_srs) {
+                    if cost.estimated_cost_usd >= budget_limit {
+                        run.status = WorkflowRunStatus::WaitingHuman;
+                        run.pause_reason = Some("budget_limit_reached".to_string());
+                        run.updated_at = end_ms;
+                        let _ = index.update_workflow_run(&run);
+                        emit_run_updated(&app, &index, &run.id);
+                        send_workflow_notification(
+                            &app,
+                            format!("工作流触发预算熔断 · {}", run.template_name),
+                            format!(
+                                "当前估算费用 ${:.3} 已达上限 ${:.2}，已暂停等待确认",
+                                cost.estimated_cost_usd, budget_limit
+                            ),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
+        match transition {
+            TransitionOutcome::AdvanceTo { next_stage_index } => {
+                run.current_stage_index = next_stage_index;
+                run.updated_at = end_ms;
+                let _ = index.update_workflow_run(&run);
+                emit_run_updated(&app, &index, &run.id);
+            }
+            TransitionOutcome::LoopBackTo {
+                target_stage_index,
+                feedback,
+            } => {
+                let entry = run.reject_loops.entry(stage.id.clone()).or_insert(0);
+                *entry = entry.saturating_add(1);
+                run.pending_feedback = Some(feedback);
+                run.current_stage_index = target_stage_index;
+                run.updated_at = end_ms;
+                let _ = index.update_workflow_run(&run);
+                emit_run_updated(&app, &index, &run.id);
+            }
+            TransitionOutcome::PauseForHuman { reason, .. } => {
+                run.status = WorkflowRunStatus::WaitingHuman;
+                run.pause_reason = Some(reason.clone());
+                run.updated_at = end_ms;
+                let _ = index.update_workflow_run(&run);
+                emit_run_updated(&app, &index, &run.id);
+                send_workflow_notification(
+                    &app,
+                    format!("工作流等待确认 · {}", run.template_name),
+                    format!("阶段「{}」已结束，请确认下一步操作", stage.name),
+                );
+                break;
+            }
+            TransitionOutcome::Complete => {
+                run.status = WorkflowRunStatus::Completed;
+                run.pause_reason = None;
+                run.updated_at = end_ms;
+                run.finished_at = Some(end_ms);
+                let _ = index.update_workflow_run(&run);
+                emit_run_updated(&app, &index, &run.id);
+                send_workflow_notification(
+                    &app,
+                    format!("工作流已完成 · {}", run.template_name),
+                    run.goal.clone(),
+                );
+                break;
+            }
+        }
+    }
+}
+
+fn mark_run_cancelled(app: &AppHandle, index: &SessionIndex, run: &mut WorkflowRun) {
+    let now = chrono::Utc::now().timestamp_millis();
+    run.status = WorkflowRunStatus::Cancelled;
+    run.pause_reason = None;
+    run.updated_at = now;
+    run.finished_at = Some(now);
+    let _ = index.update_workflow_run(run);
+    emit_run_updated(app, index, &run.id);
+}
+
+enum CommandOutcome {
+    Finished { exit_code: i32, output: String },
+    TimedOut { output: String },
+    Cancelled,
+    SpawnError(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_shell_command(
+    app: &AppHandle,
+    workflow_run_id: &str,
+    stage_run_id: &str,
+    stage_id: &str,
+    workspace_path: &str,
+    command_str: &str,
+    timeout_seconds: u64,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> CommandOutcome {
+    let trimmed = command_str.trim();
+    if trimmed.is_empty() {
+        return CommandOutcome::SpawnError("验证命令不能为空".to_string());
+    }
+
+    let synthetic_run_id = format!("wf-{workflow_run_id}-{stage_run_id}");
+    let emit = |event: ChatStreamEvent| {
+        let _ = app.emit(
+            "workflow-step-stream",
+            &WorkflowStepStreamEvent {
+                workflow_run_id: workflow_run_id.to_string(),
+                stage_run_id: stage_run_id.to_string(),
+                stage_id: stage_id.to_string(),
+                event,
+            },
+        );
+    };
+
+    emit(ChatStreamEvent::Started {
+        run_id: synthetic_run_id.clone(),
+        source: CliSource::Agy,
+        native_session_id: None,
+        command_preview: trimmed.to_string(),
+    });
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", trimmed]).creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-lc", trimmed]);
+        c
+    };
+
+    let login_path = resolve_login_path().await;
+    if !login_path.is_empty() {
+        if let Ok(joined) = std::env::join_paths(&login_path) {
+            cmd.env("PATH", joined);
+        }
+    }
+
+    cmd.current_dir(workspace_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("启动命令失败: {e}");
+            emit(ChatStreamEvent::Completed {
+                run_id: synthetic_run_id,
+                exit_code: -1,
+                native_session_id: None,
+                session_id: None,
+                error: Some(msg.clone()),
+            });
+            return CommandOutcome::SpawnError(msg);
+        }
+    };
+
+    let out_buf = Arc::new(Mutex::new(String::new()));
+    let stdout_task = child.stdout.take().map(|pipe| {
+        let app_c = app.clone();
+        let wfr = workflow_run_id.to_string();
+        let sri = stage_run_id.to_string();
+        let sti = stage_id.to_string();
+        let syn = synthetic_run_id.clone();
+        let buf = out_buf.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(pipe).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if let Ok(mut g) = buf.lock() {
+                    g.push_str(&line);
+                    g.push('\n');
+                }
+                let _ = app_c.emit(
+                    "workflow-step-stream",
+                    &WorkflowStepStreamEvent {
+                        workflow_run_id: wfr.clone(),
+                        stage_run_id: sri.clone(),
+                        stage_id: sti.clone(),
+                        event: ChatStreamEvent::TextDelta {
+                            run_id: syn.clone(),
+                            text: format!("{line}\n"),
+                        },
+                    },
+                );
+            }
+        })
+    });
+
+    let stderr_task = child.stderr.take().map(|pipe| {
+        let app_c = app.clone();
+        let wfr = workflow_run_id.to_string();
+        let sri = stage_run_id.to_string();
+        let sti = stage_id.to_string();
+        let syn = synthetic_run_id.clone();
+        let buf = out_buf.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(pipe).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if let Ok(mut g) = buf.lock() {
+                    g.push_str(&line);
+                    g.push('\n');
+                }
+                let _ = app_c.emit(
+                    "workflow-step-stream",
+                    &WorkflowStepStreamEvent {
+                        workflow_run_id: wfr.clone(),
+                        stage_run_id: sri.clone(),
+                        stage_id: sti.clone(),
+                        event: ChatStreamEvent::StderrLine {
+                            run_id: syn.clone(),
+                            line,
+                        },
+                    },
+                );
+            }
+        })
+    });
+
+    let sleep = tokio::time::sleep(Duration::from_secs(timeout_seconds));
+    tokio::pin!(sleep);
+
+    let outcome = tokio::select! {
+        _ = cancel_rx.changed() => {
+            kill_child(&mut child).await;
+            CommandOutcome::Cancelled
+        }
+        _ = &mut sleep => {
+            kill_child(&mut child).await;
+            let raw = out_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            CommandOutcome::TimedOut {
+                output: truncate_utf8_tail(&raw, MAX_CMD_LOG_BYTES),
+            }
+        }
+        status_res = child.wait() => {
+            if let Some(t) = stdout_task {
+                let _ = t.await;
+            }
+            if let Some(t) = stderr_task {
+                let _ = t.await;
+            }
+            let exit_code = status_res.ok().and_then(|s| s.code()).unwrap_or(-1);
+            let raw = out_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            CommandOutcome::Finished {
+                exit_code,
+                output: truncate_utf8_tail(&raw, MAX_CMD_LOG_BYTES),
+            }
+        }
+    };
+
+    let (code, err) = match &outcome {
+        CommandOutcome::Finished { exit_code, .. } => (
+            *exit_code,
+            if *exit_code != 0 {
+                Some(format!("命令退出码 {exit_code}"))
+            } else {
+                None
+            },
+        ),
+        CommandOutcome::TimedOut { .. } => (-1, Some("命令执行超时".to_string())),
+        CommandOutcome::Cancelled => (-1, Some("已手动停止".to_string())),
+        CommandOutcome::SpawnError(e) => (-1, Some(e.clone())),
+    };
+    emit(ChatStreamEvent::Completed {
+        run_id: synthetic_run_id,
+        exit_code: code,
+        native_session_id: None,
+        session_id: None,
+        error: err,
+    });
+
+    outcome
+}
+
+async fn kill_child(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}

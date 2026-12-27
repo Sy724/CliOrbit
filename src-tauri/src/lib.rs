@@ -5,19 +5,27 @@ mod terminal;
 mod tray;
 mod updater;
 mod watcher;
+mod workflow_runner;
 
-use git::{GitScopeFilesReport, GitStatusReport};
+use git::{GitScopeFilesReport, GitStatusReport, WorktreeMergeResult, WorktreeStatusReport};
 use platform::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
+use workflow_runner::WorkflowManager;
+use session_hub_workflow::{
+    inspect_workspace_profile as profile_workspace,
+    recommend_workflow_plan_with_tier as build_workflow_recommendation, HumanAction,
+    WorkflowCostTier, WorkflowRecommendation, WorkflowRun, WorkflowRunDetail, WorkflowRunSummary,
+    WorkflowStage, WorkflowTemplate, WorkspaceProfile,
+};
 use session_hub_adapters::{
     adapter_for, default_adapters, lookup_codex_rollout_path,
     promote_codex_exec_thread_to_interactive, supersede_codex_fork_parent,
 };
 use session_hub_core::{
-    discover_all_clis, invalidate_path_cache, CliAdapter, CliScanResult, CliSource, ContentBlock,
-    DetectedCli, MessageRole, SessionDetail, SessionMessage, SessionQuery, SessionSummary,
-    SyncReport, TokenStatsReport, WorkspaceStat,
+    clear_cli_version_cache, discover_all_clis, invalidate_path_cache, load_cached_cli_scan,
+    CliAdapter, CliScanResult, CliSource, ContentBlock, DetectedCli, MessageRole, SessionDetail,
+    SessionMessage, SessionQuery, SessionSummary, SyncReport, TokenStatsReport, WorkspaceStat,
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
@@ -37,6 +45,7 @@ pub struct AppState {
     pub adapters: Vec<Arc<dyn CliAdapter>>,
     pub last_clis: Arc<Mutex<Vec<DetectedCli>>>,
     pub chat_manager: Arc<ChatManager>,
+    pub workflow_manager: Arc<WorkflowManager>,
     pub terminal_manager: Arc<TerminalManager>,
     pub updater_manager: Arc<UpdaterManager>,
     pub close_to_tray: Arc<AtomicBool>,
@@ -46,27 +55,58 @@ pub struct AppState {
 
 #[tauri::command]
 async fn detect_clis(
+    app: AppHandle,
     state: State<'_, AppState>,
     force_refresh: Option<bool>,
 ) -> Result<CliScanResult, String> {
     let counts = state.index.counts_by_source().unwrap_or_default();
 
     if force_refresh != Some(true) {
-        let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
-        if !guard.is_empty() && guard.iter().any(|c| c.installed) {
-            for cli in guard.iter_mut() {
-                cli.session_count = cli
-                    .source
-                    .and_then(|s| counts.get(&s).copied())
-                    .unwrap_or(0);
+        {
+            let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
+            if !guard.is_empty() && guard.iter().any(|c| c.installed) {
+                for cli in guard.iter_mut() {
+                    cli.session_count = cli
+                        .source
+                        .and_then(|s| counts.get(&s).copied())
+                        .unwrap_or(0);
+                }
+                return Ok(CliScanResult {
+                    clis: guard.clone(),
+                    scanned_at: chrono::Utc::now().timestamp_millis(),
+                });
             }
-            return Ok(CliScanResult {
-                clis: guard.clone(),
-                scanned_at: chrono::Utc::now().timestamp_millis(),
+        }
+
+        // Cold start fast-path: return persisted CLI scan immediately and revalidate in background
+        if let Some(cached) = load_cached_cli_scan(&counts) {
+            {
+                let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
+                *guard = cached.clis.clone();
+            }
+            let cached_clis = cached.clis.clone();
+            let last_clis = state.last_clis.clone();
+            let index = state.index.clone();
+            tauri::async_runtime::spawn(async move {
+                let latest_counts = index.counts_by_source().unwrap_or_default();
+                let fresh = discover_all_clis(&latest_counts).await;
+                let changed = {
+                    let mut guard = last_clis.lock().expect("cli snapshot mutex poisoned");
+                    let diff = *guard != fresh.clis;
+                    if diff || *guard == cached_clis {
+                        *guard = fresh.clis.clone();
+                    }
+                    diff
+                };
+                if changed {
+                    let _ = app.emit("clis-updated", &fresh);
+                }
             });
+            return Ok(cached);
         }
     } else {
         invalidate_path_cache().await;
+        clear_cli_version_cache();
     }
 
     let scan = discover_all_clis(&counts).await;
@@ -840,7 +880,347 @@ fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
 
 #[tauri::command]
 fn tray_get_running_count(state: State<'_, AppState>) -> usize {
-    state.chat_manager.active_count()
+    state.chat_manager.active_count() + state.workflow_manager.active_count()
+}
+
+#[tauri::command]
+async fn list_workflow_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkflowTemplate>, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.list_workflow_templates())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_workflow_template(
+    state: State<'_, AppState>,
+    template: WorkflowTemplate,
+) -> Result<WorkflowTemplate, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.upsert_workflow_template(&template))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_workflow_template(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.delete_workflow_template(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reset_builtin_workflow_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkflowTemplate>, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.reset_builtin_workflow_templates())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_workflow_runs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<WorkflowRunSummary>, String> {
+    let index = state.index.clone();
+    let max_items = limit.unwrap_or(100);
+    tokio::task::spawn_blocking(move || index.list_workflow_runs(max_items))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_workflow_run_detail(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Option<WorkflowRunDetail>, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || index.get_workflow_run_detail(&run_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_workflow_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    template_id: String,
+    workspace_path: String,
+    goal: String,
+    stages_override: Option<Vec<WorkflowStage>>,
+    reuse_same_cli_session: Option<bool>,
+    cost_tier: Option<WorkflowCostTier>,
+    max_budget_usd: Option<f64>,
+    use_worktree: Option<bool>,
+) -> Result<WorkflowRun, String> {
+    let wf_mgr = state.workflow_manager.clone();
+    let index = state.index.clone();
+    let adapters = state.adapters.clone();
+    let chat_mgr = state.chat_manager.clone();
+    let reuse = reuse_same_cli_session.unwrap_or(true);
+    let tier = cost_tier.unwrap_or_default();
+    let wt = use_worktree.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        wf_mgr.start_run(
+            app,
+            index,
+            adapters,
+            chat_mgr,
+            template_id,
+            workspace_path,
+            goal,
+            stages_override,
+            reuse,
+            tier,
+            max_budget_usd,
+            wt,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn workflow_human_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    action: HumanAction,
+) -> Result<WorkflowRun, String> {
+    state.workflow_manager.resume_with_action(
+        app,
+        state.index.clone(),
+        state.adapters.clone(),
+        state.chat_manager.clone(),
+        run_id,
+        action,
+    )
+}
+
+#[tauri::command]
+async fn cancel_workflow_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    Ok(state
+        .workflow_manager
+        .cancel_run(&run_id, &state.chat_manager))
+}
+
+#[tauri::command]
+async fn delete_workflow_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    let _ = state
+        .workflow_manager
+        .cancel_run(&run_id, &state.chat_manager);
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Ok(Some(run)) = index.get_workflow_run(&run_id) {
+            if !run.worktree_cleaned {
+                if let (Some(origin), Some(wt_root)) =
+                    (run.origin_workspace_path.as_deref(), run.worktree_path.as_deref())
+                {
+                    let _ = git::cleanup_workflow_worktree(
+                        origin,
+                        wt_root,
+                        run.worktree_branch.as_deref(),
+                        true,
+                    );
+                }
+            }
+        }
+        index.delete_workflow_run(&run_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn workflow_worktree_status(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Option<WorktreeStatusReport>, String> {
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(run) = index.get_workflow_run(&run_id).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let (Some(origin), Some(wt_root), Some(branch)) = (
+            run.origin_workspace_path.as_deref(),
+            run.worktree_path.as_deref(),
+            run.worktree_branch.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        let base = run.worktree_base_branch.as_deref().unwrap_or("HEAD");
+        git::worktree_status(origin, wt_root, branch, base).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn workflow_merge_worktree(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    commit_message: String,
+    cleanup_after: bool,
+) -> Result<WorktreeMergeResult, String> {
+    if state.workflow_manager.is_running(&run_id) {
+        return Err("工作流仍在运行中，请先完成或中止后再合并".to_string());
+    }
+    let index = state.index.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut run = index
+            .get_workflow_run(&run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流运行记录".to_string())?;
+        let (Some(origin), Some(wt_root), Some(branch)) = (
+            run.origin_workspace_path.clone(),
+            run.worktree_path.clone(),
+            run.worktree_branch.clone(),
+        ) else {
+            return Err("该工作流未使用 Git Worktree 隔离".to_string());
+        };
+        let merged = git::merge_workflow_worktree(
+            &origin,
+            &wt_root,
+            &branch,
+            &commit_message,
+            cleanup_after,
+        )?;
+        if cleanup_after {
+            run.worktree_cleaned = true;
+            run.updated_at = chrono::Utc::now().timestamp_millis();
+            let _ = index.update_workflow_run(&run);
+        }
+        if let Ok(Some(detail)) = index.get_workflow_run_detail(&run.id) {
+            let _ = app.emit("workflow-run-updated", &detail);
+        }
+        Ok(merged)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(result)
+}
+
+#[tauri::command]
+async fn workflow_cleanup_worktree(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    delete_branch: Option<bool>,
+) -> Result<bool, String> {
+    let _ = state
+        .workflow_manager
+        .cancel_run(&run_id, &state.chat_manager);
+    let index = state.index.clone();
+    let del_branch = delete_branch.unwrap_or(true);
+    tokio::task::spawn_blocking(move || {
+        let mut run = index
+            .get_workflow_run(&run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流运行记录".to_string())?;
+        let (Some(origin), Some(wt_root)) =
+            (run.origin_workspace_path.clone(), run.worktree_path.clone())
+        else {
+            return Ok(false);
+        };
+        git::cleanup_workflow_worktree(
+            &origin,
+            &wt_root,
+            run.worktree_branch.as_deref(),
+            del_branch,
+        )?;
+        run.worktree_cleaned = true;
+        run.updated_at = chrono::Utc::now().timestamp_millis();
+        let _ = index.update_workflow_run(&run);
+        if let Ok(Some(detail)) = index.get_workflow_run_detail(&run.id) {
+            let _ = app.emit("workflow-run-updated", &detail);
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn resolve_installed_cli_sources(state: &State<'_, AppState>) -> Vec<CliSource> {
+    let snapshot: Vec<CliSource> = {
+        let guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
+        guard
+            .iter()
+            .filter(|c| c.installed && c.session_supported)
+            .filter_map(|c| c.source)
+            .collect()
+    };
+    if !snapshot.is_empty() {
+        return snapshot;
+    }
+    let counts = state.index.counts_by_source().unwrap_or_default();
+    let scan = discover_all_clis(&counts).await;
+    {
+        let mut guard = state.last_clis.lock().expect("cli snapshot mutex poisoned");
+        *guard = scan.clis.clone();
+    }
+    scan.clis
+        .iter()
+        .filter(|c| c.installed && c.session_supported)
+        .filter_map(|c| c.source)
+        .collect()
+}
+
+#[tauri::command]
+async fn inspect_workspace_profile(workspace_path: String) -> Result<WorkspaceProfile, String> {
+    tokio::task::spawn_blocking(move || profile_workspace(&workspace_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn recommend_workflow_plan(
+    state: State<'_, AppState>,
+    goal: String,
+    workspace_path: String,
+    cost_tier: Option<WorkflowCostTier>,
+) -> Result<WorkflowRecommendation, String> {
+    let installed = resolve_installed_cli_sources(&state).await;
+    let profile = tokio::task::spawn_blocking(move || profile_workspace(&workspace_path))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(build_workflow_recommendation(
+        &goal,
+        &profile,
+        &installed,
+        cost_tier.unwrap_or_default(),
+    ))
+}
+
+#[tauri::command]
+async fn ai_generate_workflow_plan(
+    state: State<'_, AppState>,
+    goal: String,
+    workspace_path: String,
+    source: Option<CliSource>,
+) -> Result<WorkflowRecommendation, String> {
+    let installed = resolve_installed_cli_sources(&state).await;
+    workflow_runner::ai_generate_workflow_plan(
+        state.chat_manager.clone(),
+        goal,
+        workspace_path,
+        installed,
+        source,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -953,15 +1333,9 @@ pub(crate) fn apply_main_window_effects(win: &tauri::WebviewWindow) {
             interactive: false,
         });
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "macos"))]
     {
-        let _ = win.set_effects(tauri::utils::config::WindowEffectsConfig {
-            effects: vec![tauri::window::Effect::Mica],
-            state: None,
-            radius: None,
-            color: None,
-            interactive: false,
-        });
+        let _ = win;
     }
 }
 
@@ -996,6 +1370,7 @@ pub fn run() {
     let adapters = default_adapters();
     let last_clis = Arc::new(Mutex::new(Vec::new()));
     let chat_manager = Arc::new(ChatManager::new());
+    let workflow_manager = Arc::new(WorkflowManager::new());
     let terminal_manager = Arc::new(TerminalManager::new());
     let updater_manager = Arc::new(UpdaterManager::default());
     let close_to_tray = Arc::new(AtomicBool::new(true));
@@ -1009,6 +1384,7 @@ pub fn run() {
     let close_flag_win = close_to_tray.clone();
     let notif_map_for_setup = notification_sessions.clone();
     let exit_chat_manager = chat_manager.clone();
+    let exit_workflow_manager = workflow_manager.clone();
     let exit_terminal_manager = terminal_manager.clone();
     let exit_updater_manager = updater_manager.clone();
 
@@ -1021,6 +1397,7 @@ pub fn run() {
             adapters,
             last_clis,
             chat_manager,
+            workflow_manager,
             terminal_manager,
             updater_manager,
             close_to_tray,
@@ -1065,12 +1442,14 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
+                        exit_workflow_manager.cancel_all(&exit_chat_manager);
                         exit_chat_manager.cancel_all();
                         exit_terminal_manager.close_all();
                         exit_updater_manager.cancel_background_update();
                     }
                 }
                 WindowEvent::Destroyed => {
+                    exit_workflow_manager.cancel_all(&exit_chat_manager);
                     exit_chat_manager.cancel_all();
                     exit_terminal_manager.close_all();
                     exit_updater_manager.cancel_background_update();
@@ -1126,6 +1505,22 @@ pub fn run() {
             tray_action,
             tray_hide_popover,
             tray_resize_popover,
+            list_workflow_templates,
+            save_workflow_template,
+            delete_workflow_template,
+            reset_builtin_workflow_templates,
+            list_workflow_runs,
+            get_workflow_run_detail,
+            start_workflow_run,
+            workflow_human_action,
+            cancel_workflow_run,
+            delete_workflow_run,
+            workflow_worktree_status,
+            workflow_merge_worktree,
+            workflow_cleanup_worktree,
+            inspect_workspace_profile,
+            recommend_workflow_plan,
+            ai_generate_workflow_plan,
             terminal_create,
             terminal_write,
             terminal_resize,

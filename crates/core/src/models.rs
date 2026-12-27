@@ -43,6 +43,27 @@ impl fmt::Display for CliSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionMode {
+    #[default]
+    Default,
+    Plan,
+    AcceptEdits,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
@@ -241,6 +262,20 @@ pub struct DailyTokenStat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HourlyTokenStat {
+    pub hour: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+    pub session_count: usize,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceTokenStat {
     pub source: CliSource,
     pub display_name: String,
@@ -282,6 +317,8 @@ pub struct TokenStatsReport {
     pub cache_hit_rate: f64,
     pub estimated_cost_usd: f64,
     pub daily: Vec<DailyTokenStat>,
+    #[serde(default)]
+    pub hourly: Vec<HourlyTokenStat>,
     pub by_source: Vec<SourceTokenStat>,
     pub by_model: Vec<ModelTokenStat>,
     pub by_workspace: Vec<WorkspaceTokenStat>,

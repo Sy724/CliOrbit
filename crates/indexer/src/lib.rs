@@ -1,11 +1,13 @@
+mod workflow_store;
+
 use anyhow::{Context, Result};
-use chrono::{Local, TimeZone};
+use chrono::{Local, TimeZone, Timelike};
 use rusqlite::{params, Connection};
 use session_hub_core::adapter::file_stat;
 use session_hub_core::{
-    estimate_cost_usd, CliAdapter, CliSource, DailyTokenStat, ModelTokenStat, SessionQuery,
-    SessionSummary, SourceTokenStat, SyncReport, TokenStatsReport, TokenUsage, WorkspaceStat,
-    WorkspaceTokenStat,
+    estimate_cost_usd, CliAdapter, CliSource, DailyTokenStat, HourlyTokenStat, ModelTokenStat,
+    SessionQuery, SessionSummary, SourceTokenStat, SyncReport, TokenStatsReport, TokenUsage,
+    WorkspaceStat, WorkspaceTokenStat,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -133,45 +135,189 @@ impl SessionIndex {
                 body,
                 tokenize = 'unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS workflow_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                builtin INTEGER NOT NULL DEFAULT 0,
+                stages_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                id TEXT PRIMARY KEY,
+                template_id TEXT NOT NULL,
+                template_name TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                goal TEXT NOT NULL,
+                stages_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                current_stage_index INTEGER NOT NULL,
+                pause_reason TEXT,
+                pending_feedback TEXT,
+                stage_sessions_json TEXT NOT NULL DEFAULT '{}',
+                reject_loops_json TEXT NOT NULL DEFAULT '{}',
+                reuse_same_cli_session INTEGER NOT NULL DEFAULT 1,
+                cost_tier TEXT NOT NULL DEFAULT 'standard',
+                max_budget_usd REAL,
+                origin_workspace_path TEXT,
+                worktree_path TEXT,
+                worktree_branch TEXT,
+                worktree_base_branch TEXT,
+                worktree_cleaned INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                finished_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workflow_runs_updated ON workflow_runs(updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS workflow_stage_runs (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                stage_id TEXT NOT NULL,
+                stage_name TEXT NOT NULL,
+                stage_index INTEGER NOT NULL,
+                attempt INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                source TEXT,
+                model TEXT,
+                native_session_id TEXT,
+                session_id TEXT,
+                rendered_prompt TEXT NOT NULL,
+                output_text TEXT NOT NULL DEFAULT '',
+                command_exit_code INTEGER,
+                status TEXT NOT NULL,
+                verdict_json TEXT,
+                human_note TEXT,
+                error TEXT,
+                started_at INTEGER NOT NULL,
+                finished_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workflow_stage_runs_run ON workflow_stage_runs(run_id, started_at ASC);
             ",
         )?;
 
-        // One-time migration: if sessions already existed before turn_usages was added, force re-index once
-        let has_sessions: i64 =
-            conn.query_row("SELECT COUNT(*) FROM sessions WHERE (input_tokens + output_tokens + cache_read_tokens) > 0", [], |r| r.get(0))
-                .unwrap_or(0);
-        let has_turns: i64 = conn
-            .query_row("SELECT COUNT(*) FROM turn_usages", [], |r| r.get(0))
-            .unwrap_or(0);
-        if has_sessions > 0 && has_turns == 0 {
-            let _ = conn.execute("UPDATE sessions SET file_mtime = 0", []);
+        // Idempotent column migrations for existing workflow_runs tables
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN reuse_same_cli_session INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN cost_tier TEXT NOT NULL DEFAULT 'standard'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN max_budget_usd REAL",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN origin_workspace_path TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN worktree_path TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN worktree_branch TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN worktree_base_branch TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+
+        // Seed built-in workflow templates without overwriting user customizations
+        let builtin_list = session_hub_workflow::builtin_templates();
+        for tpl in &builtin_list {
+            let stages_json = serde_json::to_string(&tpl.stages)?;
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO workflow_templates (id, name, description, builtin, stages_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    tpl.id,
+                    tpl.name,
+                    tpl.description,
+                    if tpl.builtin { 1 } else { 0 },
+                    stages_json,
+                    tpl.created_at,
+                    tpl.updated_at,
+                ],
+            );
         }
 
-        // One-time cleanup: re-parse agy sessions whose cached title/preview still contains raw <USER_REQUEST> tags
+        // Recover any orphaned running workflows after an unexpected exit or restart
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let _ = conn.execute(
-            "UPDATE sessions SET file_mtime = 0 WHERE source = 'agy' AND (title LIKE '%<USER_REQUEST>%' OR preview LIKE '%<USER_REQUEST>%' OR searchable_body LIKE '%<USER_REQUEST>%')",
-            [],
+            "UPDATE workflow_runs
+             SET status = 'waiting_human',
+                 pause_reason = 'interrupted_by_restart',
+                 updated_at = ?1
+             WHERE status = 'running'",
+            params![now_ms],
+        );
+        let _ = conn.execute(
+            "UPDATE workflow_stage_runs
+             SET status = 'cancelled',
+                 error = COALESCE(error, '应用重启中断'),
+                 finished_at = COALESCE(finished_at, ?1)
+             WHERE status = 'running'",
+            params![now_ms],
         );
 
-        // One-time cleanup: re-parse Codex sessions whose cached title/preview/body captured injected AGENTS.md / <INSTRUCTIONS> blocks
-        let _ = conn.execute(
-            "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND (title LIKE '%AGENTS.md instructions%' OR preview LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%<INSTRUCTIONS>%')",
-            [],
-        );
+        let schema_version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
 
-        // Backfill all active continuations into multi-hop continuation target history
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO session_continuation_targets (origin_session_id, target_session_id, target_native_id, created_at)
-             SELECT origin_session_id, target_session_id, target_native_id, created_at FROM session_continuations",
-            [],
-        );
+        if schema_version < 1 {
+            // One-time migration: if sessions already existed before turn_usages was added, force re-index once
+            let has_sessions: i64 =
+                conn.query_row("SELECT COUNT(*) FROM sessions WHERE (input_tokens + output_tokens + cache_read_tokens) > 0", [], |r| r.get(0))
+                    .unwrap_or(0);
+            let has_turns: i64 = conn
+                .query_row("SELECT COUNT(*) FROM turn_usages", [], |r| r.get(0))
+                .unwrap_or(0);
+            if has_sessions > 0 && has_turns == 0 {
+                let _ = conn.execute("UPDATE sessions SET file_mtime = 0", []);
+            }
 
-        // One-time re-index for Codex rollouts whose file_path doesn't contain their stored native_id
-        // (fixes forked rollouts previously mis-indexed under the parent's native_id)
-        let _ = conn.execute(
-            "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND instr(file_path, native_id) = 0",
-            [],
-        );
+            // One-time cleanup: re-parse agy sessions whose cached title/preview still contains raw <USER_REQUEST> tags
+            let _ = conn.execute(
+                "UPDATE sessions SET file_mtime = 0 WHERE source = 'agy' AND (title LIKE '%<USER_REQUEST>%' OR preview LIKE '%<USER_REQUEST>%' OR searchable_body LIKE '%<USER_REQUEST>%')",
+                [],
+            );
+
+            // One-time cleanup: re-parse Codex sessions whose cached title/preview/body captured injected AGENTS.md / <INSTRUCTIONS> blocks
+            let _ = conn.execute(
+                "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND (title LIKE '%AGENTS.md instructions%' OR preview LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%AGENTS.md instructions%' OR searchable_body LIKE '%<INSTRUCTIONS>%')",
+                [],
+            );
+
+            // Backfill all active continuations into multi-hop continuation target history
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO session_continuation_targets (origin_session_id, target_session_id, target_native_id, created_at)
+                 SELECT origin_session_id, target_session_id, target_native_id, created_at FROM session_continuations",
+                [],
+            );
+
+            // One-time re-index for Codex rollouts whose file_path doesn't contain their stored native_id
+            // (fixes forked rollouts previously mis-indexed under the parent's native_id)
+            let _ = conn.execute(
+                "UPDATE sessions SET file_mtime = 0 WHERE source = 'codex' AND instr(file_path, native_id) = 0",
+                [],
+            );
+
+            let _ = conn.pragma_update(None, "user_version", 1);
+        }
 
         Ok(())
     }
@@ -221,6 +367,7 @@ impl SessionIndex {
                 }
             };
 
+            let mut changed_paths: Vec<PathBuf> = Vec::new();
             for path in files {
                 report.scanned_files += 1;
                 let path_str = path.to_string_lossy().to_string();
@@ -241,13 +388,19 @@ impl SessionIndex {
                     }
                 }
 
-                match adapter.parse_summary_and_text(&path) {
-                    Ok(Some(parsed)) => {
-                        to_upsert.push(parsed);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        report.errors.push(format!("{path_str}: parse failed: {e}"));
+                changed_paths.push(path);
+            }
+
+            if !changed_paths.is_empty() {
+                for (path, res) in adapter.parse_summaries_batch(&changed_paths) {
+                    match res {
+                        Ok(Some(parsed)) => to_upsert.push(parsed),
+                        Ok(None) => {}
+                        Err(e) => {
+                            report
+                                .errors
+                                .push(format!("{}: parse failed: {e}", path.to_string_lossy()));
+                        }
                     }
                 }
             }
@@ -1112,10 +1265,11 @@ impl SessionIndex {
     /// Aggregate exact per-turn Token usage and estimated API-equivalent cost.
     /// `days == Some(1)` represents "Today" starting from local midnight (00:00:00).
     pub fn compute_token_stats(&self, days: Option<u32>) -> Result<TokenStatsReport> {
+        let today_naive = Local::now().date_naive();
+        let is_today = days == Some(1);
         let cutoff_ms: i64 = match days {
             Some(d) => {
-                let today_midnight_ms = Local::now()
-                    .date_naive()
+                let today_midnight_ms = today_naive
                     .and_hms_opt(0, 0, 0)
                     .and_then(|naive| Local.from_local_datetime(&naive).earliest())
                     .map(|dt| dt.timestamp_millis())
@@ -1143,6 +1297,26 @@ impl SessionIndex {
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
                 FROM turn_usages
                 WHERE timestamp >= ?1
+                  AND NOT (
+                    source != 'agy' AND (
+                      EXISTS (
+                        SELECT 1 FROM session_continuations c
+                        INNER JOIN sessions tgt ON tgt.id = c.target_session_id
+                        WHERE c.origin_session_id = turn_usages.session_id
+                      )
+                      OR (
+                        EXISTS (
+                          SELECT 1 FROM session_continuation_targets ct
+                          INNER JOIN sessions orig ON orig.id = ct.origin_session_id
+                          WHERE ct.target_session_id = turn_usages.session_id
+                        )
+                        AND NOT EXISTS (
+                          SELECT 1 FROM session_continuations c
+                          WHERE c.target_session_id = turn_usages.session_id
+                        )
+                      )
+                    )
+                  )
                 ORDER BY timestamp ASC",
             )?;
             let rows = stmt.query_map([cutoff_ms], |r| {
@@ -1185,6 +1359,8 @@ impl SessionIndex {
         let mut distinct_sessions: HashSet<String> = HashSet::new();
 
         let mut daily_map: BTreeMap<String, (TokenUsage, HashSet<String>, f64)> = BTreeMap::new();
+        let mut hourly_buckets: [(TokenUsage, HashSet<String>, f64); 24] =
+            std::array::from_fn(|_| (TokenUsage::default(), HashSet::new(), 0.0));
         let mut source_map: HashMap<CliSource, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
         let mut model_map: HashMap<String, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
         let mut ws_map: HashMap<String, (TokenUsage, HashSet<String>, f64)> = HashMap::new();
@@ -1196,9 +1372,8 @@ impl SessionIndex {
             let cost = estimate_cost_usd(Some(&t.model), &t.usage);
             total_cost += cost;
 
-            let date_str = Local
-                .timestamp_millis_opt(t.timestamp)
-                .single()
+            let local_dt = Local.timestamp_millis_opt(t.timestamp).earliest();
+            let date_str = local_dt
                 .map(|dt| dt.format("%Y-%m-%d").to_string())
                 .unwrap_or_else(|| "Unknown".to_string());
             let d_entry = daily_map
@@ -1207,6 +1382,17 @@ impl SessionIndex {
             d_entry.0.add_assign(&t.usage);
             d_entry.1.insert(t.session_id.clone());
             d_entry.2 += cost;
+
+            if is_today {
+                if let Some(dt) = local_dt {
+                    if dt.date_naive() == today_naive {
+                        let h = (dt.hour() as usize).min(23);
+                        hourly_buckets[h].0.add_assign(&t.usage);
+                        hourly_buckets[h].1.insert(t.session_id.clone());
+                        hourly_buckets[h].2 += cost;
+                    }
+                }
+            }
 
             let s_entry = source_map
                 .entry(t.source)
@@ -1248,6 +1434,26 @@ impl SessionIndex {
                 estimated_cost_usd: round_cost(cost),
             })
             .collect();
+
+        let hourly: Vec<HourlyTokenStat> = if is_today && !turn_rows.is_empty() {
+            hourly_buckets
+                .into_iter()
+                .enumerate()
+                .map(|(h, (u, sids, cost))| HourlyTokenStat {
+                    hour: format!("{h:02}:00"),
+                    input_tokens: u.input_tokens,
+                    output_tokens: u.output_tokens,
+                    cache_read_tokens: u.cache_read_tokens,
+                    cache_write_tokens: u.cache_write_tokens,
+                    reasoning_tokens: u.reasoning_tokens,
+                    total_tokens: u.total_tokens(),
+                    session_count: sids.len(),
+                    estimated_cost_usd: round_cost(cost),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut by_source: Vec<SourceTokenStat> = source_map
             .into_iter()
@@ -1320,6 +1526,7 @@ impl SessionIndex {
             cache_hit_rate,
             estimated_cost_usd: round_cost(total_cost),
             daily,
+            hourly,
             by_source,
             by_model,
             by_workspace,
@@ -1475,6 +1682,10 @@ mod tests {
 
         let counts = index.counts_by_source().unwrap();
         assert_eq!(counts.get(&CliSource::Agy).copied(), Some(1));
+
+        // Agy desktop -> CLI continuations are additive, so both turns remain counted in token stats
+        let stats = index.compute_token_stats(None).unwrap();
+        assert_eq!(stats.total_tokens, 430);
 
         // Searching a term from the continuation still finds the unified origin session
         let hits = index
@@ -1713,6 +1924,11 @@ mod tests {
         let cont = index.get_continuation("codex:id-a").unwrap().unwrap();
         assert_eq!(cont.0, "codex:id-c");
 
+        // Token analytics must deduplicate superseded Codex fork ancestors and only count the latest target
+        let stats = index.compute_token_stats(None).unwrap();
+        assert_eq!(stats.total_tokens, 600);
+        assert_eq!(stats.total_sessions, 1);
+
         // Deleting archived origin removes all multi-hop target files as well
         assert!(index.toggle_archive("codex:id-a").unwrap());
         index
@@ -1750,5 +1966,92 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].message_count, 2);
         assert!(list[0].file_path.ends_with("same_extra.jsonl"));
+    }
+
+    #[test]
+    fn today_token_stats_includes_hourly_breakdown() {
+        let today = Local::now().date_naive();
+        let ts_h2 = today
+            .and_hms_opt(2, 15, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .unwrap()
+            .to_rfc3339();
+        let ts_h10 = today
+            .and_hms_opt(10, 30, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .unwrap()
+            .to_rfc3339();
+        let ts_old = (today - chrono::Duration::days(3))
+            .and_hms_opt(14, 0, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .unwrap()
+            .to_rfc3339();
+
+        // Case 1: today has turns at 02:15 and 10:30 plus an older turn 3 days ago
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("claude/projects/-Users-sy-hourly");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("h1.jsonl");
+        {
+            let mut f = File::create(&file).unwrap();
+            writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"h1","cwd":"/Users/sy/hourly","timestamp":"{ts_old}","message":{{"role":"user","content":"Old"}}}}"#).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a0","sessionId":"h1","timestamp":"{ts_old}","message":{{"id":"m0","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Old reply"}}],"usage":{{"input_tokens":900,"output_tokens":100}}}}}}"#).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"h1","timestamp":"{ts_h2}","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Early reply"}}],"usage":{{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":50}}}}}}"#).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a2","sessionId":"h1","timestamp":"{ts_h10}","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Morning reply"}}],"usage":{{"input_tokens":200,"output_tokens":80}}}}}}"#).unwrap();
+        }
+
+        let adapter: Arc<dyn CliAdapter> =
+            Arc::new(ClaudeAdapter::with_root(tmp.path().join("claude")));
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(std::slice::from_ref(&adapter)).unwrap();
+
+        let today_stats = index.compute_token_stats(Some(1)).unwrap();
+        assert_eq!(today_stats.daily.len(), 1);
+        assert_eq!(today_stats.hourly.len(), 24);
+        assert_eq!(today_stats.total_tokens, 480);
+
+        assert_eq!(today_stats.hourly[2].hour, "02:00");
+        assert_eq!(today_stats.hourly[2].input_tokens, 120);
+        assert_eq!(today_stats.hourly[2].output_tokens, 30);
+        assert_eq!(today_stats.hourly[2].cache_read_tokens, 50);
+        assert_eq!(today_stats.hourly[2].total_tokens, 200);
+        assert_eq!(today_stats.hourly[2].session_count, 1);
+
+        assert_eq!(today_stats.hourly[10].hour, "10:00");
+        assert_eq!(today_stats.hourly[10].input_tokens, 200);
+        assert_eq!(today_stats.hourly[10].output_tokens, 80);
+        assert_eq!(today_stats.hourly[10].total_tokens, 280);
+        assert_eq!(today_stats.hourly[10].session_count, 1);
+
+        for (h, bucket) in today_stats.hourly.iter().enumerate() {
+            if h != 2 && h != 10 {
+                assert_eq!(bucket.total_tokens, 0);
+                assert_eq!(bucket.session_count, 0);
+            }
+        }
+
+        assert!(index.compute_token_stats(Some(7)).unwrap().hourly.is_empty());
+        assert!(index.compute_token_stats(None).unwrap().hourly.is_empty());
+
+        // Case 2: index only has older turn -> today hourly is empty
+        let tmp_old = TempDir::new().unwrap();
+        let proj_old = tmp_old.path().join("claude/projects/-Users-sy-old");
+        std::fs::create_dir_all(&proj_old).unwrap();
+        {
+            let mut f = File::create(proj_old.join("old.jsonl")).unwrap();
+            writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"old1","cwd":"/Users/sy/old","timestamp":"{ts_old}","message":{{"role":"user","content":"Old only"}}}}"#).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"old1","timestamp":"{ts_old}","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"Old reply"}}],"usage":{{"input_tokens":500,"output_tokens":50}}}}}}"#).unwrap();
+        }
+        let adapter_old: Arc<dyn CliAdapter> =
+            Arc::new(ClaudeAdapter::with_root(tmp_old.path().join("claude")));
+        let index_old = SessionIndex::open(&tmp_old.path().join("idx.sqlite")).unwrap();
+        index_old
+            .sync_all(std::slice::from_ref(&adapter_old))
+            .unwrap();
+        assert!(index_old
+            .compute_token_stats(Some(1))
+            .unwrap()
+            .hourly
+            .is_empty());
     }
 }

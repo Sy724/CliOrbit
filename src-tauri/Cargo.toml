@@ -24,6 +24,7 @@ session-hub-adapters = { path = "../crates/adapters" }
 session-hub-core = { path = "../crates/core" }
 session-hub-indexer = { path = "../crates/indexer" }
 session-hub-runner = { path = "../crates/runner" }
+session-hub-workflow = { path = "../crates/workflow" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
@@ -32,3 +33,6 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+
+[dev-dependencies]
+tempfile.workspace = true

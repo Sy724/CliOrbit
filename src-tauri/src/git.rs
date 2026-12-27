@@ -618,3 +618,526 @@ pub fn git_checkout_branch(
         Err(if !e.is_empty() { e } else { s })
     }
 }
+
+/// Collect a concise, lockfile-free, UTF-8-safe snapshot of the workspace's git status,
+/// stat summary, and compact `-U2` diff to inject objective ground-truth context without wasting tokens.
+#[allow(dead_code)]
+pub fn collect_workflow_git_diff(workspace_path: &str, max_bytes: usize) -> String {
+    collect_workflow_git_diff_with_context(workspace_path, max_bytes, 2)
+}
+
+pub fn collect_workflow_git_diff_with_context(
+    workspace_path: &str,
+    max_bytes: usize,
+    context_lines: u8,
+) -> String {
+    const DIFF_EXCLUDES: &[&str] = &[
+        ":(exclude)Cargo.lock",
+        ":(exclude)pnpm-lock.yaml",
+        ":(exclude)package-lock.json",
+        ":(exclude)yarn.lock",
+        ":(exclude)bun.lock",
+        ":(exclude)bun.lockb",
+        ":(exclude)*.min.js",
+        ":(exclude)*.min.css",
+        ":(exclude)dist/**",
+        ":(exclude)target/**",
+        ":(exclude)node_modules/**",
+        ":(exclude)src-tauri/gen/**",
+        ":(exclude)*.snap",
+        ":(exclude)*.svg",
+        ":(exclude)*.map",
+        ":(exclude)*.pbtxt",
+    ];
+
+    let p = Path::new(workspace_path);
+    if !p.is_dir() {
+        return String::new();
+    }
+    let Ok(root_out) = run_git(workspace_path, &["rev-parse", "--show-toplevel"]) else {
+        return String::new();
+    };
+    if !root_out.status.success() {
+        return String::new();
+    }
+    let repo_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+    if repo_root.is_empty() {
+        return String::new();
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    if let Ok(status_out) = run_git(&repo_root, &["status", "--short"]) {
+        if status_out.status.success() {
+            let s = String::from_utf8_lossy(&status_out.stdout).trim().to_string();
+            if !s.is_empty() {
+                sections.push(format!("# git status --short\n{s}"));
+            }
+        }
+    }
+
+    let mut stat_args = vec!["diff", "--stat", "HEAD", "--", "."];
+    stat_args.extend_from_slice(DIFF_EXCLUDES);
+    if let Ok(stat_out) = run_git(&repo_root, &stat_args) {
+        if stat_out.status.success() {
+            let s = String::from_utf8_lossy(&stat_out.stdout).trim().to_string();
+            if !s.is_empty() {
+                sections.push(format!("# git diff --stat\n{s}"));
+            }
+        }
+    }
+
+    let ctx_arg = format!("-U{}", context_lines.min(5));
+    let mut diff_head_args = vec!["diff", ctx_arg.as_str(), "HEAD", "--", "."];
+    diff_head_args.extend_from_slice(DIFF_EXCLUDES);
+    let diff_text = match run_git(&repo_root, &diff_head_args) {
+        Ok(out) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        _ => {
+            let mut parts = Vec::new();
+            let mut cached_args = vec!["diff", ctx_arg.as_str(), "--cached", "--", "."];
+            cached_args.extend_from_slice(DIFF_EXCLUDES);
+            if let Ok(out) = run_git(&repo_root, &cached_args) {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        parts.push(s);
+                    }
+                }
+            }
+            let mut wt_args = vec!["diff", ctx_arg.as_str(), "--", "."];
+            wt_args.extend_from_slice(DIFF_EXCLUDES);
+            if let Ok(out) = run_git(&repo_root, &wt_args) {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        parts.push(s);
+                    }
+                }
+            }
+            parts.join("\n")
+        }
+    };
+    if !diff_text.is_empty() {
+        sections.push(diff_text);
+    }
+
+    let combined = sections.join("\n\n");
+    if combined.is_empty() {
+        return String::new();
+    }
+    if combined.len() <= max_bytes {
+        combined
+    } else {
+        let truncated = session_hub_workflow::truncate_utf8(&combined, max_bytes);
+        format!("{truncated}\n... (diff truncated to save tokens)")
+    }
+}
+
+// ---------- Git Worktree Isolation for Multi-Agent Workflows ----------
+
+#[derive(Debug, Clone)]
+pub struct CreatedWorktree {
+    pub worktree_root: String,
+    pub effective_workspace: String,
+    pub branch: String,
+    pub base_branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeStatusReport {
+    pub exists: bool,
+    pub branch: String,
+    pub base_branch: String,
+    pub main_current_branch: String,
+    pub main_dirty: bool,
+    pub uncommitted_files: usize,
+    pub ahead_commits: u32,
+    pub total_additions: u32,
+    pub total_deletions: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeResult {
+    pub merged_into_branch: String,
+    pub worktree_branch: String,
+    pub committed_changes: bool,
+    pub cleaned_up: bool,
+    pub message: String,
+}
+
+fn worktrees_base_dir() -> Result<std::path::PathBuf, String> {
+    let root = dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "无法确定本地数据目录以创建 Worktree".to_string())?;
+    let dir = root.join("com.local.cli-orbit").join("worktrees");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 worktrees 目录失败: {e}"))?;
+    Ok(dir)
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "repo".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+fn current_branch_name(repo_dir: &str) -> String {
+    if let Ok(out) = run_git(repo_dir, &["symbolic-ref", "--short", "HEAD"]) {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    if let Ok(out) = run_git(repo_dir, &["rev-parse", "--short", "HEAD"]) {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "HEAD".to_string()
+}
+
+fn is_dirty(repo_dir: &str) -> bool {
+    run_git(repo_dir, &["status", "--porcelain"])
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn count_commits_between(repo_dir: &str, base: &str, target: &str) -> u32 {
+    let range = format!("{base}..{target}");
+    run_git(repo_dir, &["rev-list", "--count", &range])
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+pub fn create_workflow_worktree(
+    workspace_path: &str,
+    run_short_id: &str,
+) -> Result<CreatedWorktree, String> {
+    let ws = Path::new(workspace_path);
+    if !ws.is_dir() {
+        return Err("目标工作目录不存在".to_string());
+    }
+
+    let root_out = run_git(workspace_path, &["rev-parse", "--show-toplevel"])?;
+    if !root_out.status.success() {
+        return Err("该目录不是 Git 仓库，无法启用 Git Worktree 隔离".to_string());
+    }
+    let repo_root_str = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+    let repo_root = Path::new(&repo_root_str);
+
+    let head_check = run_git(&repo_root_str, &["rev-parse", "--verify", "HEAD"])?;
+    if !head_check.status.success() {
+        return Err("该 Git 仓库尚无任何提交（HEAD 不存在），请先创建初始提交后再启用 Worktree 隔离".to_string());
+    }
+
+    let base_branch = current_branch_name(&repo_root_str);
+
+    // Preserve relative subdirectory if user launched from inside a subfolder of the repo
+    let rel_subdir = ws
+        .canonicalize()
+        .ok()
+        .zip(repo_root.canonicalize().ok())
+        .and_then(|(w, r)| w.strip_prefix(&r).ok().map(std::path::PathBuf::from))
+        .unwrap_or_default();
+
+    let repo_name = repo_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo");
+    let slug = sanitize_slug(repo_name);
+    let short_clean = sanitize_slug(run_short_id);
+    let branch = format!("cliorbit/wf-{short_clean}");
+
+    let base_dir = worktrees_base_dir()?;
+    let wt_root = base_dir.join(format!("{slug}-{short_clean}"));
+    let wt_root_str = wt_root.to_string_lossy().to_string();
+
+    let add_out = run_git(
+        &repo_root_str,
+        &["worktree", "add", "-b", &branch, &wt_root_str, "HEAD"],
+    )?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(format!("创建 Git Worktree 失败: {stderr}"));
+    }
+
+    let effective_path = if rel_subdir.as_os_str().is_empty() {
+        wt_root.clone()
+    } else {
+        wt_root.join(rel_subdir)
+    };
+    let effective_workspace = if effective_path.is_dir() {
+        effective_path.to_string_lossy().to_string()
+    } else {
+        wt_root_str.clone()
+    };
+
+    Ok(CreatedWorktree {
+        worktree_root: wt_root_str,
+        effective_workspace,
+        branch,
+        base_branch,
+    })
+}
+
+pub fn worktree_status(
+    origin_workspace: &str,
+    worktree_root: &str,
+    branch: &str,
+    base_branch: &str,
+) -> Result<WorktreeStatusReport, String> {
+    let main_current_branch = current_branch_name(origin_workspace);
+    let main_dirty = is_dirty(origin_workspace);
+    let exists = Path::new(worktree_root).is_dir();
+    if !exists {
+        return Ok(WorktreeStatusReport {
+            exists: false,
+            branch: branch.to_string(),
+            base_branch: base_branch.to_string(),
+            main_current_branch,
+            main_dirty,
+            uncommitted_files: 0,
+            ahead_commits: 0,
+            total_additions: 0,
+            total_deletions: 0,
+        });
+    }
+
+    let wt_git = git_status(worktree_root)?;
+    let ahead_commits = count_commits_between(origin_workspace, &main_current_branch, branch);
+
+    Ok(WorktreeStatusReport {
+        exists: true,
+        branch: branch.to_string(),
+        base_branch: base_branch.to_string(),
+        main_current_branch,
+        main_dirty,
+        uncommitted_files: wt_git.files.len(),
+        ahead_commits,
+        total_additions: wt_git.total_additions,
+        total_deletions: wt_git.total_deletions,
+    })
+}
+
+pub fn merge_workflow_worktree(
+    origin_workspace: &str,
+    worktree_root: &str,
+    branch: &str,
+    commit_message: &str,
+    cleanup_after: bool,
+) -> Result<WorktreeMergeResult, String> {
+    if !Path::new(worktree_root).is_dir() {
+        return Err("隔离 Worktree 目录不存在或已被清理".to_string());
+    }
+    let root_out = run_git(origin_workspace, &["rev-parse", "--show-toplevel"])?;
+    if !root_out.status.success() {
+        return Err("主工作区已不是有效的 Git 仓库".to_string());
+    }
+    let origin_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+
+    if is_dirty(&origin_root) {
+        return Err("主工作区存在未提交改动，请先提交或暂存后再合并".to_string());
+    }
+
+    let mut committed_changes = false;
+    if is_dirty(worktree_root) {
+        let msg = {
+            let t = commit_message.trim();
+            if t.is_empty() {
+                format!("feat: apply changes from {branch}")
+            } else {
+                t.to_string()
+            }
+        };
+        let _ = git_commit(worktree_root, &msg, true)?;
+        committed_changes = true;
+    }
+
+    let ahead = count_commits_between(&origin_root, "HEAD", branch);
+    if ahead == 0 {
+        return Err("隔离分支相对于当前主分支没有可合并的新改动".to_string());
+    }
+
+    let main_branch = current_branch_name(&origin_root);
+    let merge_msg = {
+        let t = commit_message.trim();
+        if t.is_empty() {
+            format!("Merge {branch} into {main_branch}")
+        } else {
+            format!("Merge {branch}: {t}")
+        }
+    };
+
+    let merge_out = run_git(&origin_root, &["merge", "--no-ff", branch, "-m", &merge_msg])?;
+    if !merge_out.status.success() {
+        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
+        // Always abort conflicted merge so the main repo stays clean
+        let _ = run_git(&origin_root, &["merge", "--abort"]);
+        let reason = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!(
+            "合并存在冲突，已自动中止以保护主工作区（隔离分支 {branch} 已保留）: {reason}"
+        ));
+    }
+
+    let mut cleaned_up = false;
+    if cleanup_after {
+        cleanup_workflow_worktree(&origin_root, worktree_root, Some(branch), true)?;
+        cleaned_up = true;
+    }
+
+    Ok(WorktreeMergeResult {
+        merged_into_branch: main_branch.clone(),
+        worktree_branch: branch.to_string(),
+        committed_changes,
+        cleaned_up,
+        message: format!("已成功合并 {branch} 到 {main_branch}"),
+    })
+}
+
+pub fn cleanup_workflow_worktree(
+    origin_workspace: &str,
+    worktree_root: &str,
+    branch: Option<&str>,
+    delete_branch: bool,
+) -> Result<(), String> {
+    if Path::new(origin_workspace).is_dir() {
+        let rm_out = run_git(
+            origin_workspace,
+            &["worktree", "remove", "--force", worktree_root],
+        );
+        if !matches!(rm_out, Ok(ref o) if o.status.success()) && Path::new(worktree_root).exists() {
+            let _ = std::fs::remove_dir_all(worktree_root);
+        }
+        let _ = run_git(origin_workspace, &["worktree", "prune"]);
+
+        if delete_branch {
+            if let Some(b) = branch {
+                // Only ever force-delete branches created by CliOrbit workflows
+                if b.starts_with("cliorbit/wf-") {
+                    let _ = run_git(origin_workspace, &["branch", "-D", b]);
+                }
+            }
+        }
+    } else if Path::new(worktree_root).exists() {
+        let _ = std::fs::remove_dir_all(worktree_root);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn init_test_repo(dir: &Path) {
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("git command should run");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@cliorbit.local"]);
+        run(&["config", "user.name", "CliOrbit Test"]);
+        std::fs::write(dir.join("hello.txt"), "initial\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "initial commit"]);
+    }
+
+    #[test]
+    fn worktree_lifecycle_isolates_and_merges_cleanly() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+
+        let short_id = format!("t{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt = create_workflow_worktree(&repo_str, &short_id).expect("should create worktree");
+        assert!(Path::new(&wt.worktree_root).is_dir());
+        assert!(wt.branch.starts_with("cliorbit/wf-"));
+
+        // Edit inside isolated worktree -> main repo stays untouched
+        std::fs::write(Path::new(&wt.worktree_root).join("feature.txt"), "from wt\n").unwrap();
+        assert!(!repo_dir.path().join("feature.txt").exists());
+
+        let status = worktree_status(&repo_str, &wt.worktree_root, &wt.branch, &wt.base_branch)
+            .expect("status should work");
+        assert!(status.exists);
+        assert!(!status.main_dirty);
+        assert_eq!(status.uncommitted_files, 1);
+
+        let merged = merge_workflow_worktree(
+            &repo_str,
+            &wt.worktree_root,
+            &wt.branch,
+            "add feature from workflow",
+            true,
+        )
+        .expect("merge should succeed");
+        assert!(merged.committed_changes);
+        assert!(merged.cleaned_up);
+        assert_eq!(merged.merged_into_branch, "main");
+        assert!(repo_dir.path().join("feature.txt").is_file());
+        assert!(!Path::new(&wt.worktree_root).exists());
+    }
+
+    #[test]
+    fn worktree_merge_aborts_cleanly_on_conflict() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+
+        let short_id = format!("c{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt = create_workflow_worktree(&repo_str, &short_id).expect("should create worktree");
+
+        // Conflicting edits on both worktree and main
+        std::fs::write(Path::new(&wt.worktree_root).join("hello.txt"), "worktree change\n").unwrap();
+        std::fs::write(repo_dir.path().join("hello.txt"), "main change\n").unwrap();
+        assert!(run_git(&repo_str, &["add", "hello.txt"]).unwrap().status.success());
+        assert!(run_git(&repo_str, &["commit", "-m", "main edit"]).unwrap().status.success());
+
+        let err = merge_workflow_worktree(
+            &repo_str,
+            &wt.worktree_root,
+            &wt.branch,
+            "conflicting change",
+            true,
+        );
+        assert!(err.is_err());
+        // Main repo must remain completely clean without unfinished merge state
+        assert!(!is_dirty(&repo_str));
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.path().join("hello.txt")).unwrap(),
+            "main change\n"
+        );
+        // Clean up test worktree
+        let _ = cleanup_workflow_worktree(&repo_str, &wt.worktree_root, Some(&wt.branch), true);
+    }
+}

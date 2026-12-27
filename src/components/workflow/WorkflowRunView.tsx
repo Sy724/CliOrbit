@@ -1,0 +1,1519 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  BookmarkPlus,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  CornerUpLeft,
+  Cpu,
+  ExternalLink,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  GitCommitHorizontal,
+  GitFork,
+  Loader2,
+  PanelLeftOpen,
+  PauseCircle,
+  Play,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  Wand2,
+  X,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import {
+  api,
+  formatTimestamp,
+  formatTokens,
+  formatUsd,
+  SOURCE_META,
+} from "../../api";
+import { useI18n } from "../../i18n";
+import { pathBasename } from "../../utils/path";
+import { titlebarDragProps } from "../../windowDrag";
+import { ChangesTabView } from "../ChangesTabView";
+import {
+  MarkdownRenderer,
+  type FilePreviewTarget,
+} from "../MarkdownRenderer";
+import { SelectField } from "../SelectField";
+import { StreamingTurnCard } from "../StreamingTurnCard";
+import { Tooltip } from "../Tooltip";
+import type {
+  ActiveChatTurn,
+  GitStatusReport,
+  HumanAction,
+  WorkflowCostTier,
+  WorkflowRecommendation,
+  WorkflowRun,
+  WorkflowRunDetail,
+  WorkflowStage,
+  WorkflowStageRun,
+  WorkspaceStat,
+  WorktreeStatusReport,
+} from "../../types";
+
+interface WorkflowRunViewProps {
+  detail: WorkflowRunDetail | null;
+  streamByStageRunId: Record<string, ActiveChatTurn>;
+  workspaces: WorkspaceStat[];
+  defaultWorkspace: string | null;
+  defaultTemplateId: string | null;
+  sidebarCollapsed: boolean;
+  sessionListCollapsed: boolean;
+  onExpandSidebar: () => void;
+  onExpandSessionList: () => void;
+  onHumanAction: (runId: string, action: HumanAction) => void;
+  onCancelRun: (runId: string) => void;
+  onRerun?: (run: WorkflowRun) => void;
+  onOpenSession: (sessionId: string) => void;
+  onOpenFile: (target: FilePreviewTarget) => void;
+  onLaunchSmartRun: (params: {
+    templateId: string;
+    workspacePath: string;
+    goal: string;
+    stagesOverride: WorkflowStage[];
+    reuseSameCliSession: boolean;
+    costTier: WorkflowCostTier;
+    maxBudgetUsd: number | null;
+    useWorktree: boolean;
+  }) => void;
+  onSaveRecommendationAsTemplate: (rec: WorkflowRecommendation) => void;
+  onNotify: (msg: string) => void;
+}
+
+function formatDuration(startMs: number, endMs: number): string {
+  const sec = Math.max(0, Math.floor((endMs - startMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${mins}m ${rem}s`;
+}
+
+function stripVerdictBlock(text: string): string {
+  const startMarker = "<<<WORKFLOW_VERDICT";
+  const endMarker = "WORKFLOW_VERDICT>>>";
+  const startIdx = text.lastIndexOf(startMarker);
+  if (startIdx === -1) return text.trim();
+  const endIdx = text.indexOf(endMarker, startIdx + startMarker.length);
+  if (endIdx === -1) return text.trim();
+  const before = text.slice(0, startIdx).trimEnd();
+  const after = text.slice(endIdx + endMarker.length).trimStart();
+  if (!after) return before;
+  if (!before) return after;
+  return `${before}\n\n${after}`;
+}
+
+function pauseReasonText(
+  t: ReturnType<typeof useI18n>["t"],
+  reason: string | null
+): string {
+  switch (reason) {
+    case "stage_pause_after":
+      return t("wf.pause.stage_pause_after");
+    case "verdict_unparsed":
+      return t("wf.pause.verdict_unparsed");
+    case "verdict_inferred_pass":
+      return t("wf.pause.verdict_inferred_pass");
+    case "verdict_inferred_reject":
+      return t("wf.pause.verdict_inferred_reject");
+    case "max_reject_loops_reached":
+      return t("wf.pause.max_reject_loops_reached");
+    case "review_rejected_no_target":
+      return t("wf.pause.review_rejected_no_target");
+    case "command_failed":
+      return t("wf.pause.command_failed");
+    case "stage_execution_error":
+      return t("wf.pause.stage_execution_error");
+    case "interrupted_by_restart":
+      return t("wf.pause.interrupted_by_restart");
+    case "budget_limit_reached":
+      return t("wf.pause.budget_limit_reached");
+    default:
+      return t("wf.pause.default");
+  }
+}
+
+function buildDefaultCommitMessage(goal: string): string {
+  const firstLine = goal
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return "chore: apply workflow changes";
+  const clipped = firstLine.length > 64 ? `${firstLine.slice(0, 64)}…` : firstLine;
+  return `feat: ${clipped}`;
+}
+
+export function WorkflowRunView({
+  detail,
+  streamByStageRunId,
+  workspaces,
+  defaultWorkspace,
+  defaultTemplateId,
+  sidebarCollapsed,
+  sessionListCollapsed,
+  onExpandSidebar,
+  onExpandSessionList,
+  onHumanAction,
+  onCancelRun,
+  onRerun,
+  onOpenSession,
+  onOpenFile,
+  onLaunchSmartRun,
+  onSaveRecommendationAsTemplate,
+  onNotify,
+}: WorkflowRunViewProps) {
+  const { locale, t } = useI18n();
+  const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(
+    null
+  );
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [humanNote, setHumanNote] = useState("");
+  const [rejectTargetId, setRejectTargetId] = useState<string>("");
+
+  // In-place Git Changes drawer & post-completion smart commit
+  const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
+  const [gitInfo, setGitInfo] = useState<GitStatusReport | null>(null);
+  const [loadingGit, setLoadingGit] = useState(false);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [committing, setCommitting] = useState(false);
+  const [wtStatus, setWtStatus] = useState<WorktreeStatusReport | null>(null);
+  const [wtCleanupAfter, setWtCleanupAfter] = useState(true);
+  const [wtMerging, setWtMerging] = useState(false);
+  const [wtCleaning, setWtCleaning] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Quick-Start Smart empty state
+  const [quickWs, setQuickWs] = useState(
+    defaultWorkspace || workspaces[0]?.workspacePath || ""
+  );
+  const [quickGoal, setQuickGoal] = useState("");
+  const [quickTier, setQuickTier] = useState<WorkflowCostTier>("standard");
+  const [quickBudget, setQuickBudget] = useState("");
+  const [quickUseWorktree, setQuickUseWorktree] = useState(() => {
+    try {
+      return localStorage.getItem("cliorbit.wf.useWorktree") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [quickRec, setQuickRec] = useState<WorkflowRecommendation | null>(null);
+  const [quickAiLoading, setQuickAiLoading] = useState(false);
+
+  useEffect(() => {
+    if (!quickWs && (defaultWorkspace || workspaces[0]?.workspacePath)) {
+      setQuickWs(defaultWorkspace || workspaces[0].workspacePath);
+    }
+  }, [defaultWorkspace, workspaces, quickWs]);
+
+  // Live instant recommendation preview as user types or changes cost tier in Quick Start
+  useEffect(() => {
+    if (detail) return;
+    if (!quickWs.trim()) return;
+    const goalText = quickGoal.trim() || "实现新功能";
+    const timer = window.setTimeout(() => {
+      api
+        .recommendWorkflowPlan(goalText, quickWs.trim(), quickTier)
+        .then((rec) => setQuickRec(rec))
+        .catch(() => {});
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [detail, quickWs, quickGoal, quickTier]);
+
+  const run = detail?.run ?? null;
+  const stageRuns = detail?.stageRuns ?? [];
+
+  const refreshGit = useCallback(async (ws: string | null) => {
+    if (!ws) {
+      setGitInfo(null);
+      return;
+    }
+    setLoadingGit(true);
+    try {
+      const report = await api.gitStatus(ws);
+      setGitInfo(report);
+    } catch {
+      setGitInfo(null);
+    } finally {
+      setLoadingGit(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (run?.status !== "running") return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [run?.status, run?.id]);
+
+  useEffect(() => {
+    if (run && (gitDrawerOpen || run.status === "completed")) {
+      void refreshGit(run.workspacePath);
+    }
+  }, [run?.id, run?.status, run?.workspacePath, gitDrawerOpen, refreshGit]);
+
+  const refreshWorktreeStatus = useCallback(async (runId: string | null) => {
+    if (!runId) {
+      setWtStatus(null);
+      return;
+    }
+    try {
+      const report = await api.workflowWorktreeStatus(runId);
+      setWtStatus(report);
+    } catch {
+      setWtStatus(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (run && run.worktreePath && !run.worktreeCleaned && run.status !== "running") {
+      void refreshWorktreeStatus(run.id);
+    } else {
+      setWtStatus(null);
+    }
+  }, [run?.id, run?.status, run?.worktreePath, run?.worktreeCleaned, refreshWorktreeStatus]);
+
+  useEffect(() => {
+    if (run?.status === "completed" || (run?.worktreePath && !run.worktreeCleaned)) {
+      setCommitMsg(buildDefaultCommitMessage(run.goal));
+    }
+  }, [run?.id, run?.status, run?.goal, run?.worktreePath, run?.worktreeCleaned]);
+
+  useEffect(() => {
+    if (!run) {
+      setSelectedStageId(null);
+      setSelectedAttemptId(null);
+      setGitDrawerOpen(false);
+      return;
+    }
+    const cur =
+      run.stages[run.currentStageIndex] ?? run.stages[run.stages.length - 1];
+    setSelectedStageId(cur?.id ?? null);
+    setSelectedAttemptId(null);
+    setHumanNote("");
+    const prevTarget =
+      cur?.rejectTargetStageId ||
+      run.stages[Math.max(0, run.currentStageIndex - 1)]?.id ||
+      run.stages[0]?.id ||
+      "";
+    setRejectTargetId(prevTarget);
+  }, [run?.id, run?.currentStageIndex, run?.status]);
+
+  const stageRunsForSelected = useMemo(() => {
+    if (!selectedStageId) return [];
+    return stageRuns.filter((sr) => sr.stageId === selectedStageId);
+  }, [stageRuns, selectedStageId]);
+
+  const activeStageRun: WorkflowStageRun | null = useMemo(() => {
+    if (stageRunsForSelected.length === 0) return null;
+    if (selectedAttemptId) {
+      const hit = stageRunsForSelected.find((s) => s.id === selectedAttemptId);
+      if (hit) return hit;
+    }
+    return stageRunsForSelected[stageRunsForSelected.length - 1];
+  }, [stageRunsForSelected, selectedAttemptId]);
+
+  const needsTrafficLightInset = sidebarCollapsed && sessionListCollapsed;
+  const expandButtons = (
+    <div className="flex items-center gap-1">
+      {sidebarCollapsed && (
+        <Tooltip content={t("layout.expandSidebar")} shortcut="⌘B">
+          <button
+            type="button"
+            onClick={onExpandSidebar}
+            className="btn-icon shrink-0"
+          >
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      )}
+      {!sidebarCollapsed && sessionListCollapsed && (
+        <Tooltip content={t("layout.expandSessionList")} shortcut="⌘⇧B">
+          <button
+            type="button"
+            onClick={onExpandSessionList}
+            className="btn-icon shrink-0"
+          >
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  );
+
+  const handleQuickAiDesign = async () => {
+    if (!quickGoal.trim() || !quickWs.trim() || quickAiLoading) return;
+    setQuickAiLoading(true);
+    try {
+      const rec = await api.aiGenerateWorkflowPlan(
+        quickGoal.trim(),
+        quickWs.trim(),
+        null
+      );
+      setQuickRec(rec);
+    } finally {
+      setQuickAiLoading(false);
+    }
+  };
+
+  const handleSmartCommit = async () => {
+    if (!run || !commitMsg.trim() || committing) return;
+    setCommitting(true);
+    try {
+      await api.gitCommit(run.workspacePath, commitMsg.trim(), true);
+      onNotify(t("wf.deliveryCommitted", { msg: commitMsg.trim() }));
+      await refreshGit(run.workspacePath);
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const handleMergeWorktree = async () => {
+    if (!run || wtMerging) return;
+    setWtMerging(true);
+    try {
+      const res = await api.workflowMergeWorktree(
+        run.id,
+        commitMsg.trim() || buildDefaultCommitMessage(run.goal),
+        wtCleanupAfter
+      );
+      onNotify(res.message);
+      if (!res.cleanedUp) {
+        await refreshWorktreeStatus(run.id);
+      }
+      await refreshGit(run.workspacePath);
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setWtMerging(false);
+    }
+  };
+
+  const handleCleanupWorktree = async () => {
+    if (!run || wtCleaning) return;
+    setWtCleaning(true);
+    try {
+      await api.workflowCleanupWorktree(run.id, true);
+      onNotify(t("wf.worktreeCleanedToast"));
+      setWtStatus(null);
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setWtCleaning(false);
+    }
+  };
+
+  // Smart Quick-Start empty state when no run is selected
+  if (!run) {
+    return (
+      <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+        <header
+          {...titlebarDragProps}
+          className={`glass-chrome flex h-12 shrink-0 items-center justify-between pr-3 ${
+            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
+          }`}
+        >
+          {expandButtons}
+        </header>
+
+        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+          <div className="w-full max-w-2xl space-y-5">
+            <div className="text-center space-y-1.5">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-400">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <h1 className="text-base font-semibold tracking-tight text-zinc-100">
+                {t("wf.quickStartTitle")}
+              </h1>
+              <p className="mx-auto max-w-md text-xs leading-relaxed text-zinc-400">
+                {t("wf.quickStartSubtitle")}
+              </p>
+            </div>
+
+            <div className="composer-card space-y-4 rounded-2xl border p-4">
+              <div className="flex items-center gap-2">
+                <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <SelectField
+                  value={quickWs}
+                  onChange={(e) => setQuickWs(e.target.value)}
+                >
+                  {workspaces.map((w) => (
+                    <option key={w.workspacePath} value={w.workspacePath}>
+                      {w.displayName} — {w.workspacePath}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+
+              <textarea
+                rows={3}
+                value={quickGoal}
+                onChange={(e) => setQuickGoal(e.target.value)}
+                placeholder={t("wf.smartPlaceholder")}
+                className="composer-textarea w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500"
+              />
+
+              {quickRec && (
+                <div className="space-y-2.5 border-t border-zinc-800/70 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-micro">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 font-medium text-indigo-300">
+                        <Zap className="h-3 w-3" />
+                        {t(
+                          `wf.intent.${quickRec.intent}` as Parameters<
+                            typeof t
+                          >[0]
+                        )}
+                      </span>
+                      {quickRec.profile.languages
+                        .concat(quickRec.profile.frameworks)
+                        .slice(0, 4)
+                        .map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-700/70 bg-zinc-800/70 px-1.5 py-0.5 text-zinc-300"
+                          >
+                            <Cpu className="h-2.5 w-2.5 text-zinc-400" />
+                            {tag}
+                          </span>
+                        ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!quickGoal.trim() || quickAiLoading}
+                      onClick={() => void handleQuickAiDesign()}
+                      className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-1 text-micro font-medium text-purple-300 transition hover:bg-purple-500/25 disabled:opacity-40"
+                    >
+                      {quickAiLoading ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      {quickAiLoading
+                        ? t("wf.smartAiGenerating")
+                        : t("wf.smartAiGenerateBtn")}
+                    </button>
+                  </div>
+
+                  {/* Mini horizontal stage preview */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                    {quickRec.stages.map((st, idx) => (
+                      <div key={st.id} className="flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-1 text-zinc-200">
+                          {st.kind === "command" ? (
+                            <Terminal className="h-3 w-3 text-cyan-400" />
+                          ) : (
+                            <span
+                              className={`h-2 w-2 rounded-full ${SOURCE_META[st.source].dotClass}`}
+                            />
+                          )}
+                          <span className="font-medium">{st.name}</span>
+                          {st.pauseAfter && (
+                            <PauseCircle className="h-3 w-3 text-amber-400" />
+                          )}
+                        </span>
+                        {idx < quickRec.stages.length - 1 && (
+                          <ArrowRight className="h-3 w-3 text-zinc-600" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <p className="text-micro leading-relaxed text-zinc-400">
+                    {quickRec.rationale}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/70 pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-zinc-900/90 p-0.5">
+                    {(["eco", "standard", "strict"] as const).map((tier) => (
+                      <button
+                        key={tier}
+                        type="button"
+                        onClick={() => setQuickTier(tier)}
+                        className={`rounded-md px-2 py-1 text-micro font-medium transition ${
+                          quickTier === tier
+                            ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                            : "text-zinc-500 hover:text-zinc-300"
+                        }`}
+                      >
+                        {t(`wf.tier.${tier}`)}
+                      </button>
+                    ))}
+                  </div>
+                  <label
+                    className="flex cursor-pointer items-center gap-1.5 text-micro text-zinc-300"
+                    title={t("wf.useWorktreeHint")}
+                  >
+                    <input
+                      type="checkbox"
+                      className="accent-cyan-500"
+                      checked={quickUseWorktree}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setQuickUseWorktree(checked);
+                        try {
+                          localStorage.setItem(
+                            "cliorbit.wf.useWorktree",
+                            checked ? "1" : "0"
+                          );
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    />
+                    <GitFork className="h-3 w-3 text-cyan-400" />
+                    <span>{t("wf.useWorktree")}</span>
+                  </label>
+                  <div className="flex items-center gap-1 text-micro text-zinc-500">
+                    <span>{t("wf.budgetLabel")}</span>
+                    <input
+                      type="number"
+                      min={0.01}
+                      step={0.1}
+                      value={quickBudget}
+                      onChange={(e) => setQuickBudget(e.target.value)}
+                      placeholder={t("wf.budgetPlaceholder")}
+                      className="h-7 w-20 rounded-md border border-zinc-800 bg-zinc-950/70 px-2 font-mono text-micro text-zinc-100 outline-none focus:border-indigo-500/60"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!quickRec}
+                    onClick={() =>
+                      quickRec && onSaveRecommendationAsTemplate(quickRec)
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    {t("wf.quickStartCustom")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !quickGoal.trim() ||
+                      !quickWs.trim() ||
+                      !quickRec ||
+                      !defaultTemplateId
+                    }
+                    onClick={() => {
+                      if (!quickRec || !defaultTemplateId) return;
+                      const parsed = Number(quickBudget);
+                      onLaunchSmartRun({
+                        templateId: defaultTemplateId,
+                        workspacePath: quickWs.trim(),
+                        goal: quickGoal.trim(),
+                        stagesOverride: quickRec.stages,
+                        reuseSameCliSession: true,
+                        costTier: quickTier,
+                        maxBudgetUsd:
+                          quickBudget.trim() && Number.isFinite(parsed) && parsed > 0
+                            ? parsed
+                            : null,
+                        useWorktree: quickUseWorktree,
+                      });
+                      setQuickGoal("");
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-4 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400 disabled:opacity-40"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    {t("wf.quickStartLaunch")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const liveStreamTurn = activeStageRun
+    ? streamByStageRunId[activeStageRun.id]
+    : undefined;
+  const cleanedOutput = activeStageRun
+    ? activeStageRun.kind === "agent"
+      ? stripVerdictBlock(activeStageRun.outputText)
+      : activeStageRun.outputText
+    : "";
+
+  const latestByStageId = new Map<string, WorkflowStageRun>();
+  const countByStageId = new Map<string, number>();
+  for (const sr of stageRuns) {
+    latestByStageId.set(sr.stageId, sr);
+    countByStageId.set(sr.stageId, (countByStageId.get(sr.stageId) ?? 0) + 1);
+  }
+
+  const rejectTargets = run.stages.slice(
+    0,
+    Math.min(run.stages.length, run.currentStageIndex + 1)
+  );
+
+  const recommendApprove = run.pauseReason === "verdict_inferred_pass";
+  const recommendReject = run.pauseReason === "verdict_inferred_reject";
+  const recommendRetry =
+    run.pauseReason === "stage_execution_error" ||
+    run.pauseReason === "command_failed";
+  const uncommittedCount = gitInfo?.files.length ?? 0;
+
+  return (
+    <div className="flex min-w-0 flex-1 overflow-hidden">
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-zinc-950">
+        {/* Top Liquid Glass header matching ConversationView */}
+        <header
+          {...titlebarDragProps}
+          className={`glass-chrome flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/70 pr-3 ${
+            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            {expandButtons}
+            <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" />
+            <span className="truncate text-xs font-semibold text-zinc-100">
+              {run.templateName}
+            </span>
+            <span className="shrink-0 rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-micro text-zinc-400">
+              {pathBasename(run.originWorkspacePath ?? run.workspacePath)}
+            </span>
+            {run.worktreeBranch && (
+              <Tooltip
+                content={
+                  run.worktreeCleaned
+                    ? `${run.worktreeBranch} (${t("wf.worktreeCleaned")})`
+                    : run.worktreePath || run.worktreeBranch
+                }
+              >
+                <button
+                  type="button"
+                  disabled={Boolean(run.worktreeCleaned) || !run.worktreePath}
+                  onClick={() => {
+                    if (run.worktreePath && !run.worktreeCleaned) {
+                      void api.revealInFinder(run.worktreePath);
+                    }
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-micro transition ${
+                    run.worktreeCleaned
+                      ? "border-zinc-800 bg-zinc-900/60 text-zinc-500"
+                      : "border-cyan-500/35 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25"
+                  }`}
+                >
+                  <GitFork className="h-3 w-3" />
+                  <span className="max-w-[140px] truncate">
+                    {run.worktreeBranch}
+                  </span>
+                  {run.worktreeCleaned && (
+                    <span className="font-sans text-[10px]">
+                      · {t("wf.worktreeCleaned")}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
+            )}
+            <span className="mx-0.5 h-3.5 w-px shrink-0 bg-zinc-800/80" />
+            <span
+              className={`shrink-0 rounded-md border px-2 py-0.5 text-micro font-medium ${
+                run.status === "running"
+                  ? "border-indigo-500/30 bg-indigo-500/15 text-indigo-300"
+                  : run.status === "waiting_human"
+                    ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                    : run.status === "completed"
+                      ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                      : run.status === "failed"
+                        ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
+                        : "border-zinc-700/70 bg-zinc-800/70 text-zinc-400"
+              }`}
+            >
+              {t(`wf.status.${run.status}`)}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {detail?.costSummary && (
+              <Tooltip
+                content={t("wf.costSummaryTooltip", {
+                  in: formatTokens(detail.costSummary.inputTokens),
+                  out: formatTokens(detail.costSummary.outputTokens),
+                  cache: formatTokens(detail.costSummary.cacheReadTokens),
+                  cost: formatUsd(detail.costSummary.estimatedCostUsd),
+                })}
+              >
+                <div className="hidden h-7 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 font-mono text-micro text-zinc-300 sm:inline-flex">
+                  <span>{formatTokens(detail.costSummary.totalTokens)}</span>
+                  <span className="text-zinc-600">·</span>
+                  <span className="text-emerald-300">
+                    {t("wf.cacheHit", {
+                      rate: Math.round(detail.costSummary.cacheHitRate * 100),
+                    })}
+                  </span>
+                  <span className="text-zinc-600">·</span>
+                  <span className="text-amber-300">
+                    {formatUsd(detail.costSummary.estimatedCostUsd)}
+                    {run.maxBudgetUsd
+                      ? ` / ${formatUsd(run.maxBudgetUsd)}`
+                      : ""}
+                  </span>
+                </div>
+              </Tooltip>
+            )}
+            <Tooltip content={t("wf.openGitDrawer")}>
+              <button
+                type="button"
+                onClick={() => setGitDrawerOpen((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition ${
+                  gitDrawerOpen
+                    ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span>{t("wf.openGitDrawer")}</span>
+                {uncommittedCount > 0 && (
+                  <span className="rounded bg-emerald-500/20 px-1 text-micro font-semibold text-emerald-300">
+                    {uncommittedCount}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+            {run.status === "running" && (
+              <button
+                type="button"
+                onClick={() => onCancelRun(run.id)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                {t("wf.cancelRun")}
+              </button>
+            )}
+            {run.status !== "running" && onRerun && (
+              <button
+                type="button"
+                onClick={() => onRerun(run)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {t("wf.rerunBtn")}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Pipeline stepper */}
+        <div className="glass-chrome shrink-0 overflow-x-auto border-b border-zinc-800/60 px-4 py-3">
+          <div className="flex min-w-max items-stretch gap-2">
+            {run.stages.map((st, idx) => {
+              const latest = latestByStageId.get(st.id);
+              const attempts = countByStageId.get(st.id) ?? 0;
+              const isSelected = st.id === selectedStageId;
+              const isCurrent =
+                idx === run.currentStageIndex &&
+                (run.status === "running" || run.status === "waiting_human");
+
+              const icon = (() => {
+                if (latest?.status === "running") {
+                  return (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-400" />
+                  );
+                }
+                if (latest?.status === "failed") {
+                  return (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  );
+                }
+                if (latest?.status === "cancelled") {
+                  return (
+                    <XCircle className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  );
+                }
+                if (latest?.status === "skipped") {
+                  return (
+                    <SkipForward className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  );
+                }
+                if (latest?.status === "completed") {
+                  if (latest.verdict?.decision === "REJECT") {
+                    return (
+                      <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    );
+                  }
+                  return (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  );
+                }
+                if (isCurrent && run.status === "waiting_human") {
+                  return (
+                    <PauseCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  );
+                }
+                return (
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
+                );
+              })();
+
+              return (
+                <div key={st.id} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStageId(st.id);
+                      setSelectedAttemptId(null);
+                    }}
+                    className={`flex min-w-[162px] flex-col rounded-xl border px-3 py-2 text-left transition ${
+                      isSelected
+                        ? "msg-card-selected"
+                        : isCurrent
+                          ? "msg-card border-amber-500/40"
+                          : "msg-card hover:border-zinc-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {icon}
+                        <span className="truncate text-xs font-medium text-zinc-100">
+                          {idx + 1}. {st.name}
+                        </span>
+                      </div>
+                      {attempts > 1 && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-micro font-medium text-amber-300">
+                          {t("wf.attempt", { n: attempts })}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-1.5 text-micro">
+                      <div className="flex items-center gap-1.5">
+                        {st.kind === "agent" ? (
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-medium ${SOURCE_META[st.source].badgeClass}`}
+                          >
+                            {SOURCE_META[st.source].label}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-cyan-500/30 bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300">
+                            <Terminal className="h-2.5 w-2.5" />
+                            {t("wf.kindCommand")}
+                          </span>
+                        )}
+                        {st.pauseAfter && (
+                          <PauseCircle className="h-3 w-3 text-amber-400" />
+                        )}
+                      </div>
+                      {latest && (
+                        <span className="font-mono text-micro text-zinc-500">
+                          {formatDuration(
+                            latest.startedAt,
+                            latest.finishedAt ??
+                              (latest.status === "running" ? nowMs : latest.startedAt)
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                  {idx < run.stages.length - 1 && (
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Scrollable main content */}
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="mx-auto max-w-4xl space-y-4">
+          {/* Goal card styled like User message card */}
+          <div className="msg-user-card rounded-xl border px-4 py-3">
+            <div className="mb-1 text-caption font-medium text-indigo-300">
+              {t("wf.goalLabel")}
+            </div>
+            <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-100">
+              {run.goal}
+            </p>
+          </div>
+
+          {/* Worktree Isolation Delivery & Merge Card */}
+          {run.worktreePath &&
+            !run.worktreeCleaned &&
+            run.status !== "running" &&
+            wtStatus && (
+              <div className="msg-card space-y-3 rounded-xl border border-cyan-500/35 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GitFork className="h-4 w-4 text-cyan-400" />
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {t("wf.worktreeCardTitle")}
+                    </span>
+                    <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-micro text-cyan-300">
+                      {wtStatus.branch} → {wtStatus.mainCurrentBranch}
+                    </span>
+                    {wtStatus.uncommittedFiles > 0 && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-micro text-amber-300">
+                        {t("wf.worktreeUncommitted", {
+                          count: wtStatus.uncommittedFiles,
+                        })}
+                      </span>
+                    )}
+                    {wtStatus.aheadCommits > 0 && (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro text-emerald-300">
+                        {t("wf.worktreeAhead", {
+                          count: wtStatus.aheadCommits,
+                        })}
+                      </span>
+                    )}
+                    {(wtStatus.totalAdditions > 0 ||
+                      wtStatus.totalDeletions > 0) && (
+                      <span className="font-mono text-micro text-zinc-400">
+                        +{wtStatus.totalAdditions} / -{wtStatus.totalDeletions}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setGitDrawerOpen(true)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <GitBranch className="h-3 w-3" />
+                      {t("wf.deliveryViewDiff")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        run.worktreePath && void api.revealInFinder(run.worktreePath)
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      {t("wf.worktreeOpenDir")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wtCleaning}
+                      onClick={() => void handleCleanupWorktree()}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2 text-micro text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-40"
+                    >
+                      {wtCleaning ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3 w-3" />
+                      )}
+                      {wtCleaning
+                        ? t("wf.worktreeCleaning")
+                        : t("wf.worktreeCleanupBtn")}
+                    </button>
+                  </div>
+                </div>
+
+                {wtStatus.mainDirty && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-micro text-amber-200">
+                    {t("wf.worktreeMainDirty")}
+                  </div>
+                )}
+
+                {wtStatus.uncommittedFiles === 0 && wtStatus.aheadCommits === 0 ? (
+                  <p className="text-micro text-zinc-400">
+                    {t("wf.worktreeNoChanges")}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={commitMsg}
+                      onChange={(e) => setCommitMsg(e.target.value)}
+                      placeholder={t("wf.deliveryCommitPlaceholder")}
+                      className="h-8 min-w-[220px] flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 text-xs text-zinc-100 outline-none focus:border-cyan-500/60"
+                    />
+                    <label className="flex cursor-pointer items-center gap-1.5 text-micro text-zinc-300">
+                      <input
+                        type="checkbox"
+                        className="accent-cyan-500"
+                        checked={wtCleanupAfter}
+                        onChange={(e) => setWtCleanupAfter(e.target.checked)}
+                      />
+                      <span>{t("wf.worktreeCleanupAfter")}</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={wtStatus.mainDirty || wtMerging}
+                      onClick={() => void handleMergeWorktree()}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-medium text-white transition hover:bg-cyan-500 disabled:opacity-40"
+                    >
+                      {wtMerging ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <GitFork className="h-3.5 w-3.5" />
+                      )}
+                      {wtMerging
+                        ? t("wf.worktreeMerging")
+                        : t("wf.worktreeMergeBtn", {
+                            branch: wtStatus.mainCurrentBranch,
+                          })}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+          {/* Post-completion smart delivery & commit card (non-worktree runs) */}
+          {!run.worktreePath &&
+            run.status === "completed" &&
+            gitInfo?.isRepo &&
+            gitInfo.files.length > 0 && (
+              <div className="msg-card space-y-3 rounded-xl border border-emerald-500/35 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {t("wf.deliveryTitle")}
+                    </span>
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-300">
+                      {t("wf.deliveryFilesChanged", {
+                        count: gitInfo.files.length,
+                      })}
+                    </span>
+                    <span className="font-mono text-micro text-zinc-400">
+                      +{gitInfo.totalAdditions} / -{gitInfo.totalDeletions}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGitDrawerOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 py-1 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  >
+                    <GitBranch className="h-3 w-3" />
+                    {t("wf.deliveryViewDiff")}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={commitMsg}
+                    onChange={(e) => setCommitMsg(e.target.value)}
+                    placeholder={t("wf.deliveryCommitPlaceholder")}
+                    className="h-8 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
+                  />
+                  <button
+                    type="button"
+                    disabled={!commitMsg.trim() || committing}
+                    onClick={() => void handleSmartCommit()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    {committing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <GitCommitHorizontal className="h-3.5 w-3.5" />
+                    )}
+                    {committing
+                      ? t("wf.deliveryCommitting")
+                      : t("wf.deliveryCommitBtn")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {/* Cancelled / Failed recovery banner */}
+          {(run.status === "cancelled" || run.status === "failed") && (
+            <div className="msg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-700/80 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-300">
+                {run.status === "failed" ? (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                ) : (
+                  <XCircle className="h-4 w-4 shrink-0 text-zinc-400" />
+                )}
+                <span>
+                  {run.status === "failed"
+                    ? t("wf.failedBanner")
+                    : t("wf.cancelledBanner")}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onHumanAction(run.id, { action: "retry", note: null })}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-500 px-3 text-xs font-medium text-white transition hover:bg-indigo-400"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  {t("wf.resumeRunBtn")}
+                </button>
+                {onRerun && (
+                  <button
+                    type="button"
+                    onClick={() => onRerun(run)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-200 transition hover:bg-zinc-800"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t("wf.rerunBtn")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Human intervention bar */}
+          {run.status === "waiting_human" && (
+            <div className="composer-card space-y-3 rounded-xl border border-amber-500/40 p-4">
+              <div className="flex items-start gap-2.5">
+                <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-amber-300">
+                    {t("wf.status.waiting_human")}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-300">
+                    {pauseReasonText(t, run.pauseReason)}
+                  </p>
+                  {run.error && (
+                    <pre className="md-code-block mt-2 max-h-28 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-[11px] text-rose-300">
+                      {run.error}
+                    </pre>
+                  )}
+                </div>
+              </div>
+
+              <textarea
+                rows={2}
+                value={humanNote}
+                onChange={(e) => setHumanNote(e.target.value)}
+                placeholder={t("wf.humanNotePlaceholder")}
+                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-amber-400/70"
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onHumanAction(run.id, {
+                      action: "approve",
+                      note: humanNote.trim() || null,
+                    });
+                    setHumanNote("");
+                  }}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500 ${
+                    recommendApprove ? "ring-2 ring-emerald-400/60" : ""
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t("wf.actionApprove")}
+                  {recommendApprove && (
+                    <span className="rounded bg-white/20 px-1 text-micro">
+                      {t("wf.recommendedBadge")}
+                    </span>
+                  )}
+                </button>
+
+                <div
+                  className={`flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-zinc-950/40 p-0.5 ${
+                    recommendReject ? "ring-2 ring-rose-400/60" : ""
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={!humanNote.trim() || !rejectTargetId}
+                    onClick={() => {
+                      onHumanAction(run.id, {
+                        action: "reject",
+                        targetStageId: rejectTargetId,
+                        note: humanNote.trim(),
+                      });
+                      setHumanNote("");
+                    }}
+                    className="inline-flex h-full items-center gap-1 rounded-md bg-rose-600 px-2.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+                  >
+                    <CornerUpLeft className="h-3.5 w-3.5" />
+                    {t("wf.actionReject")}
+                    {recommendReject && (
+                      <span className="rounded bg-white/20 px-1 text-micro">
+                        {t("wf.recommendedBadge")}
+                      </span>
+                    )}
+                  </button>
+                  <SelectField
+                    compact
+                    value={rejectTargetId}
+                    onChange={(e) => setRejectTargetId(e.target.value)}
+                  >
+                    {rejectTargets.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {run.stages.indexOf(st) + 1}. {st.name}
+                      </option>
+                    ))}
+                  </SelectField>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onHumanAction(run.id, {
+                      action: "retry",
+                      note: humanNote.trim() || null,
+                    });
+                    setHumanNote("");
+                  }}
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-200 transition hover:bg-zinc-800 ${
+                    recommendRetry ? "ring-2 ring-indigo-400/60" : ""
+                  }`}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("wf.actionRetry")}
+                  {recommendRetry && (
+                    <span className="rounded bg-indigo-500/30 px-1 text-micro text-indigo-200">
+                      {t("wf.recommendedBadge")}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onHumanAction(run.id, {
+                      action: "skip",
+                      note: humanNote.trim() || null,
+                    });
+                    setHumanNote("");
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  {t("wf.actionSkip")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Attempt tabs */}
+          {stageRunsForSelected.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {stageRunsForSelected.map((sr) => (
+                <button
+                  key={sr.id}
+                  type="button"
+                  onClick={() => setSelectedAttemptId(sr.id)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                    activeStageRun?.id === sr.id
+                      ? "msg-card-selected text-indigo-200"
+                      : "msg-card text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {t("wf.attempt", { n: sr.attempt })}
+                  {sr.verdict ? ` · ${sr.verdict.decision}` : ""}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Stage output */}
+          {!activeStageRun ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-10 text-center text-xs text-zinc-500">
+              {t("wf.noStageOutput")}
+            </div>
+          ) : activeStageRun.status === "running" && liveStreamTurn ? (
+            <StreamingTurnCard turn={liveStreamTurn} onOpenFile={onOpenFile} />
+          ) : (
+            <div className="space-y-3">
+              {/* Stage run meta bar */}
+              <div className="msg-card flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-zinc-100">
+                    {activeStageRun.stageName}
+                  </span>
+                  <span className="rounded bg-zinc-800/70 px-1.5 py-0.5 text-micro text-zinc-400">
+                    {t("wf.attempt", { n: activeStageRun.attempt })}
+                  </span>
+                  <span className="text-micro text-zinc-500">
+                    {formatTimestamp(activeStageRun.startedAt, locale)}
+                  </span>
+                  {activeStageRun.commandExitCode !== null && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-micro ${
+                        activeStageRun.commandExitCode === 0
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {t("wf.commandExit", {
+                        code: activeStageRun.commandExitCode,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {activeStageRun.sessionId && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSession(activeStageRun.sessionId!)}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 py-1 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {t("wf.openSession")}
+                  </button>
+                )}
+              </div>
+
+              {/* Structured Verdict Card */}
+              {activeStageRun.verdict && (
+                <div
+                  className={`msg-card rounded-xl border p-3.5 ${
+                    activeStageRun.verdict.decision === "PASS"
+                      ? "border-emerald-500/35"
+                      : "border-rose-500/35"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                    {activeStageRun.verdict.decision === "PASS" ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <span className="text-emerald-300">
+                          {t("wf.verdictPass")}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="h-4 w-4 text-rose-400" />
+                        <span className="text-rose-300">
+                          {t("wf.verdictReject")}
+                        </span>
+                      </>
+                    )}
+                    {activeStageRun.verdict.confidence === "inferred" && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-micro font-medium text-amber-300">
+                        {t("wf.verdictInferredBadge")}
+                      </span>
+                    )}
+                  </div>
+                  {activeStageRun.verdict.summary && (
+                    <p className="mt-1.5 text-xs text-zinc-200">
+                      {activeStageRun.verdict.summary}
+                    </p>
+                  )}
+                  {activeStageRun.verdict.issues.length > 0 && (
+                    <div className="mt-2 space-y-1">
+                      <div className="text-micro font-medium text-rose-300">
+                        {t("wf.verdictIssues")}
+                      </div>
+                      <ul className="list-disc space-y-0.5 pl-4 text-xs text-zinc-200">
+                        {activeStageRun.verdict.issues.map((issue, idx) => (
+                          <li key={idx}>{issue}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Human note */}
+              {activeStageRun.humanNote && (
+                <div className="msg-card rounded-xl border border-amber-500/30 px-3.5 py-2.5 text-xs">
+                  <span className="font-medium text-amber-300">
+                    {t("wf.humanNote")}：
+                  </span>
+                  <span className="text-zinc-200">
+                    {activeStageRun.humanNote}
+                  </span>
+                </div>
+              )}
+
+              {/* Error box */}
+              {activeStageRun.error && (
+                <pre className="md-code-block overflow-auto rounded-xl border border-rose-500/30 px-3.5 py-2.5 font-mono text-xs text-rose-300">
+                  {activeStageRun.error}
+                </pre>
+              )}
+
+              {/* Output */}
+              {cleanedOutput ? (
+                activeStageRun.kind === "command" ? (
+                  <pre className="md-code-block max-h-[480px] overflow-auto rounded-xl border p-4 font-mono text-xs leading-relaxed text-zinc-200">
+                    {cleanedOutput}
+                  </pre>
+                ) : (
+                  <div className="msg-card rounded-xl border px-5 py-4">
+                    <MarkdownRenderer
+                      content={cleanedOutput}
+                      workspacePath={run.workspacePath}
+                      onOpenFile={onOpenFile}
+                    />
+                  </div>
+                )
+              ) : (
+                <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-6 text-center text-xs text-zinc-500">
+                  {t("wf.noStageOutput")}
+                </div>
+              )}
+
+              {/* Collapsible rendered prompt */}
+              {activeStageRun.renderedPrompt && (
+                <div className="msg-card rounded-xl border">
+                  <button
+                    type="button"
+                    onClick={() => setShowPrompt((v) => !v)}
+                    className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-xs text-zinc-400 hover:text-zinc-200"
+                  >
+                    {showPrompt ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    {activeStageRun.kind === "command"
+                      ? t("wf.commandLabel")
+                      : t("wf.viewPrompt")}
+                  </button>
+                  {showPrompt && (
+                    <pre className="max-h-72 overflow-auto border-t border-zinc-800/70 px-3.5 py-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-400">
+                      {activeStageRun.renderedPrompt}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          </div>
+        </div>
+      </main>
+
+      {/* In-place Liquid Glass Git Changes Drawer */}
+      {gitDrawerOpen && (
+        <aside className="drawer-pane flex w-[420px] shrink-0 flex-col border-l border-zinc-800/80">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+              <GitBranch className="h-3.5 w-3.5 text-indigo-400" />
+              <span>{t("wf.openGitDrawer")}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGitDrawerOpen(false)}
+              className="btn-icon-ghost p-1"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ChangesTabView
+              workspacePath={run.workspacePath}
+              inferredProjectRoot={run.workspacePath}
+              gitInfo={gitInfo}
+              loadingGit={loadingGit}
+              turns={[]}
+              onRefreshGit={() => void refreshGit(run.workspacePath)}
+              onOpenFile={onOpenFile}
+              onNotify={onNotify}
+            />
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+}

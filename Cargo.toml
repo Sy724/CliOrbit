@@ -4,6 +4,7 @@ members = [
     "crates/adapters",
     "crates/indexer",
     "crates/runner",
+    "crates/workflow",
     "src-tauri",
 ]
 resolver = "2"

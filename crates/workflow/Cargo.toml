@@ -1,0 +1,14 @@
+[package]
+name = "session-hub-workflow"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+session-hub-core = { path = "../core" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -15,19 +15,11 @@ import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, Trash2, X } from "lucide-react";
 import { api, SOURCE_META } from "./api";
 import { I18nProvider, translate, type Locale } from "./i18n";
-import { CliStatusModal } from "./components/CliStatusModal";
 import { ConversationView } from "./components/ConversationView";
-import { HandoffModal } from "./components/HandoffModal";
-import { NewChatModal } from "./components/NewChatModal";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SessionList } from "./components/SessionList";
-import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type ActiveTab } from "./components/Sidebar";
-import {
-  TerminalPanel,
-  type SessionTerminalStats,
-} from "./components/TerminalPanel";
-import { WorkspaceTabDrawer } from "./components/WorkspaceTabDrawer";
+import type { SessionTerminalStats } from "./components/TerminalPanel";
 import type { FilePreviewTarget } from "./components/MarkdownRenderer";
 import { analyzeConversationTurns, inferProjectRoot } from "./turnChanges";
 import {
@@ -35,7 +27,8 @@ import {
   pathBasename,
   pathsEqual,
 } from "./utils/path";
-import { UpdateModal, type UpdaterUiState } from "./components/UpdateModal";
+import type { UpdaterUiState } from "./components/UpdateModal";
+import { applyWorkflowStreamEvent } from "./components/workflow/workflowStream";
 import {
   applyAppearance,
   loadSettings,
@@ -53,6 +46,7 @@ import type {
   ExecutionMode,
   GitStatusReport,
   HandoffDraft,
+  HumanAction,
   ReasoningEffort,
   RightPanelMode,
   SessionDetail,
@@ -60,6 +54,13 @@ import type {
   SyncReport,
   TokenStatsReport,
   UpdateProgressEvent,
+  WorkflowCostTier,
+  WorkflowRecommendation,
+  WorkflowRunDetail,
+  WorkflowRunSummary,
+  WorkflowStage,
+  WorkflowStepStreamEvent,
+  WorkflowTemplate,
   WorkspaceActivity,
   WorkspaceStat,
   WorkspaceTabItem,
@@ -67,6 +68,61 @@ import type {
 } from "./types";
 
 const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
+const CliStatusModal = lazy(() =>
+  import("./components/CliStatusModal").then((m) => ({
+    default: m.CliStatusModal,
+  }))
+);
+const HandoffModal = lazy(() =>
+  import("./components/HandoffModal").then((m) => ({
+    default: m.HandoffModal,
+  }))
+);
+const NewChatModal = lazy(() =>
+  import("./components/NewChatModal").then((m) => ({
+    default: m.NewChatModal,
+  }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdateModal").then((m) => ({
+    default: m.UpdateModal,
+  }))
+);
+const TerminalPanel = lazy(() =>
+  import("./components/TerminalPanel").then((m) => ({
+    default: m.TerminalPanel,
+  }))
+);
+const WorkspaceTabDrawer = lazy(() =>
+  import("./components/WorkspaceTabDrawer").then((m) => ({
+    default: m.WorkspaceTabDrawer,
+  }))
+);
+const WorkflowEditorModal = lazy(() =>
+  import("./components/workflow/WorkflowEditorModal").then((m) => ({
+    default: m.WorkflowEditorModal,
+  }))
+);
+const WorkflowLaunchModal = lazy(() =>
+  import("./components/workflow/WorkflowLaunchModal").then((m) => ({
+    default: m.WorkflowLaunchModal,
+  }))
+);
+const WorkflowListPanel = lazy(() =>
+  import("./components/workflow/WorkflowListPanel").then((m) => ({
+    default: m.WorkflowListPanel,
+  }))
+);
+const WorkflowRunView = lazy(() =>
+  import("./components/workflow/WorkflowRunView").then((m) => ({
+    default: m.WorkflowRunView,
+  }))
+);
 
 function normalizeWorkspacePath(p: string | null | undefined): string {
   return normalizeWorkspacePathUtil(p);
@@ -211,6 +267,19 @@ export default function App() {
     builtShortCommit: null,
   });
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
+  const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowTemplate[]>([]);
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunSummary[]>([]);
+  const [selectedWorkflowRunId, setSelectedWorkflowRunId] = useState<string | null>(null);
+  const [selectedWorkflowDetail, setSelectedWorkflowDetail] = useState<WorkflowRunDetail | null>(null);
+  const [workflowStreamByStageRunId, setWorkflowStreamByStageRunId] = useState<Record<string, ActiveChatTurn>>({});
+  const [editingWorkflowTemplate, setEditingWorkflowTemplate] = useState<WorkflowTemplate | null | undefined>(undefined);
+  const [launchingWorkflowTemplate, setLaunchingWorkflowTemplate] = useState<WorkflowTemplate | null>(null);
+  const [launchWorkflowInitialGoal, setLaunchWorkflowInitialGoal] = useState<string>("");
+  const [launchWorkflowDefaultWs, setLaunchWorkflowDefaultWs] = useState<string | null>(null);
+  const selectedWorkflowRunIdRef = useRef<string | null>(null);
+  selectedWorkflowRunIdRef.current = selectedWorkflowRunId;
+  const selectedWorkflowDetailRef = useRef<WorkflowRunDetail | null>(null);
+  selectedWorkflowDetailRef.current = selectedWorkflowDetail;
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
   const [terminalStatsBySession, setTerminalStatsBySession] = useState<
@@ -229,8 +298,18 @@ export default function App() {
   const [drawerStateBySession, setDrawerStateBySession] = useState<
     Record<string, { tabs: WorkspaceTabItem[]; activeTabId: string | null }>
   >({});
+  const [terminalEverMounted, setTerminalEverMounted] = useState(false);
   const drawerStateBySessionRef = useRef(drawerStateBySession);
   drawerStateBySessionRef.current = drawerStateBySession;
+  useEffect(() => {
+    if (terminalEverMounted) return;
+    const hasTerminalTab = Object.values(drawerStateBySession).some((st) =>
+      st.tabs.some((tab) => tab.kind === "terminal")
+    );
+    if (hasTerminalTab) {
+      setTerminalEverMounted(true);
+    }
+  }, [drawerStateBySession, terminalEverMounted]);
   const [selectedTurnNumber, setSelectedTurnNumber] = useState<number | null>(
     null
   );
@@ -445,9 +524,30 @@ export default function App() {
     []
   );
 
+  const activeWorkflowCount = useMemo(
+    () => workflowRuns.filter((r) => r.status === "running").length,
+    [workflowRuns]
+  );
+  const waitingWorkflowCount = useMemo(
+    () => workflowRuns.filter((r) => r.status === "waiting_human").length,
+    [workflowRuns]
+  );
+
   useEffect(() => {
-    void refreshTraySummary(runningTurns.length, settings.locale);
-  }, [runningTurns.length, sessions.length, settings.locale, refreshTraySummary]);
+    const timer = window.setTimeout(() => {
+      void refreshTraySummary(
+        runningTurns.length + activeWorkflowCount,
+        settings.locale
+      );
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    runningTurns.length,
+    activeWorkflowCount,
+    sessions.length,
+    settings.locale,
+    refreshTraySummary,
+  ]);
 
   const notify = useCallback((msg: string) => {
     setStatusBanner(msg);
@@ -1288,25 +1388,49 @@ export default function App() {
     [notify]
   );
 
-  // Initial sync & auto CLI discovery on startup
+  // Cache-first (SWR) startup: render SQLite + cached CLI snapshot immediately,
+  // then sync session transcripts in the background without blocking first paint.
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
+      await Promise.allSettled([
+        loadSessions(null, null, "", false, false),
+        loadMetadata(null, false, false),
+      ]);
+      if (cancelled) return;
       setSyncing(true);
       try {
-        try {
-          await api.syncSessions();
-        } catch (err) {
-          console.error("Initial session sync failed:", err);
+        const report = await api.syncSessions();
+        if (
+          !cancelled &&
+          (report.indexedSessions > 0 || report.removedSessions > 0)
+        ) {
+          const cur = stateRef.current;
+          await Promise.allSettled([
+            loadMetadata(cur.selectedSource, cur.archivedOnly, false),
+            loadSessions(
+              cur.selectedSource,
+              cur.selectedWorkspace,
+              cur.search,
+              cur.pinnedOnly,
+              cur.archivedOnly
+            ),
+            refreshTraySummary(
+              Object.values(cur.turnsByKey).filter(
+                (t) => t.status === "running"
+              ).length
+            ),
+          ]);
         }
-        await Promise.allSettled([
-          loadMetadata(null, false),
-          loadSessions(null, null, "", false, false),
-          refreshTraySummary(0),
-        ]);
+      } catch (err) {
+        console.error("Initial background session sync failed:", err);
       } finally {
-        setSyncing(false);
+        if (!cancelled) setSyncing(false);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [loadMetadata, loadSessions, refreshTraySummary]);
 
   // Subscribe to real-time FSEvents, auto CLI updates, streaming chat, and Tray actions
@@ -1851,12 +1975,77 @@ export default function App() {
       }
     });
 
+    const unlistenWfUpdated = listen<WorkflowRunDetail>(
+      "workflow-run-updated",
+      (event) => {
+        const detail = event.payload;
+        if (!detail?.run) return;
+        const r = detail.run;
+        const curStage =
+          r.stages[r.currentStageIndex] ?? r.stages[r.stages.length - 1];
+        const summary: WorkflowRunSummary = {
+          id: r.id,
+          templateName: r.templateName,
+          workspacePath: r.workspacePath,
+          goal: r.goal,
+          status: r.status,
+          currentStageIndex: r.currentStageIndex,
+          totalStages: r.stages.length,
+          currentStageName: curStage?.name ?? "",
+          pauseReason: r.pauseReason,
+          worktreeBranch: r.worktreeBranch ?? null,
+          worktreeCleaned: Boolean(r.worktreeCleaned),
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          finishedAt: r.finishedAt,
+        };
+        setWorkflowRuns((prev) => {
+          const filtered = prev.filter((item) => item.id !== summary.id);
+          return [summary, ...filtered].sort(
+            (a, b) => b.updatedAt - a.updatedAt
+          );
+        });
+        if (selectedWorkflowRunIdRef.current === r.id) {
+          setSelectedWorkflowDetail(detail);
+        }
+        if (r.status === "waiting_human") {
+          notify(
+            translate(stateRef.current.settings.locale, "wf.toastWaiting", {
+              name: r.templateName,
+            })
+          );
+        } else if (r.status === "completed") {
+          notify(
+            translate(stateRef.current.settings.locale, "wf.toastCompleted", {
+              name: r.templateName,
+            })
+          );
+        }
+      }
+    );
+
+    const unlistenWfStream = listen<WorkflowStepStreamEvent>(
+      "workflow-step-stream",
+      (event) => {
+        const payload = event.payload;
+        setWorkflowStreamByStageRunId((prev) =>
+          applyWorkflowStreamEvent(
+            prev,
+            payload,
+            selectedWorkflowDetailRef.current
+          )
+        );
+      }
+    );
+
     return () => {
       void unlistenSessions.then((fn) => fn());
       void unlistenClis.then((fn) => fn());
       void unlistenTray.then((fn) => fn());
       void unlistenNotification.then((fn) => fn());
       void unlistenChat.then((fn) => fn());
+      void unlistenWfUpdated.then((fn) => fn());
+      void unlistenWfStream.then((fn) => fn());
     };
   }, [
     loadSessions,
@@ -1868,13 +2057,23 @@ export default function App() {
     showCompletionToast,
   ]);
 
+  const didInitWorkspacesRef = useRef(false);
   useEffect(() => {
+    if (!didInitWorkspacesRef.current) {
+      didInitWorkspacesRef.current = true;
+      return;
+    }
     void api
       .listWorkspaces(selectedSource, archivedOnly)
       .then(setWorkspaces);
   }, [selectedSource, archivedOnly]);
 
+  const didInitSessionsRef = useRef(false);
   useEffect(() => {
+    if (!didInitSessionsRef.current) {
+      didInitSessionsRef.current = true;
+      return;
+    }
     const timer = setTimeout(() => {
       void loadSessions(
         selectedSource,
@@ -2541,6 +2740,182 @@ export default function App() {
     selectedWorkspace ??
     null;
 
+  const loadWorkflows = useCallback(async () => {
+    try {
+      const [tpls, runs] = await Promise.all([
+        api.listWorkflowTemplates(),
+        api.listWorkflowRuns(100),
+      ]);
+      setWorkflowTemplates(tpls);
+      setWorkflowRuns(runs);
+    } catch {
+      // ignore initial load errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkflows();
+  }, [loadWorkflows]);
+
+  useEffect(() => {
+    if (!selectedWorkflowRunId) {
+      setSelectedWorkflowDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getWorkflowRunDetail(selectedWorkflowRunId)
+      .then((res) => {
+        if (!cancelled) setSelectedWorkflowDetail(res);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedWorkflowDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkflowRunId]);
+
+  const handleSaveWorkflowTemplate = useCallback(
+    async (tpl: WorkflowTemplate) => {
+      try {
+        await api.saveWorkflowTemplate(tpl);
+        setEditingWorkflowTemplate(undefined);
+        await loadWorkflows();
+        notify(translate(stateRef.current.settings.locale, "wf.toastSaved"));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [loadWorkflows, notify]
+  );
+
+  const handleDeleteWorkflowTemplate = useCallback(
+    async (tpl: WorkflowTemplate) => {
+      try {
+        await api.deleteWorkflowTemplate(tpl.id);
+        await loadWorkflows();
+        notify(translate(stateRef.current.settings.locale, "wf.toastDeleted"));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [loadWorkflows, notify]
+  );
+
+  const handleResetBuiltinWorkflowTemplates = useCallback(async () => {
+    try {
+      const list = await api.resetBuiltinWorkflowTemplates();
+      setWorkflowTemplates(list);
+      notify(translate(stateRef.current.settings.locale, "wf.toastSaved"));
+    } catch (err) {
+      notify(String(err));
+    }
+  }, [notify]);
+
+  const handleLaunchWorkflow = useCallback(
+    async (params: {
+      templateId: string;
+      workspacePath: string;
+      goal: string;
+      stagesOverride: WorkflowStage[] | null;
+      reuseSameCliSession?: boolean;
+      costTier?: WorkflowCostTier;
+      maxBudgetUsd?: number | null;
+      useWorktree?: boolean;
+    }) => {
+      try {
+        const run = await api.startWorkflowRun(params);
+        setLaunchingWorkflowTemplate(null);
+        setActiveTab("workflows");
+        setSelectedWorkflowRunId(run.id);
+        await loadWorkflows();
+        notify(
+          translate(stateRef.current.settings.locale, "wf.toastStarted", {
+            name: run.templateName,
+          })
+        );
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [loadWorkflows, notify]
+  );
+
+  const handleWorkflowHumanAction = useCallback(
+    async (runId: string, action: HumanAction) => {
+      try {
+        await api.workflowHumanAction(runId, action);
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [notify]
+  );
+
+  const handleCancelWorkflowRun = useCallback(
+    async (runId: string) => {
+      try {
+        await api.cancelWorkflowRun(runId);
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [notify]
+  );
+
+  const handleDeleteWorkflowRun = useCallback(
+    async (runId: string) => {
+      try {
+        await api.deleteWorkflowRun(runId);
+        if (selectedWorkflowRunId === runId) {
+          setSelectedWorkflowRunId(null);
+          setSelectedWorkflowDetail(null);
+        }
+        await loadWorkflows();
+        notify(translate(stateRef.current.settings.locale, "wf.toastDeleted"));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [loadWorkflows, notify, selectedWorkflowRunId]
+  );
+
+  const handleEscalateSessionToWorkflow = useCallback(
+    async (sessionId: string) => {
+      try {
+        const draft = await api.buildHandoffPrompt(sessionId);
+        const tpl = workflowTemplates[0];
+        if (!tpl) {
+          notify("未找到可用工作流模板");
+          return;
+        }
+        setLaunchWorkflowInitialGoal(draft.prompt);
+        setLaunchWorkflowDefaultWs(draft.workspacePath);
+        setLaunchingWorkflowTemplate(tpl);
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [workflowTemplates, notify]
+  );
+
+  const handleSaveRecommendationAsTemplate = useCallback(
+    (rec: WorkflowRecommendation) => {
+      const now = Date.now();
+      setEditingWorkflowTemplate({
+        id: `custom-${now}`,
+        name: rec.name,
+        description: rec.description,
+        builtin: false,
+        stages: rec.stages,
+        createdAt: now,
+        updatedAt: now,
+      });
+    },
+    []
+  );
+
   const totalSessions = clis.reduce((acc, c) => acc + c.sessionCount, 0);
 
   return (
@@ -2572,6 +2947,8 @@ export default function App() {
           workspaceActivityByPath={workspaceActivityByPath}
           syncing={syncing}
           runningCount={runningTurns.length}
+          activeWorkflowCount={activeWorkflowCount}
+          waitingWorkflowCount={waitingWorkflowCount}
           totalSessions={totalSessions}
           updateAvailableCount={
             updaterState.checkResult?.hasUpdate
@@ -2782,85 +3159,231 @@ export default function App() {
               onRequestDelete={(session) => setDeleteTarget(session)}
               onOpenNewChat={() => setShowNewChatModal(true)}
               onOpenHandoff={(sid) => void handleOpenHandoff(sid)}
+              onEscalateToWorkflow={(sid) => void handleEscalateSessionToWorkflow(sid)}
               onNotify={notify}
             />
           )}
 
-          <WorkspaceTabDrawer
-            mode={rightPanelMode}
-            maximized={rightPanelMaximized}
-            tabs={currentDrawerTabs}
-            activeTabId={currentActiveDrawerTabId}
-            workspacePath={detail?.summary.workspacePath ?? activeTerminalWorkspace}
-            inferredProjectRoot={inferredProjectRoot}
-            gitInfo={gitInfo}
-            loadingGit={loadingGit}
-            touchedFiles={detail?.touchedFiles ?? []}
-            turns={conversationTurns}
-            terminalStats={activeTerminalStats}
-            maxWidth={drawerMaxWidth}
-            drawerWidth={settings.drawerWidth}
-            drawerPreviewWidth={settings.drawerPreviewWidth}
-            terminalHost={
-              <TerminalPanel
-                embedded
-                sessionKey={activeTerminalSessionKey}
-                open={
-                  rightPanelMode === "tabs" &&
-                  currentActiveDrawerTab?.kind === "terminal"
+          {(rightPanelMode !== "closed" || terminalEverMounted) && (
+            <Suspense fallback={null}>
+              <WorkspaceTabDrawer
+                mode={rightPanelMode}
+                maximized={rightPanelMaximized}
+                tabs={currentDrawerTabs}
+                activeTabId={currentActiveDrawerTabId}
+                workspacePath={detail?.summary.workspacePath ?? activeTerminalWorkspace}
+                inferredProjectRoot={inferredProjectRoot}
+                gitInfo={gitInfo}
+                loadingGit={loadingGit}
+                touchedFiles={detail?.touchedFiles ?? []}
+                turns={conversationTurns}
+                terminalStats={activeTerminalStats}
+                maxWidth={drawerMaxWidth}
+                drawerWidth={settings.drawerWidth}
+                drawerPreviewWidth={settings.drawerPreviewWidth}
+                previewFontSize={settings.previewFontSize}
+                terminalHost={
+                  terminalEverMounted ? (
+                    <Suspense fallback={null}>
+                      <TerminalPanel
+                        embedded
+                        sessionKey={activeTerminalSessionKey}
+                        open={
+                          rightPanelMode === "tabs" &&
+                          currentActiveDrawerTab?.kind === "terminal"
+                        }
+                        activeTerminalId={currentActiveDrawerTab?.terminalId ?? null}
+                        workspacePath={activeTerminalWorkspace}
+                        effectiveTheme={effectiveTheme}
+                        deletedSessionId={deletedTerminalSessionId}
+                        migratedSession={migratedTerminalSession}
+                        closeTerminalRequest={closeTerminalRequest}
+                        renameTerminalRequest={renameTerminalRequest}
+                        onStatsChange={setTerminalStatsBySession}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  ) : null
                 }
-                activeTerminalId={currentActiveDrawerTab?.terminalId ?? null}
-                workspacePath={activeTerminalWorkspace}
-                effectiveTheme={effectiveTheme}
-                deletedSessionId={deletedTerminalSessionId}
-                migratedSession={migratedTerminalSession}
-                closeTerminalRequest={closeTerminalRequest}
-                renameTerminalRequest={renameTerminalRequest}
-                onStatsChange={setTerminalStatsBySession}
+                onToggleSummary={handleToggleSummary}
+                onToggleTabs={handleToggleTabs}
+                onToggleMaximize={() => setRightPanelMaximized((v) => !v)}
+                onSelectTab={(tabId) => {
+                  const key = activeTerminalSessionKeyRef.current;
+                  setDrawerStateBySession((prev) => {
+                    const cur = prev[key];
+                    if (!cur) return prev;
+                    return { ...prev, [key]: { tabs: cur.tabs, activeTabId: tabId } };
+                  });
+                }}
+                onCloseTab={handleCloseDrawerTab}
+                onCreateTab={handleCreateDrawerTab}
+                onSwitchTabKind={handleSwitchDrawerTabKind}
+                onOpenChangesTab={handleOpenChangesTab}
+                onOpenNewFileTab={handleOpenNewFileTab}
+                onUpdateFileTab={handleUpdateFileTab}
+                onRenameTerminalTab={(terminalId, title) =>
+                  setRenameTerminalRequest({
+                    id: terminalId,
+                    title,
+                    seq: Date.now(),
+                  })
+                }
+                onRefreshGit={() => void refreshGitInfo()}
+                onChangeDrawerWidth={(w) =>
+                  setSettings((prev) =>
+                    prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
+                  )
+                }
+                onChangeDrawerPreviewWidth={(w) =>
+                  setSettings((prev) =>
+                    prev.drawerPreviewWidth === w
+                      ? prev
+                      : { ...prev, drawerPreviewWidth: w }
+                  )
+                }
                 onNotify={notify}
               />
-            }
-            onToggleSummary={handleToggleSummary}
-            onToggleTabs={handleToggleTabs}
-            onToggleMaximize={() => setRightPanelMaximized((v) => !v)}
-            onSelectTab={(tabId) => {
-              const key = activeTerminalSessionKeyRef.current;
-              setDrawerStateBySession((prev) => {
-                const cur = prev[key];
-                if (!cur) return prev;
-                return { ...prev, [key]: { tabs: cur.tabs, activeTabId: tabId } };
-              });
-            }}
-            onCloseTab={handleCloseDrawerTab}
-            onCreateTab={handleCreateDrawerTab}
-            onSwitchTabKind={handleSwitchDrawerTabKind}
-            onOpenChangesTab={handleOpenChangesTab}
-            onOpenNewFileTab={handleOpenNewFileTab}
-            onUpdateFileTab={handleUpdateFileTab}
-            onRenameTerminalTab={(terminalId, title) =>
-              setRenameTerminalRequest({
-                id: terminalId,
-                title,
-                seq: Date.now(),
-              })
-            }
-            onRefreshGit={() => void refreshGitInfo()}
-            onChangeDrawerWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
-              )
-            }
-            onChangeDrawerPreviewWidth={(w) =>
-              setSettings((prev) =>
-                prev.drawerPreviewWidth === w
-                  ? prev
-                  : { ...prev, drawerPreviewWidth: w }
-              )
-            }
-            onNotify={notify}
-          />
+            </Suspense>
+          )}
         </div>
       </div>
+
+      {activeTab === "workflows" && (
+        <Suspense
+          fallback={
+            <main className="flex flex-1 items-center justify-center bg-zinc-950 text-xs text-zinc-500">
+              {translate(settings.locale, "common.loading")}
+            </main>
+          }
+        >
+          <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+            <CollapsiblePanel
+              collapsed={settings.sessionListCollapsed}
+              width={settings.sessionListWidth}
+              animating={layoutAnimating}
+            >
+              <WorkflowListPanel
+                width={settings.sessionListWidth}
+                sidebarCollapsed={settings.sidebarCollapsed}
+                templates={workflowTemplates}
+                runs={workflowRuns}
+                selectedRunId={selectedWorkflowRunId}
+                onSelectRun={(id) => setSelectedWorkflowRunId(id)}
+                onLaunchTemplate={(tpl) => {
+                  setLaunchWorkflowInitialGoal("");
+                  setLaunchWorkflowDefaultWs(selectedWorkspace);
+                  setLaunchingWorkflowTemplate(tpl);
+                }}
+                onNewTemplate={() => setEditingWorkflowTemplate(null)}
+                onEditTemplate={(tpl) => setEditingWorkflowTemplate(tpl)}
+                onDuplicateTemplate={(tpl) => {
+                  const now = Date.now();
+                  void handleSaveWorkflowTemplate({
+                    ...tpl,
+                    id: `custom-${now}`,
+                    name: `${tpl.name} (Copy)`,
+                    builtin: false,
+                    createdAt: now,
+                    updatedAt: now,
+                  });
+                }}
+                onDeleteTemplate={(tpl) => void handleDeleteWorkflowTemplate(tpl)}
+                onImportTemplate={(tpl) => {
+                  void handleSaveWorkflowTemplate(tpl);
+                  notify(
+                    translate(settings.locale, "wf.toastImported", {
+                      name: tpl.name,
+                    })
+                  );
+                }}
+                onResetBuiltins={() => void handleResetBuiltinWorkflowTemplates()}
+                onDeleteRun={(id) => void handleDeleteWorkflowRun(id)}
+                onQuickStart={() => setSelectedWorkflowRunId(null)}
+                onExpandSidebar={() =>
+                  setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+                }
+                onCollapse={() =>
+                  setSettings((prev) => ({ ...prev, sessionListCollapsed: true }))
+                }
+                onNotify={notify}
+              />
+            </CollapsiblePanel>
+            {!settings.sessionListCollapsed && (
+              <ResizeHandle
+                title={translate(settings.locale, "layout.resizeTooltip")}
+                onDragStart={() => {
+                  sessionListDragStartRef.current = settings.sessionListWidth;
+                }}
+                onDragMove={(dx) => {
+                  const next = Math.round(
+                    Math.max(
+                      200,
+                      Math.min(540, sessionListDragStartRef.current + dx)
+                    )
+                  );
+                  setSettings((prev) =>
+                    prev.sessionListWidth === next
+                      ? prev
+                      : { ...prev, sessionListWidth: next }
+                  );
+                }}
+                onReset={() =>
+                  setSettings((prev) => ({ ...prev, sessionListWidth: 300 }))
+                }
+              />
+            )}
+            <WorkflowRunView
+              detail={selectedWorkflowDetail}
+              streamByStageRunId={workflowStreamByStageRunId}
+              workspaces={mergedWorkspaces}
+              defaultWorkspace={selectedWorkspace}
+              defaultTemplateId={workflowTemplates[0]?.id ?? null}
+              sidebarCollapsed={settings.sidebarCollapsed}
+              sessionListCollapsed={settings.sessionListCollapsed}
+              onExpandSidebar={() =>
+                setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
+              }
+              onExpandSessionList={() =>
+                setSettings((prev) => ({ ...prev, sessionListCollapsed: false }))
+              }
+              onHumanAction={(runId, action) =>
+                void handleWorkflowHumanAction(runId, action)
+              }
+              onCancelRun={(runId) => void handleCancelWorkflowRun(runId)}
+              onRerun={(run) => {
+                const matched =
+                  workflowTemplates.find((tpl) => tpl.id === run.templateId) ?? {
+                    id: run.templateId,
+                    name: run.templateName,
+                    description: "",
+                    builtin: false,
+                    stages: run.stages,
+                    createdAt: run.createdAt,
+                    updatedAt: run.updatedAt,
+                  };
+                setLaunchWorkflowInitialGoal(run.goal);
+                setLaunchWorkflowDefaultWs(
+                  run.originWorkspacePath ?? run.workspacePath
+                );
+                setLaunchingWorkflowTemplate(matched);
+              }}
+              onOpenSession={(sid) => {
+                setActiveTab("sessions");
+                setComposeTarget(null);
+                setArchivedOnly(false);
+                setPinnedOnly(false);
+                setTerminalsOnly(false);
+                setSelectedKey(sid);
+              }}
+              onOpenFile={handleOpenFileInDrawer}
+              onLaunchSmartRun={(params) => void handleLaunchWorkflow(params)}
+              onSaveRecommendationAsTemplate={handleSaveRecommendationAsTemplate}
+              onNotify={notify}
+            />
+          </div>
+        </Suspense>
+      )}
 
       {activeTab === "analytics" && (
         <Suspense
@@ -2884,119 +3407,151 @@ export default function App() {
         </Suspense>
       )}
 
-      {showCliModal && (
-        <CliStatusModal
-          clis={clis}
-          scannedAt={lastCliScan}
-          scanning={scanningClis}
-          onRescan={() => void loadMetadata(selectedSource, archivedOnly, true)}
-          onClose={() => setShowCliModal(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {editingWorkflowTemplate !== undefined && (
+          <WorkflowEditorModal
+            template={editingWorkflowTemplate}
+            clis={clis}
+            onSave={(tpl) => void handleSaveWorkflowTemplate(tpl)}
+            onClose={() => setEditingWorkflowTemplate(undefined)}
+            onNotify={notify}
+          />
+        )}
 
-      {showNewChatModal && (
-        <NewChatModal
-          clis={clis}
-          workspaces={mergedWorkspaces}
-          defaultSource={selectedSource}
-          defaultWorkspace={selectedWorkspace}
-          defaultExecutionMode={settings.defaultExecutionMode}
-          onStart={({
-            source,
-            workspacePath,
-            model,
-            executionMode: mode,
-            reasoningEffort: effort,
-            prompt,
-          }) => {
-            setShowNewChatModal(false);
-            void startChatTurn({
+        {launchingWorkflowTemplate && (
+          <WorkflowLaunchModal
+            template={launchingWorkflowTemplate}
+            clis={clis}
+            workspaces={mergedWorkspaces}
+            defaultWorkspace={launchWorkflowDefaultWs ?? selectedWorkspace}
+            initialGoal={launchWorkflowInitialGoal}
+            onLaunch={(params) => {
+              setLaunchWorkflowInitialGoal("");
+              setLaunchWorkflowDefaultWs(null);
+              void handleLaunchWorkflow(params);
+            }}
+            onClose={() => {
+              setLaunchWorkflowInitialGoal("");
+              setLaunchWorkflowDefaultWs(null);
+              setLaunchingWorkflowTemplate(null);
+            }}
+          />
+        )}
+
+        {showCliModal && (
+          <CliStatusModal
+            clis={clis}
+            scannedAt={lastCliScan}
+            scanning={scanningClis}
+            onRescan={() => void loadMetadata(selectedSource, archivedOnly, true)}
+            onClose={() => setShowCliModal(false)}
+          />
+        )}
+
+        {showNewChatModal && (
+          <NewChatModal
+            clis={clis}
+            workspaces={mergedWorkspaces}
+            defaultSource={selectedSource}
+            defaultWorkspace={selectedWorkspace}
+            defaultExecutionMode={settings.defaultExecutionMode}
+            onStart={({
               source,
-              nativeSessionId: null,
-              targetSessionId: null,
-              workspacePath: workspacePath || null,
-              model,
-              executionMode: mode,
-              reasoningEffort: effort,
-              prompt,
-            });
-          }}
-          onClose={() => setShowNewChatModal(false)}
-        />
-      )}
-
-      {handoffDraft && (
-        <HandoffModal
-          draft={handoffDraft}
-          clis={clis}
-          defaultExecutionMode={settings.defaultExecutionMode}
-          onConfirm={({
-            targetSource,
-            workspacePath,
-            model,
-            executionMode: mode,
-            reasoningEffort: effort,
-            prompt,
-          }) => {
-            setHandoffDraft(null);
-            void startChatTurn({
-              source: targetSource,
-              nativeSessionId: null,
-              targetSessionId: null,
               workspacePath,
               model,
               executionMode: mode,
               reasoningEffort: effort,
               prompt,
-            });
-            notify(
-              translate(stateRef.current.settings.locale, "app.handoffSent", {
-                cli: SOURCE_META[targetSource].label,
-              })
-            );
-          }}
-          onClose={() => setHandoffDraft(null)}
-        />
-      )}
+            }) => {
+              setShowNewChatModal(false);
+              void startChatTurn({
+                source,
+                nativeSessionId: null,
+                targetSessionId: null,
+                workspacePath: workspacePath || null,
+                model,
+                executionMode: mode,
+                reasoningEffort: effort,
+                prompt,
+              });
+            }}
+            onClose={() => setShowNewChatModal(false)}
+          />
+        )}
 
-      {showSettingsModal && (
-        <SettingsModal
-          settings={settings}
-          updaterState={updaterState}
-          onChange={(next) => {
-            setSettings(next);
-            setExecutionMode(next.defaultExecutionMode);
-          }}
-          onCheckUpdates={() => void runUpdateCheck(false)}
-          onOpenUpdater={() => setShowUpdateModal(true)}
-          onClose={() => setShowSettingsModal(false)}
-          onNotify={notify}
-        />
-      )}
+        {handoffDraft && (
+          <HandoffModal
+            draft={handoffDraft}
+            clis={clis}
+            defaultExecutionMode={settings.defaultExecutionMode}
+            onConfirm={({
+              targetSource,
+              workspacePath,
+              model,
+              executionMode: mode,
+              reasoningEffort: effort,
+              prompt,
+            }) => {
+              setHandoffDraft(null);
+              void startChatTurn({
+                source: targetSource,
+                nativeSessionId: null,
+                targetSessionId: null,
+                workspacePath,
+                model,
+                executionMode: mode,
+                reasoningEffort: effort,
+                prompt,
+              });
+              notify(
+                translate(stateRef.current.settings.locale, "app.handoffSent", {
+                  cli: SOURCE_META[targetSource].label,
+                })
+              );
+            }}
+            onClose={() => setHandoffDraft(null)}
+          />
+        )}
 
-      {showUpdateModal && (
-        <UpdateModal
-          state={updaterState}
-          activeWorkCount={
-            runningTurns.length +
-            Object.values(terminalStatsBySession).reduce(
-              (acc, s) => acc + s.running,
-              0
-            )
-          }
-          terminalApp={settings.terminalApp}
-          onCheckNow={() => void runUpdateCheck(false)}
-          onStartBuild={() => void handleStartUpdateBuild()}
-          onCancelBuild={() => void handleCancelUpdateBuild()}
-          onApplyRestart={() => void handleApplyUpdateAndRestart()}
-          onClose={() => setShowUpdateModal(false)}
-          onNotify={notify}
-        />
-      )}
+        {showSettingsModal && (
+          <SettingsModal
+            settings={settings}
+            updaterState={updaterState}
+            onChange={(next) => {
+              setSettings(next);
+              setExecutionMode(next.defaultExecutionMode);
+            }}
+            onCheckUpdates={() => void runUpdateCheck(false)}
+            onOpenUpdater={() => setShowUpdateModal(true)}
+            onClose={() => setShowSettingsModal(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {showUpdateModal && (
+          <UpdateModal
+            state={updaterState}
+            activeWorkCount={
+              runningTurns.length +
+              Object.values(terminalStatsBySession).reduce(
+                (acc, s) => acc + s.running,
+                0
+              )
+            }
+            terminalApp={settings.terminalApp}
+            onCheckNow={() => void runUpdateCheck(false)}
+            onStartBuild={() => void handleStartUpdateBuild()}
+            onCancelBuild={() => void handleCancelUpdateBuild()}
+            onApplyRestart={() => void handleApplyUpdateAndRestart()}
+            onClose={() => setShowUpdateModal(false)}
+            onNotify={notify}
+          />
+        )}
+      </Suspense>
 
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={() => {
             if (!deletingSession) setDeleteTarget(null);
           }}
@@ -3082,7 +3637,7 @@ export default function App() {
         <div className="fixed right-4 bottom-4 z-40 flex flex-col items-end gap-2">
           {completionToast && (
             <div
-              className={`flex max-w-sm items-start gap-2.5 rounded-xl border bg-zinc-900/95 px-3 py-2.5 text-xs shadow-2xl backdrop-blur-md ${
+              className={`popover-surface flex max-w-sm items-start gap-2.5 rounded-xl border bg-zinc-900/95 px-3 py-2.5 text-xs shadow-2xl ${
                 completionToast.status === "error"
                   ? "border-rose-500/40"
                   : "border-emerald-500/40"
@@ -3142,7 +3697,7 @@ export default function App() {
             </div>
           )}
           {statusBanner && (
-            <div className="rounded-lg border border-zinc-700 bg-zinc-900/95 px-3.5 py-2 text-xs text-zinc-200 shadow-xl">
+            <div className="popover-surface rounded-lg border border-zinc-700 bg-zinc-900/95 px-3.5 py-2 text-xs text-zinc-200 shadow-xl">
               {statusBanner}
             </div>
           )}

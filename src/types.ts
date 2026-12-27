@@ -197,6 +197,18 @@ export interface DailyTokenStat {
   estimatedCostUsd: number;
 }
 
+export interface HourlyTokenStat {
+  hour: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  sessionCount: number;
+  estimatedCostUsd: number;
+}
+
 export interface SourceTokenStat {
   source: CliSource;
   displayName: string;
@@ -232,6 +244,7 @@ export interface TokenStatsReport {
   cacheHitRate: number;
   estimatedCostUsd: number;
   daily: DailyTokenStat[];
+  hourly?: HourlyTokenStat[];
   bySource: SourceTokenStat[];
   byModel: ModelTokenStat[];
   byWorkspace: WorkspaceTokenStat[];
@@ -461,4 +474,216 @@ export interface WorkspaceActivity {
   running: number;
   unreadDone: number;
   unreadError: number;
+}
+
+// ---------- Multi-Agent Workflow Types ----------
+
+export type StageKind = "agent" | "command";
+
+export type StageRole = "worker" | "reviewer";
+
+export interface ContextInjection {
+  includeGoal: boolean;
+  includePreviousOutput: boolean;
+  includeGitDiff: boolean;
+  includeCommandOutput: boolean;
+}
+
+export interface WorkflowStage {
+  id: string;
+  name: string;
+  kind: StageKind;
+  role: StageRole;
+  source: CliSource;
+  model: string | null;
+  reasoningEffort: ReasoningEffort;
+  executionMode: ExecutionMode;
+  promptTemplate: string;
+  reuseSessionOnRetry: boolean;
+  command: string | null;
+  timeoutSeconds: number;
+  context: ContextInjection;
+  pauseAfter: boolean;
+  rejectTargetStageId: string | null;
+  maxRejectLoops: number;
+}
+
+export interface WorkflowTemplate {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  stages: WorkflowStage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WorkflowRunStatus =
+  | "running"
+  | "waiting_human"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type StageRunStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "skipped";
+
+export type VerdictDecision = "PASS" | "REJECT";
+
+export type VerdictConfidence = "strict" | "inferred";
+
+export interface StageVerdict {
+  decision: VerdictDecision;
+  confidence?: VerdictConfidence;
+  summary: string;
+  issues: string[];
+  rawJson: string | null;
+}
+
+export interface DetectedCommand {
+  label: string;
+  command: string;
+  kind: string;
+}
+
+export interface WorkspaceProfile {
+  workspacePath: string;
+  projectName: string;
+  languages: string[];
+  frameworks: string[];
+  packageManager: string | null;
+  verifyCommands: DetectedCommand[];
+  recommendedVerifyCommand: string | null;
+  summary: string;
+}
+
+export interface WorkflowRecommendation {
+  name: string;
+  description: string;
+  intent: string;
+  rationale: string;
+  stages: WorkflowStage[];
+  profile: WorkspaceProfile;
+}
+
+export interface WorkflowStageRun {
+  id: string;
+  runId: string;
+  stageId: string;
+  stageName: string;
+  stageIndex: number;
+  attempt: number;
+  kind: StageKind;
+  source: CliSource | null;
+  model: string | null;
+  nativeSessionId: string | null;
+  sessionId: string | null;
+  renderedPrompt: string;
+  outputText: string;
+  commandExitCode: number | null;
+  status: StageRunStatus;
+  verdict: StageVerdict | null;
+  humanNote: string | null;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export type WorkflowCostTier = "eco" | "standard" | "strict";
+
+export interface WorkflowCostSummary {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRate: number;
+  estimatedCostUsd: number;
+}
+
+export interface WorkflowRun {
+  id: string;
+  templateId: string;
+  templateName: string;
+  workspacePath: string;
+  goal: string;
+  stages: WorkflowStage[];
+  status: WorkflowRunStatus;
+  currentStageIndex: number;
+  pauseReason: string | null;
+  pendingFeedback: string | null;
+  stageSessions: Record<string, string>;
+  rejectLoops: Record<string, number>;
+  reuseSameCliSession?: boolean;
+  costTier?: WorkflowCostTier;
+  maxBudgetUsd?: number | null;
+  originWorkspacePath?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  worktreeBaseBranch?: string | null;
+  worktreeCleaned?: boolean;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export interface WorkflowRunSummary {
+  id: string;
+  templateName: string;
+  workspacePath: string;
+  goal: string;
+  status: WorkflowRunStatus;
+  currentStageIndex: number;
+  totalStages: number;
+  currentStageName: string;
+  pauseReason: string | null;
+  worktreeBranch?: string | null;
+  worktreeCleaned?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export interface WorkflowRunDetail {
+  run: WorkflowRun;
+  stageRuns: WorkflowStageRun[];
+  costSummary?: WorkflowCostSummary | null;
+}
+
+export type HumanAction =
+  | { action: "approve"; note?: string | null }
+  | { action: "reject"; targetStageId: string; note: string }
+  | { action: "skip"; note?: string | null }
+  | { action: "retry"; note?: string | null };
+
+export interface WorkflowStepStreamEvent {
+  workflowRunId: string;
+  stageRunId: string;
+  stageId: string;
+  event: ChatStreamEvent;
+}
+
+export interface WorktreeStatusReport {
+  exists: boolean;
+  branch: string;
+  baseBranch: string;
+  mainCurrentBranch: string;
+  mainDirty: boolean;
+  uncommittedFiles: number;
+  aheadCommits: number;
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export interface WorktreeMergeResult {
+  mergedIntoBranch: string;
+  worktreeBranch: string;
+  committedChanges: boolean;
+  cleanedUp: boolean;
+  message: string;
 }

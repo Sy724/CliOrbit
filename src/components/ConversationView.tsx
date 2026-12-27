@@ -31,6 +31,7 @@ import {
   Terminal,
   Trash2,
   User,
+  Workflow,
   Wrench,
 } from "lucide-react";
 import {
@@ -64,7 +65,7 @@ import { StreamingTurnCard } from "./StreamingTurnCard";
 import { SummaryCard } from "./SummaryCard";
 import { TurnMinimap, type TurnNode } from "./TurnMinimap";
 import type { ConversationTurn } from "../turnChanges";
-import { handleTitlebarMouseDown } from "../windowDrag";
+import { dragRegionAttr, titlebarDragProps } from "../windowDrag";
 
 interface ConversationViewProps {
   detail: SessionDetail | null;
@@ -108,6 +109,7 @@ interface ConversationViewProps {
   onRequestDelete: (session: SessionSummary) => void;
   onOpenNewChat: () => void;
   onOpenHandoff: (sessionId: string) => void;
+  onEscalateToWorkflow?: (sessionId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -153,6 +155,7 @@ export function ConversationView({
   onRequestDelete,
   onOpenNewChat,
   onOpenHandoff,
+  onEscalateToWorkflow,
   onNotify,
 }: ConversationViewProps) {
   const { t } = useI18n();
@@ -724,7 +727,7 @@ export function ConversationView({
                 top: summaryPopoverPos ? `${summaryPopoverPos.top}px` : "-9999px",
                 opacity: summaryPopoverPos ? 1 : 0,
               }}
-              className="fixed z-[9990] rounded-2xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl backdrop-blur-md transition-opacity duration-75"
+              className="popover-surface fixed z-[9990] rounded-2xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl transition-opacity duration-75"
             >
               <SummaryCard
                 workspacePath={wsPath}
@@ -749,10 +752,9 @@ export function ConversationView({
     return (
       <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
         <div
-          data-tauri-drag-region
-          onMouseDown={handleTitlebarMouseDown}
+          {...titlebarDragProps}
           className={`flex h-12 shrink-0 items-center justify-between pr-3 ${
-            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
@@ -772,13 +774,12 @@ export function ConversationView({
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <main className="flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
           <header
-            data-tauri-drag-region
-            onMouseDown={handleTitlebarMouseDown}
+            {...titlebarDragProps}
             className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-3 ${
-              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+              needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
             }`}
           >
-            <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
+            <div {...dragRegionAttr} className="flex min-w-0 items-center gap-2">
               {paneExpandButtons}
               <span
                 className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
@@ -832,13 +833,12 @@ export function ConversationView({
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <main className="flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
           <header
-            data-tauri-drag-region
-            onMouseDown={handleTitlebarMouseDown}
+            {...titlebarDragProps}
             className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-3 ${
-              needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+              needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
             }`}
           >
-            <div data-tauri-drag-region className="flex min-w-0 items-center gap-2">
+            <div {...dragRegionAttr} className="flex min-w-0 items-center gap-2">
               {paneExpandButtons}
               <span
                 className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
@@ -892,10 +892,9 @@ export function ConversationView({
     return (
       <main className="flex min-h-0 flex-1 flex-col bg-zinc-950 text-zinc-500">
         <div
-          data-tauri-drag-region
-          onMouseDown={handleTitlebarMouseDown}
+          {...titlebarDragProps}
           className={`flex h-12 shrink-0 items-center justify-between pr-3 ${
-            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
           }`}
         >
           <div>{paneExpandButtons}</div>
@@ -926,20 +925,19 @@ export function ConversationView({
       <main className="relative flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
         {/* Minimal Codex-style h-12 Header: Title v on left, Summary & Tabs on right */}
         <header
-          data-tauri-drag-region
-          onMouseDown={handleTitlebarMouseDown}
+          {...titlebarDragProps}
           className={`glass-chrome relative z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-950/95 pr-3 ${
-            needsTrafficLightInset ? "pl-(--inset-traffic)" : "pl-4"
+            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
           }`}
         >
-          <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
+          <div {...dragRegionAttr} className="flex min-w-0 flex-1 items-center gap-2">
             {paneExpandButtons}
             <div ref={titleMenuRef} className="relative min-w-0">
               <button
                 type="button"
                 onClick={() => setTitleMenuOpen((o) => !o)}
                 title={t("conv.menuActions")}
-                className="flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-zinc-800/70"
+                className="-ml-1.5 flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-zinc-800/70"
               >
                 <span
                   className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
@@ -962,7 +960,7 @@ export function ConversationView({
               </button>
 
               {titleMenuOpen && (
-                <div className="absolute top-full left-0 z-40 mt-1.5 w-72 rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl backdrop-blur-md">
+                <div className="popover-surface absolute top-full left-0 z-40 mt-1.5 w-72 rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl">
                   <div className="space-y-1 border-b border-zinc-800/80 px-2.5 py-2 text-micro text-zinc-400">
                     {summary.workspacePath && (
                       <div className="truncate font-mono text-zinc-300" title={summary.workspacePath}>
@@ -1028,6 +1026,19 @@ export function ConversationView({
                       <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
                       <span>{t("conv.btnHandoff")}</span>
                     </button>
+                    {onEscalateToWorkflow && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitleMenuOpen(false);
+                          onEscalateToWorkflow(summary.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-300 transition hover:bg-zinc-800"
+                      >
+                        <Workflow className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t("wf.escalateTooltip")}</span>
+                      </button>
+                    )}
                     <label className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-300 transition hover:bg-zinc-800">
                       <span>{t("conv.showToolResults")}</span>
                       <input
@@ -1069,7 +1080,9 @@ export function ConversationView({
 
           <div
             ref={scrollParentRef}
-            className="relative flex-1 overflow-y-auto px-6 py-5"
+            className={`chat-scroll-pane relative flex-1 overflow-y-auto py-5 ${
+              turnNodes.length > 0 ? "pl-3 pr-6" : "px-6"
+            }`}
           >
             <div
               className="relative mx-auto max-w-4xl"
@@ -1080,12 +1093,32 @@ export function ConversationView({
                   activeTurn !== null && vRow.index === visibleMessages.length;
                 const msg = isStreamRow ? null : visibleMessages[vRow.index];
                 const isHighlighted = !isStreamRow && jumpedIndex === vRow.index;
+                const isLastRow = vRow.index === totalCount - 1;
+                const turnForRow = isStreamRow
+                  ? undefined
+                  : turnByMsgIndex.get(vRow.index);
+                const nextIsStream =
+                  !isStreamRow &&
+                  activeTurn !== null &&
+                  vRow.index + 1 === visibleMessages.length;
+                const nextTurnForRow =
+                  !isStreamRow && !nextIsStream && vRow.index + 1 < visibleMessages.length
+                    ? turnByMsgIndex.get(vRow.index + 1)
+                    : undefined;
+                const rowGapClass = isLastRow
+                  ? "pb-4"
+                  : nextIsStream ||
+                    (turnForRow &&
+                      nextTurnForRow &&
+                      turnForRow.turnNumber !== nextTurnForRow.turnNumber)
+                  ? "pb-6"
+                  : "pb-2.5";
                 return (
                   <div
                     key={isStreamRow ? activeTurn!.runId : msg!.id}
                     data-index={vRow.index}
                     ref={virtualizer.measureElement}
-                    className="pb-4"
+                    className={rowGapClass}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -1103,7 +1136,7 @@ export function ConversationView({
                       />
                     ) : (
                       (() => {
-                        const turnForMsg = turnByMsgIndex.get(vRow.index);
+                        const turnForMsg = turnForRow;
                         const isSummary = summaryMsgIndices.has(vRow.index);
                         const turnRuntime = turnForMsg
                           ? turnRuntimeByTurn.get(turnForMsg.turnNumber)
@@ -1147,29 +1180,29 @@ export function ConversationView({
               })}
             </div>
           </div>
-        </div>
 
-        {/* Floating Jump Top / Bottom controls */}
-        {visibleMessages.length > 4 && (
-          <div className="pointer-events-none absolute right-5 bottom-28 z-20 flex flex-col gap-1.5">
-            <Tooltip content={t("conv.scrollTopTooltip")} side="top">
-              <button
-                onClick={scrollToTop}
-                className="pointer-events-auto rounded-full border border-zinc-700 bg-zinc-900/90 p-2 text-zinc-400 shadow-lg transition hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-            <Tooltip content={t("conv.scrollBottomTooltip")} side="top">
-              <button
-                onClick={scrollToBottom}
-                className="pointer-events-auto rounded-full border border-zinc-700 bg-zinc-900/90 p-2 text-zinc-400 shadow-lg transition hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          </div>
-        )}
+          {/* Floating Jump Top / Bottom controls anchored to message viewport (safe when resizing composer) */}
+          {visibleMessages.length > 4 && (
+            <div className="pointer-events-none absolute right-5 bottom-4 z-20 flex flex-col gap-1.5">
+              <Tooltip content={t("conv.scrollTopTooltip")} side="top">
+                <button
+                  onClick={scrollToTop}
+                  className="pointer-events-auto rounded-full border border-zinc-700 bg-zinc-900/90 p-2 text-zinc-400 shadow-lg transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("conv.scrollBottomTooltip")} side="top">
+                <button
+                  onClick={scrollToBottom}
+                  className="pointer-events-auto rounded-full border border-zinc-700 bg-zinc-900/90 p-2 text-zinc-400 shadow-lg transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+        </div>
 
         {/* Direct In-App Reply Composer (aligned with message area when TurnMinimap rail is visible) */}
         <div className="glass-chrome flex shrink-0 bg-zinc-950/95">
@@ -1183,6 +1216,7 @@ export function ConversationView({
               executionMode={executionMode}
               reasoningEffort={reasoningEffort}
               promptTemplates={promptTemplates}
+              hasMinimap={turnNodes.length > 0}
               isRunning={activeTurn?.status === "running"}
               onChangeModel={onChangeModel}
               onChangeMode={onChangeMode}

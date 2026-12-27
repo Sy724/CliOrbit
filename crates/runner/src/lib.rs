@@ -5,8 +5,10 @@ use anyhow::{anyhow, Result};
 use parser::{parse_stream_line, StreamParseState};
 use serde::{Deserialize, Serialize};
 use session_hub_core::{
-    join_paths_prioritizing, prepare_cli_command, resolve_executable, resolve_login_path, CliSource,
+    join_paths_prioritizing, prepare_cli_command, resolve_executable, resolve_login_path,
+    CliSource,
 };
+pub use session_hub_core::{ExecutionMode, ReasoningEffort};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -114,27 +116,6 @@ pub fn codex_thread_has_active_writer_in(codex_root: &Path, native_id: &str) -> 
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ExecutionMode {
-    #[default]
-    Default,
-    Plan,
-    AcceptEdits,
-    Auto,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningEffort {
-    #[default]
-    Default,
-    Low,
-    Medium,
-    High,
-    Xhigh,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliModelOption {
@@ -160,6 +141,8 @@ pub struct ChatRequest {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub fork_session: bool,
+    #[serde(default)]
+    pub max_turns: Option<u32>,
     pub prompt: String,
 }
 
@@ -302,6 +285,10 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
             if let Some(m) = model {
                 args.push("--model".to_string());
                 args.push(m.to_string());
+            }
+            if let Some(max_turns) = req.max_turns.filter(|&n| n > 0) {
+                args.push("--max-turns".to_string());
+                args.push(max_turns.to_string());
             }
             // Claude Code controls thinking budget via MAX_THINKING_TOKENS env var
             match req.reasoning_effort {
@@ -960,17 +947,64 @@ pub async fn discover_models_for_source(
     options
 }
 
-async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
-    let lock = AGY_MODELS_CACHE.get_or_init(|| RwLock::new(None));
-    {
-        let guard = lock.read().await;
-        if let Some((ts, ref list)) = *guard {
-            if ts.elapsed() < Duration::from_secs(600) && !list.is_empty() {
-                return list.clone();
-            }
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AgyModelsDiskCache {
+    saved_at_secs: u64,
+    models: Vec<CliModelOption>,
+}
 
+fn agy_models_cache_path() -> Option<PathBuf> {
+    let base = dirs::data_local_dir()
+        .or_else(dirs::home_dir)?
+        .join("com.local.cli-orbit");
+    Some(base.join("agy_models_cache.json"))
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_agy_models_disk_cache() -> Option<(u64, Vec<CliModelOption>)> {
+    if cfg!(test) {
+        return None;
+    }
+    let path = agy_models_cache_path()?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let parsed: AgyModelsDiskCache = serde_json::from_str(&raw).ok()?;
+    if parsed.models.is_empty() {
+        return None;
+    }
+    let age_secs = now_unix_secs().saturating_sub(parsed.saved_at_secs);
+    if age_secs > 24 * 60 * 60 {
+        return None;
+    }
+    Some((age_secs, parsed.models))
+}
+
+fn write_agy_models_disk_cache(models: &[CliModelOption]) {
+    if cfg!(test) || models.is_empty() {
+        return;
+    }
+    let Some(path) = agy_models_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = AgyModelsDiskCache {
+        saved_at_secs: now_unix_secs(),
+        models: models.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+async fn refresh_agy_models_live() -> Vec<CliModelOption> {
+    let lock = AGY_MODELS_CACHE.get_or_init(|| RwLock::new(None));
     let paths = resolve_login_path().await;
     let Some(bin) = resolve_executable("agy", &paths) else {
         return Vec::new();
@@ -1018,8 +1052,34 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
     if !parsed.is_empty() {
         record_agy_effort_families(&parsed);
         *lock.write().await = Some((Instant::now(), parsed.clone()));
+        write_agy_models_disk_cache(&parsed);
     }
     parsed
+}
+
+async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
+    let lock = AGY_MODELS_CACHE.get_or_init(|| RwLock::new(None));
+    {
+        let guard = lock.read().await;
+        if let Some((ts, ref list)) = *guard {
+            if ts.elapsed() < Duration::from_secs(600) && !list.is_empty() {
+                return list.clone();
+            }
+        }
+    }
+
+    if let Some((age_secs, disk_models)) = read_agy_models_disk_cache() {
+        record_agy_effort_families(&disk_models);
+        *lock.write().await = Some((Instant::now(), disk_models.clone()));
+        if age_secs > 600 {
+            tokio::spawn(async {
+                let _ = refresh_agy_models_live().await;
+            });
+        }
+        return disk_models;
+    }
+
+    refresh_agy_models_live().await
 }
 
 #[derive(Default)]
@@ -1251,12 +1311,14 @@ mod tests {
             execution_mode: ExecutionMode::AcceptEdits,
             reasoning_effort: ReasoningEffort::High,
             fork_session: false,
+            max_turns: Some(1),
             prompt: "hello".into(),
         };
         let c = build_cli_command(&req_claude);
         assert_eq!(c.binary_name, "claude");
         assert!(c.args.contains(&"--permission-mode".to_string()));
         assert!(c.args.contains(&"acceptEdits".to_string()));
+        assert!(c.args.windows(2).any(|w| w == ["--max-turns", "1"]));
         assert!(c
             .env_overrides
             .contains(&("MAX_THINKING_TOKENS".into(), "20000".into())));
@@ -1270,6 +1332,7 @@ mod tests {
             execution_mode: ExecutionMode::Plan,
             reasoning_effort: ReasoningEffort::Xhigh,
             fork_session: false,
+            max_turns: None,
             prompt: "hi".into(),
         };
         let cx = build_cli_command(&req_codex);
@@ -1286,6 +1349,7 @@ mod tests {
             execution_mode: ExecutionMode::Default,
             reasoning_effort: ReasoningEffort::Default,
             fork_session: true,
+            max_turns: None,
             prompt: "continue".into(),
         };
         let cxf = build_cli_command(&req_codex_fork);
@@ -1307,6 +1371,7 @@ mod tests {
             execution_mode: ExecutionMode::Auto,
             reasoning_effort: ReasoningEffort::Medium,
             fork_session: false,
+            max_turns: None,
             prompt: "你好".into(),
         };
         let ag = build_cli_command(&req_agy);

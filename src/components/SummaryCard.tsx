@@ -330,7 +330,7 @@ export function SummaryCard({
                   top: menuPos ? `${menuPos.top}px` : "-9999px",
                   opacity: menuPos ? 1 : 0,
                 }}
-                className={`fixed z-[9999] rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl backdrop-blur-md transition-opacity duration-75 ${
+                className={`popover-surface fixed z-[9999] rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl transition-opacity duration-75 ${
                   subView === "menu" ? "w-[176px] p-1.5" : "w-[256px] p-2"
                 }`}
               >

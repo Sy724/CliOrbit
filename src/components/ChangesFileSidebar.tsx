@@ -65,7 +65,7 @@ export const ChangesFileSidebar = memo(function ChangesFileSidebar({
             }}
             placeholder={t("changes.filterPlaceholder")}
             style={{ fontSize: "var(--hub-tree-font-size)" }}
-            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-6.5 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
+            className="h-7 w-full rounded-md border border-zinc-800/90 bg-zinc-900/80 pr-6 pl-7 text-zinc-200 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
           />
           {filterQuery && (
             <button
@@ -113,7 +113,7 @@ export const ChangesFileSidebar = memo(function ChangesFileSidebar({
               )}
               <span className="truncate">{t("changes.changedFilesGroup")}</span>
             </span>
-            <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+            <span className="shrink-0 font-mono text-micro text-zinc-500">
               {filteredGitFiles.length}
             </span>
           </button>
@@ -149,7 +149,7 @@ export const ChangesFileSidebar = memo(function ChangesFileSidebar({
                     >
                       <span className="truncate font-mono">{name}</span>
                       <span
-                        className={`shrink-0 font-mono text-[10px] ${
+                        className={`shrink-0 font-mono text-micro ${
                           f.status === "??" || f.status === "A"
                             ? "text-emerald-400"
                             : f.status === "D"

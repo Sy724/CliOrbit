@@ -26,7 +26,7 @@ import {
 import { useI18n } from "../i18n";
 import { pathBasename } from "../utils/path";
 import { Tooltip } from "./Tooltip";
-import { handleTitlebarMouseDown } from "../windowDrag";
+import { titlebarDragProps } from "../windowDrag";
 import type { SessionTerminalStats } from "./TerminalPanel";
 import type {
   ActiveChatTurn,
@@ -223,10 +223,9 @@ export function SessionList({
     >
       {/* Search header + quick new chat + collapse controls */}
       <div
-        data-tauri-drag-region
-        onMouseDown={handleTitlebarMouseDown}
+        {...titlebarDragProps}
         className={`flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 pr-2.5 ${
-          sidebarCollapsed ? "pl-(--inset-traffic)" : "pl-3"
+          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-3"
         }`}
       >
         {sidebarCollapsed && (
@@ -248,7 +247,7 @@ export function SessionList({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("sessionList.searchPlaceholder")}
-            className="w-full rounded-lg border border-transparent bg-zinc-800/60 py-1.5 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
+            className="h-7 w-full rounded-lg border border-transparent bg-zinc-800/60 py-0 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
           />
           {search && (
             <button
@@ -295,6 +294,7 @@ export function SessionList({
             <SquarePen className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
+        <span className="mx-0.5 h-4 w-px shrink-0 bg-zinc-800/80" />
         <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
           <button
             type="button"
@@ -345,7 +345,7 @@ export function SessionList({
       )}
 
       {/* List */}
-      <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+      <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
         {/* In-flight brand-new conversations */}
         {visibleDrafts.map((turn) => {
           const meta = SOURCE_META[turn.source];
@@ -597,7 +597,7 @@ export function SessionList({
                   </p>
                 )}
 
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-micro text-zinc-500">
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-micro text-zinc-500">
                   {wsName && (
                     <span className="max-w-[110px] truncate rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
                       {wsName}

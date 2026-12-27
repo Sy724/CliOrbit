@@ -128,7 +128,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >
       <div
@@ -162,17 +162,18 @@ export function SettingsModal({
         <div className="relative flex min-w-0 flex-1 flex-col">
           <button
             onClick={onClose}
-            className="absolute right-3 top-3 z-10 rounded-full p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="btn-icon-ghost absolute right-3 top-3 z-10"
           >
             <X className="h-4 w-4" />
           </button>
-          <div className="flex-1 space-y-5 overflow-y-auto p-6 pt-5 text-xs">
-            <h3 className="text-lg font-semibold tracking-tight text-zinc-100">
+          <div className="flex-1 overflow-y-auto p-6 pt-5 text-xs">
+            <h3 className="mb-4 text-lg font-semibold tracking-tight text-zinc-100">
               {(() => {
                 const cur = TABS.find((x) => x.id === tab)!;
                 return locale === "en" ? cur.en : cur.zh;
               })()}
             </h3>
+            <div className="space-y-5">
           {/* Language */}
           {tab === "general" && (
 
@@ -333,9 +334,13 @@ export function SettingsModal({
                     patch("monoFont", e.target.value as MonoFontOption)
                   }
                 >
-                  <option value="sf-mono">SF Mono</option>
+                  <option value="sf-mono">
+                    {isWindows ? "Cascadia Code / Consolas" : "SF Mono"}
+                  </option>
                   <option value="jetbrains">JetBrains Mono</option>
-                  <option value="menlo">Menlo</option>
+                  <option value="menlo">
+                    {isWindows ? "Consolas / Courier New" : "Menlo"}
+                  </option>
                 </SelectField>
               </div>
             </div>
@@ -412,7 +417,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.autostartTitle")}
                 </div>
-                <div className="text-caption text-zinc-500">
+                <div className="mt-0.5 text-caption text-zinc-500">
                   {t("settings.autostartDesc")}
                 </div>
               </div>
@@ -430,7 +435,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.notifyTitle")}
                 </div>
-                <div className="text-caption text-zinc-500">
+                <div className="mt-0.5 text-caption text-zinc-500">
                   {t("settings.notifyDesc")}
                 </div>
               </div>
@@ -447,7 +452,7 @@ export function SettingsModal({
                 <div className="font-medium text-zinc-200">
                   {t("settings.trayTitle")}
                 </div>
-                <div className="text-caption text-zinc-500">
+                <div className="mt-0.5 text-caption text-zinc-500">
                   {t("settings.trayDesc")}
                 </div>
               </div>
@@ -619,6 +624,7 @@ export function SettingsModal({
             </div>
           </section>
           )}
+            </div>
           </div>
         </div>
       </div>

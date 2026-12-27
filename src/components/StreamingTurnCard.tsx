@@ -140,7 +140,7 @@ export function StreamingTurnCard({
     Boolean(turn.commandPreview);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       {/* User's just-sent prompt */}
       <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
         <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">

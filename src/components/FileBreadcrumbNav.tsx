@@ -345,7 +345,7 @@ export function FileBreadcrumbNav({
           <div
             data-breadcrumb-portal="true"
             style={{ top: anchorRect.top, left: anchorRect.left }}
-            className="fixed z-[9995] flex w-[272px] flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl backdrop-blur-md"
+            className="popover-surface fixed z-[9995] flex w-[272px] flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl"
           >
             {isDrilledDown && (
               <button

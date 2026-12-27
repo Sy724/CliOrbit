@@ -48,7 +48,7 @@ export function TurnMinimap({
     <>
       <nav
         aria-label={t("minimap.navLabel")}
-        className="flex w-6 shrink-0 flex-col items-center overflow-y-auto py-3 pl-1.5"
+        className="flex w-6 shrink-0 flex-col items-center overflow-y-auto py-3 pl-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onMouseLeave={() => setHovered(null)}
       >
         <div className="my-auto flex flex-col items-center gap-0.5">
@@ -101,7 +101,7 @@ export function TurnMinimap({
         createPortal(
           <div
             style={{ top: hovered.top, left: hovered.left }}
-            className="pointer-events-none fixed z-50 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900/95 px-3 py-2.5 shadow-2xl backdrop-blur-xs"
+            className="popover-surface pointer-events-none fixed z-50 w-72 rounded-xl border border-zinc-700/90 bg-zinc-900/95 px-3 py-2.5 shadow-2xl"
           >
             <div className="mb-1 flex items-center justify-between text-micro text-zinc-400">
               <span className="font-semibold text-indigo-400">

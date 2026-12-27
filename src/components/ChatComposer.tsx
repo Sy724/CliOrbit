@@ -27,6 +27,7 @@ interface ChatComposerProps {
   isRunning: boolean;
   disabled?: boolean;
   placeholder?: string;
+  hasMinimap?: boolean;
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
@@ -43,6 +44,7 @@ export function ChatComposer({
   isRunning,
   disabled,
   placeholder,
+  hasMinimap = false,
   onChangeModel,
   onChangeMode,
   onChangeEffort,
@@ -170,11 +172,15 @@ export function ChatComposer({
   };
 
   return (
-    <div className="glass-chrome shrink-0 bg-zinc-950/95 px-6 pt-1 pb-3.5">
+    <div
+      className={`composer-shell glass-chrome shrink-0 bg-zinc-950/95 pt-1 pb-3.5 ${
+        hasMinimap ? "pl-3 pr-6" : "px-6"
+      }`}
+    >
       <div className="relative mx-auto max-w-4xl">
         {/* Slash Prompt Palette */}
         {showSlashMenu && (
-          <div className="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
+          <div className="popover-surface absolute right-0 bottom-full left-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
             <div className="px-2.5 py-1 text-micro font-medium uppercase tracking-wider text-zinc-500">
               {t("composer.templatesTitle")} ({t("composer.templatesHint")})
             </div>

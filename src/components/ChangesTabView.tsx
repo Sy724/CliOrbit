@@ -757,7 +757,7 @@ export function ChangesTabView({
             ref={menuPortalRef}
             data-changes-scope-portal="true"
             style={{ top: menuPos.top, left: menuPos.left }}
-            className="fixed z-[9995] w-[204px] rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl backdrop-blur-md"
+            className="popover-surface fixed z-[9995] w-[204px] rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-1.5 shadow-2xl"
           >
             <button
               type="button"
@@ -860,7 +860,7 @@ export function ChangesTabView({
             onMouseEnter={clearCommitsLeaveTimer}
             onMouseLeave={scheduleCloseCommitsFlyout}
             style={{ top: commitsPos.top, left: commitsPos.left }}
-            className="fixed z-[9996] flex w-[300px] flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl backdrop-blur-md"
+            className="popover-surface fixed z-[9996] flex w-[300px] flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl"
           >
             <div className="relative shrink-0 border-b border-zinc-800/70 p-1.5">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-3 w-3 -translate-y-1/2 text-zinc-500" />

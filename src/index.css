@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --hub-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
-  --hub-font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  --hub-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Inter", system-ui, sans-serif;
+  --hub-font-mono: "SF Mono", "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, Menlo, Monaco, monospace;
   --hub-font-size: 14px;
   --hub-preview-font-size: 13px;
   --hub-tree-font-size: 12.5px;
@@ -42,21 +42,6 @@
   pre,
   .font-mono {
     font-family: var(--hub-font-mono);
-  }
-
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: rgba(161, 161, 170, 0.22);
-    border-radius: 999px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(161, 161, 170, 0.42);
   }
 }
 
@@ -98,14 +83,6 @@
 .tray-popover-item:hover {
   background: rgba(255, 255, 255, 0.1);
 }
-:root[data-platform="windows"] .tray-popover-card {
-  background: rgba(24, 24, 28, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-:root[data-platform="windows"][data-theme="light"] .tray-popover-card {
-  background: rgba(248, 248, 252, 0.96);
-  border: 1px solid rgba(0, 0, 0, 0.12);
-}
 :root[data-theme="light"] .tray-popover-card {
   background: rgba(255, 255, 255, 0.44);
   border: 0.5px solid rgba(0, 0, 0, 0.1);
@@ -133,6 +110,21 @@
 }
 :root[data-theme="light"] .tray-popover-item:hover {
   background: rgba(0, 0, 0, 0.06);
+}
+/* Windows tray popover overrides placed AFTER light-mode rules so shadow & border always win */
+:root[data-platform="windows"] .tray-popover-card {
+  background: rgba(26, 26, 30, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-platform="windows"][data-theme="light"] .tray-popover-card {
+  background: rgba(252, 252, 254, 0.98);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+}
+:root[data-platform="windows"] .tray-popover-surface,
+:root[data-platform="windows"] .tray-popover-chip {
+  border-width: 1px;
 }
 
 .xterm {
@@ -280,10 +272,10 @@
 .md-body p {
   margin: 0.45em 0;
 }
-.md-body p:first-child {
+.md-body > :is(p, h1, h2, h3, h4, ul, ol, blockquote, table, hr, .md-code-block):first-child {
   margin-top: 0;
 }
-.md-body p:last-child {
+.md-body > :is(p, h1, h2, h3, h4, ul, ol, blockquote, table, hr, .md-code-block):last-child {
   margin-bottom: 0;
 }
 .md-body h1,
@@ -412,7 +404,7 @@
   --text-micro--line-height: 1.4;
   --text-caption: 11.5px;
   --text-caption--line-height: 1.45;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Inter", system-ui, sans-serif;
 }
 :root {
   --inset-traffic: 84px; /* room for macOS traffic lights */
@@ -461,16 +453,15 @@ body {
 :root[data-theme="light"] .border-zinc-700 { border-color: rgba(60,60,67,.14) !important; }
 
 /* Translucent "vibrancy" chrome: sidebars, headers, floating panels.
-   Only apply CSS backdrop-filter when native macOS Liquid Glass is NOT active;
-   full-window overlapping WebKit backdrop-filters cause CoreAnimation tile
-   eviction that intermittently flattens/drops the native glass effect. */
-:root:not([data-native-glass="true"]) aside,
-:root:not([data-native-glass="true"]) header {
+   Only apply CSS backdrop-filter when native macOS Liquid Glass is NOT active
+   and NOT on opaque Windows HWNDs (where behind-window blur wastes GPU cycles). */
+:root:not([data-native-glass="true"]):not([data-platform="windows"]) aside,
+:root:not([data-native-glass="true"]):not([data-platform="windows"]) header {
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   backdrop-filter: saturate(180%) blur(24px);
 }
-:root[data-theme="light"] aside { background-color: rgba(246,246,248,.82) !important; }
-:root:not([data-theme="light"]) aside { background-color: rgba(30,30,32,.82); }
+:root[data-theme="light"] aside:not(.drawer-pane) { background-color: rgba(246,246,248,.82) !important; }
+:root:not([data-theme="light"]) aside:not(.drawer-pane) { background-color: rgba(30,30,32,.82); }
 
 /* Modals: dimmed blurred backdrop + large rounded sheet */
 .fixed.inset-0 {
@@ -498,13 +489,57 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
 input, textarea { caret-color: var(--apple-blue); }
 ::selection { background: rgba(10,132,255,.3); }
 
-/* Scrollbars: overlay-style */
+/* Scrollbars: overlay-style on macOS, slimmer classic scrollbars on Windows/other */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background: rgba(128,128,135,.4); border-radius: 999px;
   border: 3px solid transparent; background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(128,128,135,.65); background-clip: content-box; border: 3px solid transparent; }
+
+:root[data-platform="windows"],
+:root[data-platform="other"] {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128,128,135,.38) transparent;
+}
+:root[data-platform="windows"] ::-webkit-scrollbar,
+:root[data-platform="other"] ::-webkit-scrollbar { width: 7px; height: 7px; }
+:root[data-platform="windows"] ::-webkit-scrollbar-thumb,
+:root[data-platform="other"] ::-webkit-scrollbar-thumb {
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+:root[data-platform="windows"] ::-webkit-scrollbar-thumb:hover,
+:root[data-platform="other"] ::-webkit-scrollbar-thumb:hover {
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+/* Windows alignment & typography tuning (non-Retina DPI & DirectWrite metrics) */
+:root[data-platform="windows"] body,
+:root[data-platform="windows"] .md-body,
+:root[data-platform="windows"] .line-clamp-1.font-medium {
+  letter-spacing: 0;
+}
+:root[data-platform="windows"] .chat-scroll-pane {
+  scrollbar-gutter: stable;
+}
+:root[data-platform="windows"] .composer-shell {
+  padding-right: calc(1.5rem + 7px);
+}
+
+/* Native <select> dropdown option contrast for Windows Chromium WebView2 */
+:root:not([data-theme="light"]) select option,
+:root:not([data-theme="light"]) select optgroup {
+  background-color: #1c1c20;
+  color: #f5f5f7;
+}
+:root[data-theme="light"] select option,
+:root[data-theme="light"] select optgroup {
+  background-color: #ffffff;
+  color: #1d1d1f;
+}
 
 /* Content typography: calmer, more spacious */
 .md-body { line-height: 1.7; letter-spacing: -0.008em; }
@@ -558,10 +593,9 @@ input, textarea { caret-color: var(--apple-blue); }
 :root[data-theme="light"] [class*="text-amber-300/"],
 :root[data-theme="light"] [class*="text-amber-200/"] { color: #b45309 !important; }
 
-/* Window unfocused: dim chrome like native macOS.
-   Avoid CSS filter under native glass because it forces offscreen rasterization
-   and breaks behind-window NSGlassEffectView sampling. */
-:root:not([data-native-glass="true"]) body.window-blurred aside { opacity: .92; filter: saturate(.6); }
+/* Window unfocused: dim chrome cohesively without CSS filter containing blocks. */
+:root:not([data-native-glass="true"]) body.window-blurred aside:not(.drawer-pane),
+:root:not([data-native-glass="true"]) body.window-blurred .session-list-pane { opacity: .94; }
 :root[data-native-glass="true"] body.window-blurred aside { opacity: .96; }
 
 /* Native Liquid Glass layering for main window (macOS 26+ LiquidGlassRegular / macOS 15 Sidebar fallback) */
@@ -666,19 +700,39 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
   border-left: 1px solid var(--glass-edge);
   box-shadow: var(--glass-sheen);
 }
-/* Non-native-glass fallback for drawer/preview panes */
+/* Non-native-glass (Windows / Linux) crisp 3-tier surface hierarchy */
+:root:not([data-native-glass="true"]):not([data-theme="light"]) aside:not(.drawer-pane) {
+  background-color: #18181b;
+}
+:root:not([data-native-glass="true"]):not([data-theme="light"]) .session-list-pane {
+  background-color: #1c1c20;
+}
+:root:not([data-native-glass="true"]):not([data-theme="light"]) main,
+:root:not([data-native-glass="true"]):not([data-theme="light"]) main.bg-zinc-950 {
+  background-color: #141416;
+}
 :root:not([data-native-glass="true"]):not([data-theme="light"]) aside.drawer-pane {
-  background-color: var(--color-zinc-900);
+  background-color: #1a1a1e;
 }
 :root:not([data-native-glass="true"]):not([data-theme="light"]) .preview-pane {
-  background-color: var(--color-zinc-950);
+  background-color: #141416;
   border-left: 1px solid var(--glass-edge);
 }
+:root:not([data-native-glass="true"])[data-theme="light"] aside:not(.drawer-pane) {
+  background-color: #ededf0 !important;
+}
+:root:not([data-native-glass="true"])[data-theme="light"] .session-list-pane {
+  background-color: #f5f5f7 !important;
+}
+:root:not([data-native-glass="true"])[data-theme="light"] main,
+:root:not([data-native-glass="true"])[data-theme="light"] main.bg-zinc-950 {
+  background-color: #ffffff !important;
+}
 :root:not([data-native-glass="true"])[data-theme="light"] aside.drawer-pane {
-  background-color: #f5f5f7;
+  background-color: #f5f5f7 !important;
 }
 :root:not([data-native-glass="true"])[data-theme="light"] .preview-pane {
-  background-color: #ffffff;
+  background-color: #ffffff !important;
   border-left: 1px solid var(--glass-edge);
 }
 
@@ -692,10 +746,10 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 }
 
 /* ================= Glass compatibility layer =================
-   Remaps Tailwind zinc surfaces to translucent tints so light mode has no
-   opaque white blocks and dark mode has no opaque black blocks over the
-   native liquid-glass / vibrancy backdrop. Kept last so it wins over the
-   earlier flat-color overrides. */
+   Remaps Tailwind zinc surfaces to translucent tints ONLY when native macOS
+   Liquid Glass is active so light mode has no opaque white blocks and dark
+   mode has no opaque black blocks over the vibrancy backdrop. On Windows/non-glass
+   solid surfaces, Tailwind's normal opaque surfaces & nested card contrast stay intact. */
 :root[data-theme="light"] {
   --glass-fill: rgba(255, 255, 255, 0.34);
   --glass-fill-strong: rgba(255, 255, 255, 0.58);
@@ -709,34 +763,34 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
   --glass-line: rgba(255, 255, 255, 0.10);
 }
 
-/* base surfaces (opacity variants + solid 900), excluding semantic glass panes/cards */
-:root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
-:root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
-:root[data-theme="light"] .bg-zinc-900:not(.glass-chrome),
-:root[data-theme="light"] .btn-icon,
-:root:not([data-theme="light"]) :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
-:root:not([data-theme="light"]) :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane),
-:root:not([data-theme="light"]) .bg-zinc-900:not(.glass-chrome),
-:root:not([data-theme="light"]) .btn-icon {
+/* base surfaces (opacity variants + solid 900), excluding semantic glass/popover panes */
+:root[data-native-glass="true"][data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane):not(.popover-surface),
+:root[data-native-glass="true"][data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane):not(.popover-surface),
+:root[data-native-glass="true"][data-theme="light"] .bg-zinc-900:not(.glass-chrome):not(.popover-surface),
+:root[data-native-glass="true"][data-theme="light"] .btn-icon,
+:root[data-native-glass="true"]:not([data-theme="light"]) :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane):not(.popover-surface),
+:root[data-native-glass="true"]:not([data-theme="light"]) :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]):not(.glass-chrome):not(.session-list-pane):not(.drawer-pane):not(.preview-pane):not(.terminal-pane):not(.popover-surface),
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-900:not(.glass-chrome):not(.popover-surface),
+:root[data-native-glass="true"]:not([data-theme="light"]) .btn-icon {
   background-color: var(--glass-fill) !important;
   border-color: var(--glass-line);
 }
 /* selected / raised pills (active tab, selected row) */
-:root[data-theme="light"] .bg-zinc-800,
-:root[data-theme="light"] :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
-:root[data-theme="light"] :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]),
-:root:not([data-theme="light"]) .bg-zinc-800,
-:root:not([data-theme="light"]) :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
-:root:not([data-theme="light"]) :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]) {
+:root[data-native-glass="true"][data-theme="light"] .bg-zinc-800,
+:root[data-native-glass="true"][data-theme="light"] :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
+:root[data-native-glass="true"][data-theme="light"] :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]),
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800,
+:root[data-native-glass="true"]:not([data-theme="light"]) :is([class^="bg-zinc-800/8"], [class*=" bg-zinc-800/8"]),
+:root[data-native-glass="true"]:not([data-theme="light"]) :is([class^="bg-zinc-800/9"], [class*=" bg-zinc-800/9"]) {
   background-color: var(--glass-fill-strong) !important;
 }
 :root[data-theme="light"] .bg-zinc-800.shadow-xs {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 }
-:root[data-theme="light"] .bg-zinc-800\/60,
-:root[data-theme="light"] .bg-zinc-800\/70,
-:root:not([data-theme="light"]) .bg-zinc-800\/60,
-:root:not([data-theme="light"]) .bg-zinc-800\/70 {
+:root[data-native-glass="true"][data-theme="light"] .bg-zinc-800\/60,
+:root[data-native-glass="true"][data-theme="light"] .bg-zinc-800\/70,
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800\/60,
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800\/70 {
   background-color: var(--glass-fill) !important;
 }
 /* hovers — use [data-theme] specificity (0,4,0) so this beats the legacy
@@ -754,7 +808,7 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 :root[data-theme] .hover\:bg-zinc-900\/80:hover {
   background-color: var(--glass-fill-hover) !important;
 }
-:root:not([data-theme="light"]) .bg-zinc-700 {
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-700 {
   background-color: rgba(255, 255, 255, 0.18) !important;
 }
 /* borders */
@@ -848,6 +902,9 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 :root[data-theme="light"] .model-picker-trigger-pill:hover:not(:disabled) {
   background-color: rgba(60, 60, 67, 0.14);
 }
+:root[data-platform="windows"] .model-picker-trigger-pill {
+  border-width: 1px;
+}
 :root[data-theme="light"] .model-picker-trigger-effort {
   color: #6e6e73;
 }
@@ -918,6 +975,28 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 .terminal-pane .xterm-viewport,
 .terminal-pane .xterm-screen {
   background-color: transparent !important;
+}
+
+/* Floating popovers, menus, tooltips & toasts stay crisp & high-contrast on ALL platforms */
+:root:not([data-theme="light"]) .popover-surface {
+  background-color: rgba(28, 29, 34, 0.96) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+:root[data-theme="light"] .popover-surface {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-color: rgba(60, 60, 67, 0.16) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 14px 34px rgba(0, 0, 0, 0.14);
+}
+:root[data-platform="windows"]:not([data-theme="light"]) .popover-surface {
+  background-color: rgba(28, 29, 34, 0.98) !important;
+}
+:root[data-platform="windows"][data-theme="light"] .popover-surface {
+  background-color: rgba(255, 255, 255, 0.98) !important;
 }
 
 /* Modal panels keep a high-readability frosted sheet surface */

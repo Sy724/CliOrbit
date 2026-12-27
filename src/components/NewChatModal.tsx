@@ -16,6 +16,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { isImeComposingKeyEvent } from "../utils/ime";
+import { isWindows } from "../utils/platform";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
 import type {
@@ -130,15 +131,15 @@ export function NewChatModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl space-y-4"
+        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between">
+        <div className="mb-4 flex shrink-0 items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-indigo-400" />
             <h2 className="text-sm font-semibold text-zinc-100">
@@ -148,11 +149,13 @@ export function NewChatModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="btn-icon-ghost"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto pr-0.5">
 
         {/* CLI Picker */}
         <div>
@@ -206,7 +209,7 @@ export function NewChatModal({
               type="text"
               value={workspacePath}
               onChange={(e) => setWorkspacePath(e.target.value)}
-              placeholder="/Users/sy/Code/..."
+              placeholder={isWindows ? "C:\\Users\\you\\Code\\..." : "/Users/you/Code/..."}
               className="h-9 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
             />
             <button
@@ -322,8 +325,9 @@ export function NewChatModal({
             className="w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
           />
         </div>
+        </div>
 
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="mt-4 flex shrink-0 items-center justify-end gap-2 border-t border-zinc-800/70 pt-3">
           <button
             type="button"
             onClick={onClose}

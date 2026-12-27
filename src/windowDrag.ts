@@ -21,3 +21,14 @@ export function handleTitlebarMouseDown(e: React.MouseEvent<HTMLElement>) {
     void getCurrentWindow().startDragging().catch(() => {});
   }
 }
+
+export const titlebarDragProps = isMac
+  ? ({
+      "data-tauri-drag-region": true,
+      onMouseDown: handleTitlebarMouseDown,
+    } as const)
+  : ({} as const);
+
+export const dragRegionAttr = isMac
+  ? ({ "data-tauri-drag-region": true } as const)
+  : ({} as const);

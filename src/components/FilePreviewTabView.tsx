@@ -113,6 +113,7 @@ interface FilePreviewTabViewProps {
   lineEnd?: number;
   workspacePath: string | null;
   gitInfo: GitStatusReport | null;
+  previewFontSize?: number;
   onSelectFileInTab: (target: FilePreviewTarget) => void;
   onOpenChangesTab: () => void;
   onRefreshGit: () => void;
@@ -125,6 +126,7 @@ export function FilePreviewTabView({
   lineEnd,
   workspacePath,
   gitInfo,
+  previewFontSize = 13,
   onSelectFileInTab,
   onOpenChangesTab,
   onRefreshGit,
@@ -326,12 +328,18 @@ export function FilePreviewTabView({
     return out;
   }, [sourceLines, hiddenLines]);
 
+  const rowHeight = Math.max(18, Math.round(previewFontSize * 1.6));
+
   const rowVirtualizer = useVirtualizer({
     count: visibleLineIndices.length,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => 20,
+    estimateSize: () => rowHeight,
     overscan: 25,
   });
+
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [rowHeight, rowVirtualizer]);
 
   const scrollToSourceLine = useCallback(
     (lineIndex0: number) => {
@@ -551,7 +559,8 @@ export function FilePreviewTabView({
 
           <div
             ref={scrollContainerRef}
-            className="preview-pane flex-1 overflow-auto font-mono text-[12px] leading-5"
+            style={{ fontSize: "var(--hub-preview-font-size)" }}
+            className="preview-pane flex-1 overflow-auto font-mono"
           >
             {!filePath ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
@@ -600,11 +609,16 @@ export function FilePreviewTabView({
                   return (
                     <div
                       key={idx}
-                      className={`flex h-5 items-center pr-4 leading-5 hover:bg-zinc-800/30 ${
+                      style={{ height: rowHeight, lineHeight: `${rowHeight}px` }}
+                      className={`flex items-center pr-4 hover:bg-zinc-800/30 ${
                         isTargeted ? "bg-indigo-500/15" : ""
                       }`}
                     >
-                      <div className="flex w-14 shrink-0 select-none items-center justify-end gap-1 pr-2.5 text-micro text-zinc-500">
+                      <div
+                        className={`flex shrink-0 select-none items-center justify-end gap-1 pr-2.5 text-micro tabular-nums text-zinc-500 ${
+                          sourceLines.length >= 10000 ? "w-16" : "w-14"
+                        }`}
+                      >
                         <span className="w-3 text-center">
                           {range ? (
                             <button

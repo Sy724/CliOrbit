@@ -19,7 +19,7 @@ import {
 import { formatTokens, formatUsd, SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
 import { Tooltip as UiTooltip } from "./Tooltip";
-import { handleTitlebarMouseDown } from "../windowDrag";
+import { dragRegionAttr, titlebarDragProps } from "../windowDrag";
 import type { TokenStatsReport } from "../types";
 
 interface StatsDashboardProps {
@@ -50,13 +50,26 @@ export default function StatsDashboard({
     { label: t("stats.rangeAll"), value: null },
   ];
   const isLight = effectiveTheme === "light";
-  const maxDailyTotal =
-    stats?.daily.reduce(
-      (acc, d) =>
-        Math.max(acc, d.inputTokens + d.cacheReadTokens + d.outputTokens),
-      0
-    ) ?? 0;
-  const maxTickLen = formatTokens(maxDailyTotal).length;
+  const isTodayHourly = days === 1;
+  const trendData = isTodayHourly
+    ? (stats?.hourly ?? []).map((item) => ({
+        label: item.hour,
+        inputTokens: item.inputTokens,
+        cacheReadTokens: item.cacheReadTokens,
+        outputTokens: item.outputTokens,
+      }))
+    : (stats?.daily ?? []).map((item) => ({
+        label: item.date,
+        inputTokens: item.inputTokens,
+        cacheReadTokens: item.cacheReadTokens,
+        outputTokens: item.outputTokens,
+      }));
+  const maxTrendTotal = trendData.reduce(
+    (acc, d) =>
+      Math.max(acc, d.inputTokens + d.cacheReadTokens + d.outputTokens),
+    0
+  );
+  const maxTickLen = formatTokens(maxTrendTotal).length;
   const yAxisWidth = Math.min(80, Math.max(54, Math.ceil(maxTickLen * 7.5) + 14));
   const gridStroke = isLight ? "#e4e4e7" : "#3b4252";
   const tickColor = isLight ? "#71717a" : "#a8b3c7";
@@ -81,13 +94,12 @@ export default function StatsDashboard({
     <main className="flex h-full min-w-0 flex-1 flex-col bg-zinc-950">
       {/* Header */}
       <header
-        data-tauri-drag-region
-        onMouseDown={handleTitlebarMouseDown}
+        {...titlebarDragProps}
         className={`flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 pr-6 ${
-          sidebarCollapsed ? "pl-(--inset-traffic)" : "pl-6"
+          sidebarCollapsed ? "pl-[max(var(--inset-traffic),24px)]" : "pl-6"
         }`}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2.5">
+        <div {...dragRegionAttr} className="flex items-center gap-2.5">
           {sidebarCollapsed && (
             <UiTooltip content={t("layout.expandSidebar")} shortcut="⌘B">
               <button
@@ -100,7 +112,7 @@ export default function StatsDashboard({
             </UiTooltip>
           )}
           <h1
-            data-tauri-drag-region
+            {...dragRegionAttr}
             className="text-sm font-semibold text-zinc-100"
           >
             {t("stats.title")}
@@ -174,9 +186,18 @@ export default function StatsDashboard({
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-4 lg:col-span-2">
                 <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-xs font-semibold text-zinc-200">
-                    {t("stats.dailyTrend")}
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold text-zinc-200">
+                      {isTodayHourly
+                        ? t("stats.hourlyTrend")
+                        : t("stats.dailyTrend")}
+                    </h2>
+                    {isTodayHourly && (
+                      <span className="rounded-md border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-400">
+                        {t("stats.hourlyBadge")}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-3 text-micro text-zinc-400">
                     <span className="flex items-center gap-1">
                       <span className="h-2 w-2 rounded-xs bg-indigo-400" />
@@ -193,7 +214,7 @@ export default function StatsDashboard({
                   </div>
                 </div>
 
-                {stats.daily.length === 0 ? (
+                {trendData.length === 0 ? (
                   <div className="flex h-56 items-center justify-center text-xs text-zinc-600">
                     {t("stats.noData")}
                   </div>
@@ -201,7 +222,7 @@ export default function StatsDashboard({
                   <div className="h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
-                        data={stats.daily}
+                        data={trendData}
                         margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
                       >
                         <CartesianGrid
@@ -210,9 +231,12 @@ export default function StatsDashboard({
                           vertical={false}
                         />
                         <XAxis
-                          dataKey="date"
+                          dataKey="label"
                           tick={{ fill: tickColor, fontSize: 11 }}
-                          tickFormatter={(v: string) => v.slice(5)}
+                          tickFormatter={(v: string) =>
+                            isTodayHourly ? v : v.slice(5)
+                          }
+                          minTickGap={isTodayHourly ? 18 : 12}
                           axisLine={{ stroke: gridStroke }}
                           tickLine={false}
                         />
@@ -235,6 +259,13 @@ export default function StatsDashboard({
                             color: isLight ? "#52525b" : "#a1a1aa",
                             marginBottom: 4,
                           }}
+                          labelFormatter={(label) => {
+                            const text = String(label ?? "");
+                            if (isTodayHourly && /^\d{2}:00$/.test(text)) {
+                              return `${text} – ${text.slice(0, 2)}:59`;
+                            }
+                            return text;
+                          }}
                           formatter={(value, name) => [
                             formatTokens(Number(value ?? 0)),
                             name === "inputTokens"
@@ -248,6 +279,7 @@ export default function StatsDashboard({
                           dataKey="inputTokens"
                           stackId="a"
                           fill="#818cf8"
+                          maxBarSize={isTodayHourly ? 22 : 42}
                           radius={[0, 0, 0, 0]}
                         />
                         <Bar
@@ -255,11 +287,13 @@ export default function StatsDashboard({
                           stackId="a"
                           fill="#38bdf8"
                           fillOpacity={0.65}
+                          maxBarSize={isTodayHourly ? 22 : 42}
                         />
                         <Bar
                           dataKey="outputTokens"
                           stackId="a"
                           fill="#34d399"
+                          maxBarSize={isTodayHourly ? 22 : 42}
                           radius={[4, 4, 0, 0]}
                         />
                       </BarChart>

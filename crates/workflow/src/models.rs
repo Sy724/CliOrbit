@@ -302,6 +302,8 @@ pub struct WorkflowRun {
     #[serde(default)]
     pub worktree_cleaned: bool,
     #[serde(default)]
+    pub base_commit_sha: Option<String>,
+    #[serde(default)]
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -351,13 +353,20 @@ pub enum HumanAction {
     Reject {
         #[serde(rename = "targetStageId")]
         target_stage_id: String,
+        #[serde(default)]
         note: String,
+        #[serde(default, rename = "resetSession")]
+        reset_session: Option<bool>,
     },
     Skip {
         #[serde(default)]
         note: Option<String>,
     },
     Retry {
+        #[serde(default)]
+        note: Option<String>,
+    },
+    Abort {
         #[serde(default)]
         note: Option<String>,
     },

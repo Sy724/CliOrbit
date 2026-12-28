@@ -1016,14 +1016,24 @@ async fn workflow_human_action(
 async fn cancel_workflow_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
     Ok(state
         .workflow_manager
-        .cancel_run(&run_id, &state.chat_manager))
+        .interrupt_run_and_wait(
+            &run_id,
+            &state.chat_manager,
+            std::time::Duration::from_secs(2),
+        )
+        .await)
 }
 
 #[tauri::command]
 async fn delete_workflow_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
     let _ = state
         .workflow_manager
-        .cancel_run(&run_id, &state.chat_manager);
+        .cancel_run_and_wait(
+            &run_id,
+            &state.chat_manager,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
     let index = state.index.clone();
     tokio::task::spawn_blocking(move || {
         if let Ok(Some(run)) = index.get_workflow_run(&run_id) {
@@ -1217,7 +1227,12 @@ async fn workflow_cleanup_worktree(
 ) -> Result<bool, String> {
     let _ = state
         .workflow_manager
-        .cancel_run(&run_id, &state.chat_manager);
+        .cancel_run_and_wait(
+            &run_id,
+            &state.chat_manager,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
     let index = state.index.clone();
     let del_branch = delete_branch.unwrap_or(true);
     tokio::task::spawn_blocking(move || {

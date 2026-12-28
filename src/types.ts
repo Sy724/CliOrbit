@@ -629,6 +629,7 @@ export interface WorkflowRun {
   worktreeBranch?: string | null;
   worktreeBaseBranch?: string | null;
   worktreeCleaned?: boolean;
+  baseCommitSha?: string | null;
   error: string | null;
   createdAt: number;
   updatedAt: number;
@@ -660,9 +661,15 @@ export interface WorkflowRunDetail {
 
 export type HumanAction =
   | { action: "approve"; note?: string | null }
-  | { action: "reject"; targetStageId: string; note: string }
+  | {
+      action: "reject";
+      targetStageId: string;
+      note?: string;
+      resetSession?: boolean;
+    }
   | { action: "skip"; note?: string | null }
-  | { action: "retry"; note?: string | null };
+  | { action: "retry"; note?: string | null }
+  | { action: "abort"; note?: string | null };
 
 export interface WorkflowStepStreamEvent {
   workflowRunId: string;

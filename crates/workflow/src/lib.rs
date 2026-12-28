@@ -53,6 +53,7 @@ mod tests {
             worktree_branch: None,
             worktree_base_branch: None,
             worktree_cleaned: false,
+            base_commit_sha: None,
             error: None,
             created_at: 0,
             updated_at: 0,
@@ -342,5 +343,37 @@ mod tests {
             }
             other => panic!("expected LoopBackTo, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn deserializes_human_action_reject_and_abort_variants() {
+        let empty_note: HumanAction =
+            serde_json::from_str(r#"{"action":"reject","targetStageId":"plan"}"#)
+                .expect("reject with omitted note should deserialize");
+        assert_eq!(
+            empty_note,
+            HumanAction::Reject {
+                target_stage_id: "plan".to_string(),
+                note: String::new(),
+                reset_session: None,
+            }
+        );
+
+        let with_note: HumanAction = serde_json::from_str(
+            r#"{"action":"reject","targetStageId":"plan","note":"fix","resetSession":false}"#,
+        )
+        .expect("reject with note and resetSession should deserialize");
+        assert_eq!(
+            with_note,
+            HumanAction::Reject {
+                target_stage_id: "plan".to_string(),
+                note: "fix".to_string(),
+                reset_session: Some(false),
+            }
+        );
+
+        let abort: HumanAction =
+            serde_json::from_str(r#"{"action":"abort"}"#).expect("abort should deserialize");
+        assert_eq!(abort, HumanAction::Abort { note: None });
     }
 }

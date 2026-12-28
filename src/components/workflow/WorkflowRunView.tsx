@@ -184,8 +184,12 @@ function pauseReasonText(
       return t("wf.pause.command_failed");
     case "stage_execution_error":
       return t("wf.pause.stage_execution_error");
+    case "stage_timeout":
+      return t("wf.pause.stage_timeout");
     case "interrupted_by_restart":
       return t("wf.pause.interrupted_by_restart");
+    case "interrupted_by_user":
+      return t("wf.pause.interrupted_by_user");
     case "budget_limit_reached":
       return t("wf.pause.budget_limit_reached");
     default:
@@ -228,6 +232,11 @@ export function WorkflowRunView({
   const [showPrompt, setShowPrompt] = useState(false);
   const [humanNote, setHumanNote] = useState("");
   const [rejectTargetId, setRejectTargetId] = useState<string>("");
+  const [showCompletedRollback, setShowCompletedRollback] = useState(false);
+  const [completedRollbackTargetId, setCompletedRollbackTargetId] =
+    useState<string>("");
+  const [keepRollbackSession, setKeepRollbackSession] = useState(false);
+  const rollbackSessionManualRef = useRef(false);
 
   // In-place unified WorkspaceTabDrawer (Files, Changes, Persistent Terminal)
   const [drawerMode, setDrawerMode] = useState<RightPanelMode>("closed");
@@ -570,7 +579,13 @@ export function WorkflowRunView({
   }, [run?.status, run?.id]);
 
   useEffect(() => {
-    if (run && effectiveWorkspace && (effectiveDrawerMode !== "closed" || run.status === "completed")) {
+    if (
+      run &&
+      effectiveWorkspace &&
+      (effectiveDrawerMode !== "closed" ||
+        run.status === "completed" ||
+        run.status === "waiting_human")
+    ) {
       void refreshGit(effectiveWorkspace);
     }
   }, [run?.id, run?.status, effectiveWorkspace, effectiveDrawerMode, refreshGit]);
@@ -630,6 +645,8 @@ export function WorkflowRunView({
     if (!run) {
       setSelectedStageId(null);
       setSelectedAttemptId(null);
+      setShowCompletedRollback(false);
+      setCompletedRollbackTargetId("");
       return;
     }
     const cur =
@@ -637,12 +654,30 @@ export function WorkflowRunView({
     setSelectedStageId(cur?.id ?? null);
     setSelectedAttemptId(null);
     setHumanNote("");
-    const prevTarget =
-      cur?.rejectTargetStageId ||
-      run.stages[Math.max(0, run.currentStageIndex - 1)]?.id ||
-      run.stages[0]?.id ||
+    setShowCompletedRollback(false);
+    setKeepRollbackSession(false);
+    rollbackSessionManualRef.current = false;
+    const earlierStages = run.stages.slice(
+      0,
+      Math.min(run.stages.length, run.currentStageIndex)
+    );
+    const configuredTarget = cur?.rejectTargetStageId;
+    const waitingDefault =
+      configuredTarget &&
+      earlierStages.some((st) => st.id === configuredTarget)
+        ? configuredTarget
+        : (earlierStages[earlierStages.length - 1]?.id ?? "");
+    setRejectTargetId(waitingDefault);
+    const completedDefault =
+      run.stages[
+        Math.max(
+          0,
+          Math.min(run.currentStageIndex, run.stages.length - 1) - 1
+        )
+      ]?.id ??
+      run.stages[0]?.id ??
       "";
-    setRejectTargetId(prevTarget);
+    setCompletedRollbackTargetId(completedDefault);
   }, [run?.id, run?.currentStageIndex, run?.status]);
 
   const stageRunsForSelected = useMemo(() => {
@@ -753,15 +788,34 @@ export function WorkflowRunView({
     countByStageId.set(sr.stageId, (countByStageId.get(sr.stageId) ?? 0) + 1);
   }
 
-  const rejectTargets = run
-    ? run.stages.slice(0, Math.min(run.stages.length, run.currentStageIndex + 1))
+  const waitingRollbackTargets = run
+    ? run.stages.slice(0, Math.min(run.stages.length, run.currentStageIndex))
     : [];
+  const allRollbackTargets = run ? run.stages : [];
+  const isStageIncompletePause =
+    run?.pauseReason === "interrupted_by_user" ||
+    run?.pauseReason === "interrupted_by_restart" ||
+    run?.pauseReason === "stage_execution_error" ||
+    run?.pauseReason === "stage_timeout";
+  const isWorktreeCleaned = Boolean(run?.worktreeCleaned);
+  const currentStage = run
+    ? (run.stages[run.currentStageIndex] ?? run.stages[run.stages.length - 1])
+    : null;
+  const interruptedStageMayHaveEdits = Boolean(
+    isStageIncompletePause &&
+      currentStage?.kind === "agent" &&
+      (currentStage.executionMode === "auto" ||
+        currentStage.executionMode === "acceptEdits")
+  );
 
   const recommendApprove = run?.pauseReason === "verdict_inferred_pass";
   const recommendReject = run?.pauseReason === "verdict_inferred_reject";
   const recommendRetry =
     run?.pauseReason === "stage_execution_error" ||
-    run?.pauseReason === "command_failed";
+    run?.pauseReason === "stage_timeout" ||
+    run?.pauseReason === "command_failed" ||
+    run?.pauseReason === "interrupted_by_user" ||
+    run?.pauseReason === "interrupted_by_restart";
   const uncommittedCount = gitInfo?.files.length ?? 0;
 
   return (
@@ -1165,13 +1219,31 @@ export function WorkflowRunView({
               </button>
             </Tooltip>
             {run.status === "running" && (
+              <Tooltip content={t("wf.interruptTooltip")}>
+                <button
+                  type="button"
+                  onClick={() => onCancelRun(run.id)}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  {t("wf.cancelRun")}
+                </button>
+              </Tooltip>
+            )}
+            {run.status === "completed" &&
+              !isWorktreeCleaned &&
+              run.stages.length > 0 && (
               <button
                 type="button"
-                onClick={() => onCancelRun(run.id)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
+                onClick={() => setShowCompletedRollback((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition ${
+                  showCompletedRollback
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
+                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                }`}
               >
-                <Square className="h-3 w-3 fill-current" />
-                {t("wf.cancelRun")}
+                <CornerUpLeft className="h-3 w-3" />
+                {t("wf.rollbackStageBtn")}
               </button>
             )}
             {run.status !== "running" && onRerun && (
@@ -1461,6 +1533,89 @@ export function WorkflowRunView({
               </div>
             )}
 
+          {/* Inline rollback card for completed runs */}
+          {run.status === "completed" &&
+            !isWorktreeCleaned &&
+            showCompletedRollback &&
+            allRollbackTargets.length > 0 && (
+              <div className="composer-card space-y-3 rounded-xl border border-amber-500/35 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                    <CornerUpLeft className="h-3.5 w-3.5 text-amber-400" />
+                    <span>{t("wf.rollbackPanelTitle")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCompletedRollback(false)}
+                    className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    aria-label="Close"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={humanNote}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setHumanNote(nextVal);
+                    if (!rollbackSessionManualRef.current) {
+                      setKeepRollbackSession(nextVal.trim().length > 0);
+                    }
+                  }}
+                  placeholder={t("wf.humanNotePlaceholderInterrupt")}
+                  className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-amber-400/70"
+                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <SelectField
+                    compact
+                    value={completedRollbackTargetId}
+                    onChange={(e) =>
+                      setCompletedRollbackTargetId(e.target.value)
+                    }
+                  >
+                    {allRollbackTargets.map((st, idx) => (
+                      <option key={st.id} value={st.id}>
+                        {idx + 1}. {st.name}
+                      </option>
+                    ))}
+                  </SelectField>
+                  <button
+                    type="button"
+                    disabled={!completedRollbackTargetId}
+                    onClick={() => {
+                      onHumanAction(run.id, {
+                        action: "reject",
+                        targetStageId: completedRollbackTargetId,
+                        note: humanNote.trim(),
+                        resetSession: !keepRollbackSession,
+                      });
+                      setHumanNote("");
+                      setKeepRollbackSession(false);
+                      rollbackSessionManualRef.current = false;
+                      setShowCompletedRollback(false);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-medium text-white transition hover:bg-amber-500 disabled:opacity-40"
+                  >
+                    <CornerUpLeft className="h-3.5 w-3.5" />
+                    {t("wf.rollbackConfirmBtn")}
+                  </button>
+                  <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-micro text-zinc-400 hover:text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={keepRollbackSession}
+                      onChange={(e) => {
+                        rollbackSessionManualRef.current = true;
+                        setKeepRollbackSession(e.target.checked);
+                      }}
+                      className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-amber-500"
+                    />
+                    {t("wf.keepTargetSession")}
+                  </label>
+                </div>
+              </div>
+            )}
+
           {/* Cancelled / Failed recovery banner */}
           {(run.status === "cancelled" || run.status === "failed") && (
             <div className="msg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-700/80 px-4 py-3">
@@ -1471,20 +1626,56 @@ export function WorkflowRunView({
                   <XCircle className="h-4 w-4 shrink-0 text-zinc-400" />
                 )}
                 <span>
-                  {run.status === "failed"
-                    ? t("wf.failedBanner")
-                    : t("wf.cancelledBanner")}
+                  {isWorktreeCleaned
+                    ? t("wf.worktreeCleanedResumeHint")
+                    : run.status === "failed"
+                      ? t("wf.failedBanner")
+                      : t("wf.cancelledBanner")}
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onHumanAction(run.id, { action: "retry", note: null })}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-500 px-3 text-xs font-medium text-white transition hover:bg-indigo-400"
-                >
-                  <Play className="h-3 w-3 fill-current" />
-                  {t("wf.resumeRunBtn")}
-                </button>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {!isWorktreeCleaned && (
+                  <button
+                    type="button"
+                    onClick={() => onHumanAction(run.id, { action: "retry", note: null })}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-500 px-3 text-xs font-medium text-white transition hover:bg-indigo-400"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    {t("wf.resumeRunBtn")}
+                  </button>
+                )}
+                {!isWorktreeCleaned && allRollbackTargets.length > 0 && (
+                  <div className="flex h-7 items-center gap-1 rounded-lg border border-rose-500/35 bg-zinc-950/40 p-0.5">
+                    <button
+                      type="button"
+                      disabled={!completedRollbackTargetId}
+                      onClick={() =>
+                        onHumanAction(run.id, {
+                          action: "reject",
+                          targetStageId: completedRollbackTargetId,
+                          note: "",
+                        })
+                      }
+                      className="inline-flex h-full items-center gap-1 rounded-md bg-rose-600/90 px-2 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+                    >
+                      <CornerUpLeft className="h-3 w-3" />
+                      {t("wf.actionRollbackTo")}
+                    </button>
+                    <SelectField
+                      compact
+                      value={completedRollbackTargetId}
+                      onChange={(e) =>
+                        setCompletedRollbackTargetId(e.target.value)
+                      }
+                    >
+                      {allRollbackTargets.map((st, idx) => (
+                        <option key={st.id} value={st.id}>
+                          {idx + 1}. {st.name}
+                        </option>
+                      ))}
+                    </SelectField>
+                  </div>
+                )}
                 {onRerun && (
                   <button
                     type="button"
@@ -1519,113 +1710,229 @@ export function WorkflowRunView({
                 </div>
               </div>
 
+              {isWorktreeCleaned && (
+                <div className="flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>{t("wf.worktreeCleanedResumeHint")}</span>
+                </div>
+              )}
+
+              {!isWorktreeCleaned &&
+                interruptedStageMayHaveEdits &&
+                uncommittedCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>
+                      {t("wf.dirtyWorkspaceWarn", { count: uncommittedCount })}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openOrFocusKindTab("changes")}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 text-micro font-medium text-amber-100 transition hover:bg-amber-500/25"
+                  >
+                    <GitBranch className="h-3 w-3" />
+                    {t("wf.openGitDrawer")}
+                  </button>
+                </div>
+              )}
+
               <textarea
                 rows={2}
                 value={humanNote}
-                onChange={(e) => setHumanNote(e.target.value)}
-                placeholder={t("wf.humanNotePlaceholder")}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setHumanNote(nextVal);
+                  if (!rollbackSessionManualRef.current) {
+                    setKeepRollbackSession(nextVal.trim().length > 0);
+                  }
+                }}
+                placeholder={
+                  isStageIncompletePause
+                    ? t("wf.humanNotePlaceholderInterrupt")
+                    : t("wf.humanNotePlaceholder")
+                }
                 className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-amber-400/70"
               />
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onHumanAction(run.id, {
-                      action: "approve",
-                      note: humanNote.trim() || null,
-                    });
-                    setHumanNote("");
-                  }}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500 ${
-                    recommendApprove ? "ring-2 ring-emerald-400/60" : ""
-                  }`}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {t("wf.actionApprove")}
-                  {recommendApprove && (
-                    <span className="rounded bg-white/20 px-1 text-micro">
-                      {t("wf.recommendedBadge")}
-                    </span>
-                  )}
-                </button>
-
-                <div
-                  className={`flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-zinc-950/40 p-0.5 ${
-                    recommendReject ? "ring-2 ring-rose-400/60" : ""
-                  }`}
-                >
+                {!isStageIncompletePause ? (
                   <button
                     type="button"
-                    disabled={!humanNote.trim() || !rejectTargetId}
+                    disabled={isWorktreeCleaned}
                     onClick={() => {
                       onHumanAction(run.id, {
-                        action: "reject",
-                        targetStageId: rejectTargetId,
-                        note: humanNote.trim(),
+                        action: "approve",
+                        note: humanNote.trim() || null,
                       });
                       setHumanNote("");
+                      setKeepRollbackSession(false);
+                      rollbackSessionManualRef.current = false;
                     }}
-                    className="inline-flex h-full items-center gap-1 rounded-md bg-rose-600 px-2.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40 ${
+                      recommendApprove ? "ring-2 ring-emerald-400/60" : ""
+                    }`}
                   >
-                    <CornerUpLeft className="h-3.5 w-3.5" />
-                    {t("wf.actionReject")}
-                    {recommendReject && (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {t("wf.actionApprove")}
+                    {recommendApprove && (
                       <span className="rounded bg-white/20 px-1 text-micro">
                         {t("wf.recommendedBadge")}
                       </span>
                     )}
                   </button>
-                  <SelectField
-                    compact
-                    value={rejectTargetId}
-                    onChange={(e) => setRejectTargetId(e.target.value)}
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isWorktreeCleaned}
+                    onClick={() => {
+                      onHumanAction(run.id, {
+                        action: "retry",
+                        note: humanNote.trim() || null,
+                      });
+                      setHumanNote("");
+                      setKeepRollbackSession(false);
+                      rollbackSessionManualRef.current = false;
+                    }}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-3 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40 ${
+                      recommendRetry ? "ring-2 ring-indigo-400/60" : ""
+                    }`}
                   >
-                    {rejectTargets.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {run.stages.indexOf(st) + 1}. {st.name}
-                      </option>
-                    ))}
-                  </SelectField>
-                </div>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("wf.actionRetry")}
+                    {recommendRetry && (
+                      <span className="rounded bg-white/20 px-1 text-micro">
+                        {t("wf.recommendedBadge")}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {waitingRollbackTargets.length > 0 && (
+                  <div
+                    className={`flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-zinc-950/40 p-0.5 ${
+                      recommendReject ? "ring-2 ring-rose-400/60" : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={isWorktreeCleaned || !rejectTargetId}
+                      onClick={() => {
+                        onHumanAction(run.id, {
+                          action: "reject",
+                          targetStageId: rejectTargetId,
+                          note: humanNote.trim(),
+                          resetSession: !keepRollbackSession,
+                        });
+                        setHumanNote("");
+                        setKeepRollbackSession(false);
+                        rollbackSessionManualRef.current = false;
+                      }}
+                      className="inline-flex h-full items-center gap-1 rounded-md bg-rose-600 px-2.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+                    >
+                      <CornerUpLeft className="h-3.5 w-3.5" />
+                      {isStageIncompletePause
+                        ? t("wf.actionRollbackTo")
+                        : t("wf.actionReject")}
+                      {recommendReject && (
+                        <span className="rounded bg-white/20 px-1 text-micro">
+                          {t("wf.recommendedBadge")}
+                        </span>
+                      )}
+                    </button>
+                    <SelectField
+                      compact
+                      disabled={isWorktreeCleaned}
+                      value={rejectTargetId}
+                      onChange={(e) => setRejectTargetId(e.target.value)}
+                    >
+                      {waitingRollbackTargets.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {run.stages.indexOf(st) + 1}. {st.name}
+                        </option>
+                      ))}
+                    </SelectField>
+                  </div>
+                )}
+
+                {!isStageIncompletePause && (
+                  <button
+                    type="button"
+                    disabled={isWorktreeCleaned}
+                    onClick={() => {
+                      onHumanAction(run.id, {
+                        action: "retry",
+                        note: humanNote.trim() || null,
+                      });
+                      setHumanNote("");
+                      setKeepRollbackSession(false);
+                      rollbackSessionManualRef.current = false;
+                    }}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40 ${
+                      recommendRetry ? "ring-2 ring-indigo-400/60" : ""
+                    }`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("wf.actionRetry")}
+                    {recommendRetry && (
+                      <span className="rounded bg-indigo-500/30 px-1 text-micro text-indigo-200">
+                        {t("wf.recommendedBadge")}
+                      </span>
+                    )}
+                  </button>
+                )}
 
                 <button
                   type="button"
-                  onClick={() => {
-                    onHumanAction(run.id, {
-                      action: "retry",
-                      note: humanNote.trim() || null,
-                    });
-                    setHumanNote("");
-                  }}
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-200 transition hover:bg-zinc-800 ${
-                    recommendRetry ? "ring-2 ring-indigo-400/60" : ""
-                  }`}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {t("wf.actionRetry")}
-                  {recommendRetry && (
-                    <span className="rounded bg-indigo-500/30 px-1 text-micro text-indigo-200">
-                      {t("wf.recommendedBadge")}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
+                  disabled={isWorktreeCleaned}
                   onClick={() => {
                     onHumanAction(run.id, {
                       action: "skip",
                       note: humanNote.trim() || null,
                     });
                     setHumanNote("");
+                    setKeepRollbackSession(false);
+                    rollbackSessionManualRef.current = false;
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                   {t("wf.actionSkip")}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onHumanAction(run.id, {
+                      action: "abort",
+                      note: humanNote.trim() || null,
+                    });
+                    setHumanNote("");
+                    setKeepRollbackSession(false);
+                    rollbackSessionManualRef.current = false;
+                  }}
+                  className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  {t("wf.actionAbortRun")}
+                </button>
               </div>
+
+              {!isWorktreeCleaned && waitingRollbackTargets.length > 0 && (
+                <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-micro text-zinc-400 hover:text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={keepRollbackSession}
+                    onChange={(e) => {
+                      rollbackSessionManualRef.current = true;
+                      setKeepRollbackSession(e.target.checked);
+                    }}
+                    className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-amber-500"
+                  />
+                  {t("wf.keepTargetSession")}
+                </label>
+              )}
             </div>
           )}
 

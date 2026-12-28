@@ -2022,9 +2022,32 @@ export default function App() {
         if (selectedWorkflowRunIdRef.current === r.id) {
           setSelectedWorkflowDetail(detail);
         }
+        if (
+          r.status === "completed" ||
+          r.status === "cancelled" ||
+          r.status === "failed"
+        ) {
+          const prefix = `wf-${r.id}-`;
+          setWorkflowStreamByStageRunId((prev) => {
+            let changed = false;
+            const next: Record<string, ActiveChatTurn> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (v.runId.startsWith(prefix)) {
+                changed = true;
+              } else {
+                next[k] = v;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
         if (r.status === "waiting_human") {
+          const key =
+            r.pauseReason === "interrupted_by_user"
+              ? "wf.toastInterrupted"
+              : "wf.toastWaiting";
           notify(
-            translate(stateRef.current.settings.locale, "wf.toastWaiting", {
+            translate(stateRef.current.settings.locale, key, {
               name: r.templateName,
             })
           );
@@ -2887,6 +2910,19 @@ export default function App() {
       try {
         await api.deleteWorkflowRun(runId);
         setDeletedWorkflowRunId(runId);
+        const prefix = `wf-${runId}-`;
+        setWorkflowStreamByStageRunId((prev) => {
+          let changed = false;
+          const next: Record<string, ActiveChatTurn> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (v.runId.startsWith(prefix)) {
+              changed = true;
+            } else {
+              next[k] = v;
+            }
+          }
+          return changed ? next : prev;
+        });
         if (selectedWorkflowRunId === runId) {
           setSelectedWorkflowRunId(null);
           setSelectedWorkflowDetail(null);

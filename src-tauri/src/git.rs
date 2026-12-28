@@ -652,15 +652,124 @@ pub fn git_checkout_branch(
     }
 }
 
-/// Collect a concise, lockfile-free, UTF-8-safe snapshot of the workspace's git status,
-/// stat summary, and compact `-U2` diff to inject objective ground-truth context without wasting tokens.
-#[allow(dead_code)]
-pub fn collect_workflow_git_diff(workspace_path: &str, max_bytes: usize) -> String {
-    collect_workflow_git_diff_with_context(workspace_path, max_bytes, 2)
+pub fn current_head_sha(workspace_path: &str) -> Option<String> {
+    let p = Path::new(workspace_path);
+    if !p.is_dir() {
+        return None;
+    }
+    let out = run_git(workspace_path, &["rev-parse", "--verify", "HEAD"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
 }
 
+fn should_skip_untracked_preview(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    let ignored_names = [
+        "cargo.lock",
+        "pnpm-lock.yaml",
+        "package-lock.json",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+    ];
+    let file_name = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&lower);
+    if ignored_names.contains(&file_name) {
+        return true;
+    }
+    for prefix in ["dist/", "target/", "node_modules/", "src-tauri/gen/"] {
+        if lower.starts_with(prefix) || lower.contains(&format!("/{prefix}")) {
+            return true;
+        }
+    }
+    for ext in [
+        ".min.js", ".min.css", ".snap", ".svg", ".map", ".pbtxt", ".png", ".jpg", ".jpeg", ".webp",
+        ".gif", ".ico", ".pdf", ".zip", ".tar", ".gz", ".wasm", ".bin", ".exe", ".dll", ".so",
+        ".dylib",
+    ] {
+        if lower.ends_with(ext) {
+            return true;
+        }
+    }
+    false
+}
+
+fn read_untracked_preview_section(repo_root: &str) -> String {
+    const MAX_FILES: usize = 6;
+    const MAX_FILE_BYTES: usize = 2_500;
+
+    let Ok(out) = run_git(repo_root, &["ls-files", "--others", "--exclude-standard"]) else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+
+    let mut entries = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let rel = line.trim().trim_matches('"');
+        if rel.is_empty() || rel.ends_with('/') || should_skip_untracked_preview(rel) {
+            continue;
+        }
+        let full_path = Path::new(repo_root).join(rel);
+        if !full_path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&full_path) else {
+            continue;
+        };
+        let probe_len = bytes.len().min(4096);
+        if bytes[..probe_len].contains(&0u8) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let snippet = if text.len() <= MAX_FILE_BYTES {
+            text.to_string()
+        } else {
+            let cut = session_hub_workflow::truncate_utf8(&text, MAX_FILE_BYTES);
+            format!("{cut}\n... (file preview truncated)")
+        };
+        entries.push(format!("--- /dev/null\n+++ b/{rel}\n{snippet}"));
+        if entries.len() >= MAX_FILES {
+            break;
+        }
+    }
+    if entries.is_empty() {
+        String::new()
+    } else {
+        format!("# untracked new files\n{}", entries.join("\n\n"))
+    }
+}
+
+/// Collect a concise, lockfile-free, UTF-8-safe snapshot of the workspace's git status,
+/// stat summary, commit log (when comparing against a base ref), compact diff, and
+/// untracked text file previews so reviewer stages always see the full ground truth.
+#[allow(dead_code)]
+pub fn collect_workflow_git_diff(workspace_path: &str, max_bytes: usize) -> String {
+    collect_workflow_git_diff_from_base(workspace_path, None, max_bytes, 2)
+}
+
+#[allow(dead_code)]
 pub fn collect_workflow_git_diff_with_context(
     workspace_path: &str,
+    max_bytes: usize,
+    context_lines: u8,
+) -> String {
+    collect_workflow_git_diff_from_base(workspace_path, None, max_bytes, context_lines)
+}
+
+pub fn collect_workflow_git_diff_from_base(
+    workspace_path: &str,
+    base_ref: Option<&str>,
     max_bytes: usize,
     context_lines: u8,
 ) -> String {
@@ -698,17 +807,54 @@ pub fn collect_workflow_git_diff_with_context(
         return String::new();
     }
 
+    let resolved_base = base_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "HEAD")
+        .and_then(|raw| {
+            // Try merge-base first (ideal for branch refs), then verify raw commit SHA
+            if let Ok(mb) = run_git(&repo_root, &["merge-base", raw, "HEAD"]) {
+                if mb.status.success() {
+                    let s = String::from_utf8_lossy(&mb.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+            if let Ok(chk) = run_git(&repo_root, &["rev-parse", "--verify", raw]) {
+                if chk.status.success() {
+                    let s = String::from_utf8_lossy(&chk.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+            None
+        });
+    let effective_base = resolved_base.as_deref().unwrap_or("HEAD");
+
     let mut sections: Vec<String> = Vec::new();
-    if let Ok(status_out) = run_git(&repo_root, &["status", "--short"]) {
-        if status_out.status.success() {
-            let s = String::from_utf8_lossy(&status_out.stdout).trim().to_string();
-            if !s.is_empty() {
-                sections.push(format!("# git status --short\n{s}"));
+    let status_short = run_git(&repo_root, &["status", "--short"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if !status_short.is_empty() {
+        sections.push(format!("# git status --short\n{status_short}"));
+    }
+
+    if effective_base != "HEAD" {
+        let range = format!("{effective_base}..HEAD");
+        if let Ok(log_out) = run_git(&repo_root, &["log", "--oneline", "-n", "15", &range]) {
+            if log_out.status.success() {
+                let s = String::from_utf8_lossy(&log_out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    sections.push(format!("# git log --oneline {range}\n{s}"));
+                }
             }
         }
     }
 
-    let mut stat_args = vec!["diff", "--stat", "HEAD", "--", "."];
+    let mut stat_args = vec!["diff", "--stat", effective_base, "--", "."];
     stat_args.extend_from_slice(DIFF_EXCLUDES);
     if let Ok(stat_out) = run_git(&repo_root, &stat_args) {
         if stat_out.status.success() {
@@ -720,7 +866,7 @@ pub fn collect_workflow_git_diff_with_context(
     }
 
     let ctx_arg = format!("-U{}", context_lines.min(5));
-    let mut diff_head_args = vec!["diff", ctx_arg.as_str(), "HEAD", "--", "."];
+    let mut diff_head_args = vec!["diff", ctx_arg.as_str(), effective_base, "--", "."];
     diff_head_args.extend_from_slice(DIFF_EXCLUDES);
     let diff_text = match run_git(&repo_root, &diff_head_args) {
         Ok(out) if out.status.success() => {
@@ -753,6 +899,13 @@ pub fn collect_workflow_git_diff_with_context(
     };
     if !diff_text.is_empty() {
         sections.push(diff_text);
+    }
+
+    if !status_short.is_empty() {
+        let untracked = read_untracked_preview_section(&repo_root);
+        if !untracked.is_empty() {
+            sections.push(untracked);
+        }
     }
 
     let combined = sections.join("\n\n");
@@ -1824,5 +1977,38 @@ mod tests {
             "untracked in wt\n"
         );
         assert!(is_dirty(&repo_str));
+    }
+
+    #[test]
+    fn workflow_diff_from_base_captures_committed_and_untracked_text_only() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+        let base_sha = current_head_sha(&repo_str).expect("base sha");
+
+        // Agent commits a change inside the stage
+        std::fs::write(repo_dir.path().join("hello.txt"), "committed by agent\n").unwrap();
+        let _ = run_git(&repo_str, &["add", "hello.txt"]).unwrap();
+        let _ = run_git(&repo_str, &["commit", "-m", "agent commit"]).unwrap();
+
+        // Plain HEAD diff is empty, but base_sha diff still sees the agent's commit
+        assert!(collect_workflow_git_diff_from_base(&repo_str, None, 8000, 2).is_empty());
+        let diff_from_base =
+            collect_workflow_git_diff_from_base(&repo_str, Some(&base_sha), 8000, 2);
+        assert!(diff_from_base.contains("committed by agent"));
+        assert!(diff_from_base.contains("agent commit"));
+
+        // Untracked text file (including inside a brand-new untracked directory) is previewed, binary file is skipped
+        std::fs::write(repo_dir.path().join("notes.md"), "hello untracked\n").unwrap();
+        std::fs::create_dir_all(repo_dir.path().join("new_dir")).unwrap();
+        std::fs::write(repo_dir.path().join("new_dir/sub.txt"), "nested untracked file\n").unwrap();
+        std::fs::write(repo_dir.path().join("blob.dat"), [0u8, 1u8, 2u8, 0u8]).unwrap();
+        let diff_with_untracked =
+            collect_workflow_git_diff_from_base(&repo_str, Some(&base_sha), 8000, 2);
+        assert!(diff_with_untracked.contains("# untracked new files"));
+        assert!(diff_with_untracked.contains("hello untracked"));
+        assert!(diff_with_untracked.contains("new_dir/sub.txt"));
+        assert!(diff_with_untracked.contains("nested untracked file"));
+        assert!(!diff_with_untracked.contains("+++ b/blob.dat"));
     }
 }

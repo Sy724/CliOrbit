@@ -46,8 +46,16 @@ pub struct WorkflowStepStreamEvent {
     pub event: ChatStreamEvent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopSignal {
+    None,
+    Interrupt,
+    Cancel,
+}
+
 struct ActiveWorkflowHandle {
-    cancel_tx: watch::Sender<bool>,
+    cancel_tx: watch::Sender<StopSignal>,
+    done_rx: watch::Receiver<bool>,
     active_chat_run_id: Arc<Mutex<Option<String>>>,
 }
 
@@ -72,26 +80,75 @@ impl WorkflowManager {
             .unwrap_or(false)
     }
 
-    pub fn cancel_run(&self, run_id: &str, chat_manager: &ChatManager) -> bool {
+    fn signal_run(
+        &self,
+        run_id: &str,
+        chat_manager: &ChatManager,
+        signal: StopSignal,
+    ) -> Option<watch::Receiver<bool>> {
         let handle_info = {
             let guard = self.active_runs.lock().expect("workflow mutex poisoned");
             guard.get(run_id).map(|h| {
                 let chat_id = h.active_chat_run_id.lock().ok().and_then(|g| g.clone());
-                (h.cancel_tx.clone(), chat_id)
+                (h.cancel_tx.clone(), h.done_rx.clone(), chat_id)
             })
         };
-        let Some((cancel_tx, chat_id)) = handle_info else {
-            return false;
-        };
-        let _ = cancel_tx.send(true);
+        let (cancel_tx, done_rx, chat_id) = handle_info?;
+        let _ = cancel_tx.send(signal);
         if let Some(cid) = chat_id {
             let _ = chat_manager.cancel(&cid);
         }
+        Some(done_rx)
+    }
+
+    async fn wait_for_stop(
+        &self,
+        run_id: &str,
+        chat_manager: &ChatManager,
+        signal: StopSignal,
+        max_wait: Duration,
+    ) -> bool {
+        let Some(mut done_rx) = self.signal_run(run_id, chat_manager, signal) else {
+            return false;
+        };
+        let _ = tokio::time::timeout(max_wait, done_rx.wait_for(|&done| done)).await;
         true
     }
 
+    #[allow(dead_code)]
+    pub fn interrupt_run(&self, run_id: &str, chat_manager: &ChatManager) -> bool {
+        self.signal_run(run_id, chat_manager, StopSignal::Interrupt)
+            .is_some()
+    }
+
+    pub async fn interrupt_run_and_wait(
+        &self,
+        run_id: &str,
+        chat_manager: &ChatManager,
+        max_wait: Duration,
+    ) -> bool {
+        self.wait_for_stop(run_id, chat_manager, StopSignal::Interrupt, max_wait)
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_run(&self, run_id: &str, chat_manager: &ChatManager) -> bool {
+        self.signal_run(run_id, chat_manager, StopSignal::Cancel)
+            .is_some()
+    }
+
+    pub async fn cancel_run_and_wait(
+        &self,
+        run_id: &str,
+        chat_manager: &ChatManager,
+        max_wait: Duration,
+    ) -> bool {
+        self.wait_for_stop(run_id, chat_manager, StopSignal::Cancel, max_wait)
+            .await
+    }
+
     pub fn cancel_all(&self, chat_manager: &ChatManager) {
-        let snapshot: Vec<(watch::Sender<bool>, Option<String>)> = {
+        let snapshot: Vec<(watch::Sender<StopSignal>, Option<String>)> = {
             let guard = self.active_runs.lock().expect("workflow mutex poisoned");
             guard
                 .values()
@@ -102,7 +159,7 @@ impl WorkflowManager {
                 .collect()
         };
         for (cancel_tx, chat_id) in snapshot {
-            let _ = cancel_tx.send(true);
+            let _ = cancel_tx.send(StopSignal::Cancel);
             if let Some(cid) = chat_id {
                 let _ = chat_manager.cancel(&cid);
             }
@@ -165,6 +222,8 @@ impl WorkflowManager {
             (ws.clone(), None, None, None, None)
         };
 
+        let base_commit_sha = git::current_head_sha(&effective_ws);
+
         let run = WorkflowRun {
             id: run_id.clone(),
             template_id: tpl.id,
@@ -186,6 +245,7 @@ impl WorkflowManager {
             worktree_branch: wt_branch,
             worktree_base_branch: wt_base,
             worktree_cleaned: false,
+            base_commit_sha,
             error: None,
             created_at: now,
             updated_at: now,
@@ -219,8 +279,31 @@ impl WorkflowManager {
             return Err("工作流没有可执行阶段".to_string());
         }
 
+        if !matches!(action, HumanAction::Abort { .. }) {
+            if run.worktree_cleaned {
+                return Err(
+                    "该工作流的隔离 Worktree 已被清理，无法继续或回退，请点击「再次运行」新建任务"
+                        .to_string(),
+                );
+            }
+            if !Path::new(&run.workspace_path).is_dir() {
+                return Err(format!(
+                    "工作目录不存在或已被移除，无法恢复执行：{}",
+                    run.workspace_path
+                ));
+            }
+        }
+
         let now = chrono::Utc::now().timestamp_millis();
-        let was_interrupted = run.pause_reason.as_deref() == Some("interrupted_by_restart");
+        let stage_incomplete = matches!(
+            run.pause_reason.as_deref(),
+            Some(
+                "interrupted_by_restart"
+                    | "interrupted_by_user"
+                    | "stage_execution_error"
+                    | "stage_timeout"
+            )
+        );
         let was_budget_paused = run.pause_reason.as_deref() == Some("budget_limit_reached");
         let existing_srs = index.list_stage_runs(&run_id).unwrap_or_default();
 
@@ -238,7 +321,7 @@ impl WorkflowManager {
                     attach_human_note_to_latest(&index, &existing_srs, n);
                     run.pending_feedback = Some(n.clone());
                 }
-                if !was_interrupted {
+                if !stage_incomplete {
                     run.current_stage_index = run.current_stage_index.saturating_add(1);
                 }
                 if run.current_stage_index >= run.stages.len() {
@@ -265,25 +348,36 @@ impl WorkflowManager {
             HumanAction::Reject {
                 target_stage_id,
                 note,
+                reset_session,
             } => {
+                if was_budget_paused {
+                    run.max_budget_usd = None;
+                }
                 let target_idx = run
                     .stages
                     .iter()
                     .position(|s| s.id == target_stage_id)
-                    .ok_or_else(|| "找不到指定的打回目标阶段".to_string())?;
+                    .ok_or_else(|| "找不到指定的回退目标阶段".to_string())?;
+                let target_stage_name = run.stages[target_idx].name.clone();
                 let note_clean = note.trim().to_string();
-                if note_clean.is_empty() {
-                    return Err("打回时请填写修改意见".to_string());
+                if !note_clean.is_empty() {
+                    attach_human_note_to_latest(&index, &existing_srs, &note_clean);
+                    let current_stage_name = run
+                        .stages
+                        .get(run.current_stage_index)
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("当前阶段");
+                    run.pending_feedback = Some(format!(
+                        "人工在阶段「{current_stage_name}」回退至「{target_stage_name}」并提出以下修改意见：\n\n{note_clean}"
+                    ));
+                } else {
+                    run.pending_feedback = None;
                 }
-                attach_human_note_to_latest(&index, &existing_srs, &note_clean);
-                let current_stage_name = run
-                    .stages
-                    .get(run.current_stage_index)
-                    .map(|s| s.name.as_str())
-                    .unwrap_or("当前阶段");
-                run.pending_feedback = Some(format!(
-                    "人工在阶段「{current_stage_name}」打回并提出以下修改意见：\n\n{note_clean}"
-                ));
+                for st in &run.stages[target_idx..] {
+                    run.reject_loops.remove(&st.id);
+                }
+                let should_reset_session = reset_session.unwrap_or(note_clean.is_empty());
+                prune_stage_sessions_for_rollback(&mut run, target_idx, should_reset_session);
                 run.current_stage_index = target_idx;
                 run.status = WorkflowRunStatus::Running;
                 run.pause_reason = None;
@@ -292,6 +386,9 @@ impl WorkflowManager {
                 run.updated_at = now;
             }
             HumanAction::Skip { note } => {
+                if was_budget_paused {
+                    run.max_budget_usd = None;
+                }
                 let stage_idx = run.current_stage_index.min(run.stages.len() - 1);
                 let stage = &run.stages[stage_idx];
                 let attempt = existing_srs
@@ -332,6 +429,7 @@ impl WorkflowManager {
                 };
                 let _ = index.upsert_workflow_stage_run(&sr);
 
+                run.pending_feedback = None;
                 run.current_stage_index = stage_idx + 1;
                 if run.current_stage_index >= run.stages.len() {
                     run.status = WorkflowRunStatus::Completed;
@@ -350,6 +448,9 @@ impl WorkflowManager {
                 run.updated_at = now;
             }
             HumanAction::Retry { note } => {
+                if was_budget_paused {
+                    run.max_budget_usd = None;
+                }
                 if let Some(n) = note
                     .as_deref()
                     .map(str::trim)
@@ -357,6 +458,8 @@ impl WorkflowManager {
                 {
                     attach_human_note_to_latest(&index, &existing_srs, n);
                     run.pending_feedback = Some(n.to_string());
+                } else {
+                    run.pending_feedback = None;
                 }
                 run.current_stage_index = run.current_stage_index.min(run.stages.len() - 1);
                 run.status = WorkflowRunStatus::Running;
@@ -364,6 +467,24 @@ impl WorkflowManager {
                 run.error = None;
                 run.finished_at = None;
                 run.updated_at = now;
+            }
+            HumanAction::Abort { note } => {
+                if let Some(n) = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    attach_human_note_to_latest(&index, &existing_srs, n);
+                }
+                run.status = WorkflowRunStatus::Cancelled;
+                run.pause_reason = None;
+                run.pending_feedback = None;
+                run.error = None;
+                run.updated_at = now;
+                run.finished_at = Some(now);
+                index.update_workflow_run(&run).map_err(|e| e.to_string())?;
+                emit_run_updated(&app, &index, &run.id);
+                return Ok(run);
             }
         }
 
@@ -381,7 +502,8 @@ impl WorkflowManager {
         chat_manager: Arc<ChatManager>,
         run: WorkflowRun,
     ) {
-        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (cancel_tx, cancel_rx) = watch::channel(StopSignal::None);
+        let (done_tx, done_rx) = watch::channel(false);
         let active_chat_run_id = Arc::new(Mutex::new(None));
         {
             let mut guard = self.active_runs.lock().expect("workflow mutex poisoned");
@@ -389,6 +511,7 @@ impl WorkflowManager {
                 run.id.clone(),
                 ActiveWorkflowHandle {
                     cancel_tx,
+                    done_rx,
                     active_chat_run_id: active_chat_run_id.clone(),
                 },
             );
@@ -411,6 +534,7 @@ impl WorkflowManager {
             if let Ok(mut guard) = manager_clone.active_runs.lock() {
                 guard.remove(&run_id);
             }
+            let _ = done_tx.send(true);
         });
     }
 }
@@ -480,42 +604,47 @@ fn build_prompt_context(
     project_profile: String,
     git_diff: String,
 ) -> PromptRenderContext {
-    let mut stage_outputs: HashMap<String, String> = HashMap::new();
-    let mut prev_output = String::new();
-    let mut command_output = String::new();
+    // Track surviving outputs per stage index in chronological order.
+    // Whenever an earlier stage completes again (after a rollback), purge all
+    // downstream entries (> stage_index) so stale outputs/test results from an
+    // older wave never leak into the new wave.
+    let mut active_by_index: HashMap<usize, (&WorkflowStageRun, String)> = HashMap::new();
 
     for sr in stage_runs {
-        if sr.status == StageRunStatus::Completed && !sr.output_text.trim().is_empty() {
-            let digest = if sr.kind == StageKind::Command {
-                sr.output_text.clone()
-            } else {
-                summarize_stage_output_for_downstream(sr)
-            };
-            stage_outputs.insert(sr.stage_id.clone(), digest.clone());
-            if sr.kind == StageKind::Command {
-                if sr.command_exit_code == Some(0) {
-                    command_output = format!("✅ 命令 `{}` 验证通过 (exit 0)", sr.rendered_prompt.trim());
-                } else {
-                    command_output = sr.output_text.clone();
-                }
-            }
-            if sr.stage_index < run.current_stage_index {
-                prev_output = digest;
-            }
+        if sr.status != StageRunStatus::Completed || sr.output_text.trim().is_empty() {
+            continue;
         }
+        let digest = if sr.kind == StageKind::Command {
+            sr.output_text.clone()
+        } else {
+            summarize_stage_output_for_downstream(sr)
+        };
+        active_by_index.retain(|&idx, _| idx <= sr.stage_index);
+        active_by_index.insert(sr.stage_index, (sr, digest));
     }
 
-    if prev_output.is_empty() {
-        if let Some(last) = stage_runs
-            .iter()
-            .rev()
-            .find(|s| s.status == StageRunStatus::Completed && !s.output_text.trim().is_empty())
-        {
-            prev_output = if last.kind == StageKind::Command {
-                last.output_text.clone()
+    let mut stage_outputs: HashMap<String, String> = HashMap::new();
+    let mut prev_output = String::new();
+    let mut best_prev_idx: Option<usize> = None;
+    let mut command_output = String::new();
+    let mut best_cmd_idx: Option<usize> = None;
+
+    for (&idx, (sr, digest)) in &active_by_index {
+        if idx >= run.current_stage_index {
+            continue;
+        }
+        stage_outputs.insert(sr.stage_id.clone(), digest.clone());
+        if best_prev_idx.is_none_or(|b| idx > b) {
+            best_prev_idx = Some(idx);
+            prev_output = digest.clone();
+        }
+        if sr.kind == StageKind::Command && best_cmd_idx.is_none_or(|b| idx > b) {
+            best_cmd_idx = Some(idx);
+            if sr.command_exit_code == Some(0) {
+                command_output = format!("✅ 命令 `{}` 验证通过 (exit 0)", sr.rendered_prompt.trim());
             } else {
-                summarize_stage_output_for_downstream(last)
-            };
+                command_output = sr.output_text.clone();
+            }
         }
     }
 
@@ -798,7 +927,7 @@ async fn execute_workflow_loop(
     adapters: Vec<Arc<dyn CliAdapter>>,
     chat_manager: Arc<ChatManager>,
     mut run: WorkflowRun,
-    mut cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<StopSignal>,
     active_chat_run_id: Arc<Mutex<Option<String>>>,
 ) {
     let ws_profile = {
@@ -810,9 +939,16 @@ async fn execute_workflow_loop(
     let mut last_diff_hash_by_session: HashMap<String, [u8; 32]> = HashMap::new();
 
     while run.status == WorkflowRunStatus::Running && run.current_stage_index < run.stages.len() {
-        if *cancel_rx.borrow() {
-            mark_run_cancelled(&app, &index, &mut run);
-            break;
+        match *cancel_rx.borrow() {
+            StopSignal::Interrupt => {
+                mark_run_interrupted(&app, &index, &mut run);
+                break;
+            }
+            StopSignal::Cancel => {
+                mark_run_cancelled(&app, &index, &mut run);
+                break;
+            }
+            StopSignal::None => {}
         }
 
         let stage = run.stages[run.current_stage_index].clone();
@@ -828,6 +964,10 @@ async fn execute_workflow_loop(
 
         let mut git_diff = if stage.kind == StageKind::Agent && stage.context.include_git_diff {
             let ws = run.workspace_path.clone();
+            let base_ref = run
+                .base_commit_sha
+                .clone()
+                .or_else(|| run.worktree_base_branch.clone());
             let compact_diff = attempt > 1 || run.cost_tier == WorkflowCostTier::Eco;
             let (diff_max, diff_ctx) = if compact_diff {
                 (MAX_DIFF_BYTES_COMPACT, 1)
@@ -835,7 +975,12 @@ async fn execute_workflow_loop(
                 (MAX_DIFF_BYTES, 2)
             };
             tokio::task::spawn_blocking(move || {
-                git::collect_workflow_git_diff_with_context(&ws, diff_max, diff_ctx)
+                git::collect_workflow_git_diff_from_base(
+                    &ws,
+                    base_ref.as_deref(),
+                    diff_max,
+                    diff_ctx,
+                )
             })
             .await
             .unwrap_or_default()
@@ -996,6 +1141,7 @@ async fn execute_workflow_loop(
 
         let mut command_failed_output: Option<String> = None;
         let mut stage_error: Option<String> = None;
+        let mut stage_timed_out = false;
         let mut cancelled = false;
 
         match stage.kind {
@@ -1056,71 +1202,73 @@ async fn execute_workflow_loop(
                 let err_cb = err_ref.clone();
                 let ok_cb = succeeded_flag.clone();
 
-                let turn_res = chat_manager
-                    .run_turn(req, move |ev| {
-                        match &ev {
-                            ChatStreamEvent::SessionResolved {
-                                native_session_id,
-                                session_id,
-                                ..
-                            } => {
-                                if let Ok(mut g) = nid_cb.lock() {
-                                    *g = Some(native_session_id.clone());
-                                }
-                                if let Ok(mut g) = sid_cb.lock() {
-                                    *g = Some(session_id.clone());
-                                }
+                let agent_timeout_secs = stage.timeout_seconds.max(30);
+                let run_fut = chat_manager.run_turn(req, move |ev| {
+                    match &ev {
+                        ChatStreamEvent::SessionResolved {
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            if let Ok(mut g) = nid_cb.lock() {
+                                *g = Some(native_session_id.clone());
                             }
-                            ChatStreamEvent::TextDelta { text, .. } => {
-                                if let Ok(mut g) = text_cb.lock() {
-                                    g.push_str(text);
-                                }
+                            if let Ok(mut g) = sid_cb.lock() {
+                                *g = Some(session_id.clone());
                             }
-                            ChatStreamEvent::TextReplace { text, .. } => {
-                                if let Ok(mut g) = text_cb.lock() {
-                                    *g = text.clone();
-                                }
-                            }
-                            ChatStreamEvent::Completed {
-                                exit_code,
-                                native_session_id,
-                                session_id,
-                                error,
-                                ..
-                            } => {
-                                if let Ok(mut g) = exit_cb.lock() {
-                                    *g = *exit_code;
-                                }
-                                if let Some(nid) = native_session_id {
-                                    if let Ok(mut g) = nid_cb.lock() {
-                                        *g = Some(nid.clone());
-                                    }
-                                }
-                                if let Some(sid) = session_id {
-                                    if let Ok(mut g) = sid_cb.lock() {
-                                        *g = Some(sid.clone());
-                                    }
-                                }
-                                if let Ok(mut g) = err_cb.lock() {
-                                    *g = error.clone();
-                                }
-                                if *exit_code == 0 && error.is_none() {
-                                    ok_cb.store(true, Ordering::Relaxed);
-                                }
-                            }
-                            _ => {}
                         }
-                        let _ = app_emit.emit(
-                            "workflow-step-stream",
-                            &WorkflowStepStreamEvent {
-                                workflow_run_id: wf_run_id.clone(),
-                                stage_run_id: sr_id_emit.clone(),
-                                stage_id: st_id_emit.clone(),
-                                event: ev,
-                            },
-                        );
-                    })
-                    .await;
+                        ChatStreamEvent::TextDelta { text, .. } => {
+                            if let Ok(mut g) = text_cb.lock() {
+                                g.push_str(text);
+                            }
+                        }
+                        ChatStreamEvent::TextReplace { text, .. } => {
+                            if let Ok(mut g) = text_cb.lock() {
+                                *g = text.clone();
+                            }
+                        }
+                        ChatStreamEvent::Completed {
+                            exit_code,
+                            native_session_id,
+                            session_id,
+                            error,
+                            ..
+                        } => {
+                            if let Ok(mut g) = exit_cb.lock() {
+                                *g = *exit_code;
+                            }
+                            if let Some(nid) = native_session_id {
+                                if let Ok(mut g) = nid_cb.lock() {
+                                    *g = Some(nid.clone());
+                                }
+                            }
+                            if let Some(sid) = session_id {
+                                if let Ok(mut g) = sid_cb.lock() {
+                                    *g = Some(sid.clone());
+                                }
+                            }
+                            if let Ok(mut g) = err_cb.lock() {
+                                *g = error.clone();
+                            }
+                            if *exit_code == 0 && error.is_none() {
+                                ok_cb.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = app_emit.emit(
+                        "workflow-step-stream",
+                        &WorkflowStepStreamEvent {
+                            workflow_run_id: wf_run_id.clone(),
+                            stage_run_id: sr_id_emit.clone(),
+                            stage_id: st_id_emit.clone(),
+                            event: ev,
+                        },
+                    );
+                });
+
+                let timed_res =
+                    tokio::time::timeout(Duration::from_secs(agent_timeout_secs), run_fut).await;
 
                 if let Ok(mut g) = active_chat_run_id.lock() {
                     *g = None;
@@ -1130,11 +1278,18 @@ async fn execute_workflow_loop(
                 sr.native_session_id = resolved_nid.lock().ok().and_then(|g| g.clone());
                 sr.session_id = resolved_sid.lock().ok().and_then(|g| g.clone());
 
-                if *cancel_rx.borrow() {
+                if *cancel_rx.borrow() != StopSignal::None {
                     cancelled = true;
                 } else {
-                    match turn_res {
-                        Ok(_) => {
+                    match timed_res {
+                        Err(_) => {
+                            let _ = chat_manager.cancel(&chat_run_id);
+                            stage_timed_out = true;
+                            stage_error = Some(format!(
+                                "Agent 阶段执行超时（{agent_timeout_secs}s），已自动中止保护现场"
+                            ));
+                        }
+                        Ok(Ok(_)) => {
                             let code = exit_code_ref.lock().map(|g| *g).unwrap_or(-1);
                             let err = err_ref.lock().ok().and_then(|g| g.clone());
                             if code != 0 || err.is_some() {
@@ -1142,39 +1297,55 @@ async fn execute_workflow_loop(
                                     err.or_else(|| Some(format!("进程异常退出 (exit code {code})")));
                             }
                         }
-                        Err(e) => {
+                        Ok(Err(e)) => {
                             stage_error = Some(e.to_string());
                         }
                     }
                 }
 
-                if let Some(ref nid) = sr.native_session_id {
-                    if let Some(hash) = current_diff_hash {
-                        last_diff_hash_by_session
-                            .insert(format!("{}:{nid}", stage.source.as_str()), hash);
-                    }
-                    run.stage_sessions.insert(stage.id.clone(), nid.clone());
-                    if run.reuse_same_cli_session {
-                        run.stage_sessions
-                            .insert(format!("cli:{}", stage.source.as_str()), nid.clone());
-                    }
-                    if stage.source == CliSource::Codex && succeeded_flag.load(Ordering::Relaxed) {
-                        let nid_owned = nid.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = promote_codex_exec_thread_to_interactive(&nid_owned);
-                        })
-                        .await;
+                if !cancelled && !stage_timed_out {
+                    if let Some(ref nid) = sr.native_session_id {
+                        if let Some(hash) = current_diff_hash {
+                            last_diff_hash_by_session
+                                .insert(format!("{}:{nid}", stage.source.as_str()), hash);
+                        }
+                        run.stage_sessions.insert(stage.id.clone(), nid.clone());
+                        if run.reuse_same_cli_session {
+                            run.stage_sessions
+                                .insert(format!("cli:{}", stage.source.as_str()), nid.clone());
+                        }
+                        if stage.source == CliSource::Codex
+                            && succeeded_flag.load(Ordering::Relaxed)
+                        {
+                            let nid_owned = nid.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = promote_codex_exec_thread_to_interactive(&nid_owned);
+                            })
+                            .await;
+                        }
                     }
                 }
 
-                // Refresh indexed sessions & token stats incrementally after each agent stage
-                let idx_sync = index.clone();
-                let adapters_sync = adapters.clone();
-                let app_sync = app.clone();
-                if let Ok(Ok(report)) =
-                    tokio::task::spawn_blocking(move || idx_sync.sync_all(&adapters_sync)).await
-                {
-                    let _ = app_sync.emit("sessions-updated", &report);
+                // Refresh indexed sessions & token stats for this stage's CLI source only
+                if !cancelled {
+                    let idx_sync = index.clone();
+                    let target_adapter = adapters
+                        .iter()
+                        .find(|a| a.source() == stage.source)
+                        .cloned();
+                    let adapters_sync = adapters.clone();
+                    let app_sync = app.clone();
+                    if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || {
+                        if let Some(adapter) = target_adapter {
+                            idx_sync.sync_source(&adapter)
+                        } else {
+                            idx_sync.sync_all(&adapters_sync)
+                        }
+                    })
+                    .await
+                    {
+                        let _ = app_sync.emit("sessions-updated", &report);
+                    }
                 }
             }
             StageKind::Command => {
@@ -1221,10 +1392,17 @@ async fn execute_workflow_loop(
         sr.finished_at = Some(end_ms);
 
         if cancelled {
+            let stop = *cancel_rx.borrow();
             sr.status = StageRunStatus::Cancelled;
-            sr.error = Some("已手动停止工作流".to_string());
-            let _ = index.upsert_workflow_stage_run(&sr);
-            mark_run_cancelled(&app, &index, &mut run);
+            if stop == StopSignal::Interrupt {
+                sr.error = Some("已手动中断，等待下一步决策".to_string());
+                let _ = index.upsert_workflow_stage_run(&sr);
+                mark_run_interrupted(&app, &index, &mut run);
+            } else {
+                sr.error = Some("已手动停止工作流".to_string());
+                let _ = index.upsert_workflow_stage_run(&sr);
+                mark_run_cancelled(&app, &index, &mut run);
+            }
             break;
         }
 
@@ -1234,7 +1412,14 @@ async fn execute_workflow_loop(
             let _ = index.upsert_workflow_stage_run(&sr);
 
             run.status = WorkflowRunStatus::WaitingHuman;
-            run.pause_reason = Some("stage_execution_error".to_string());
+            run.pause_reason = Some(
+                if stage_timed_out {
+                    "stage_timeout"
+                } else {
+                    "stage_execution_error"
+                }
+                .to_string(),
+            );
             run.error = Some(err_msg.clone());
             run.updated_at = end_ms;
             let _ = index.update_workflow_run(&run);
@@ -1342,6 +1527,45 @@ async fn execute_workflow_loop(
     }
 }
 
+fn prune_stage_sessions_for_rollback(
+    run: &mut WorkflowRun,
+    target_idx: usize,
+    should_reset_session: bool,
+) {
+    let start_idx = if should_reset_session {
+        target_idx
+    } else {
+        target_idx.saturating_add(1)
+    };
+    for st in run.stages.iter().skip(start_idx) {
+        if let Some(removed_nid) = run.stage_sessions.remove(&st.id) {
+            let cli_key = format!("cli:{}", st.source.as_str());
+            if run.stage_sessions.get(&cli_key) == Some(&removed_nid) {
+                run.stage_sessions.remove(&cli_key);
+            }
+        }
+    }
+    if !should_reset_session && run.reuse_same_cli_session {
+        if let Some(target_stage) = run.stages.get(target_idx) {
+            if let Some(nid) = run.stage_sessions.get(&target_stage.id).cloned() {
+                run.stage_sessions
+                    .insert(format!("cli:{}", target_stage.source.as_str()), nid);
+            }
+        }
+    }
+}
+
+fn mark_run_interrupted(app: &AppHandle, index: &SessionIndex, run: &mut WorkflowRun) {
+    let now = chrono::Utc::now().timestamp_millis();
+    run.status = WorkflowRunStatus::WaitingHuman;
+    run.pause_reason = Some("interrupted_by_user".to_string());
+    run.error = None;
+    run.finished_at = None;
+    run.updated_at = now;
+    let _ = index.update_workflow_run(run);
+    emit_run_updated(app, index, &run.id);
+}
+
 fn mark_run_cancelled(app: &AppHandle, index: &SessionIndex, run: &mut WorkflowRun) {
     let now = chrono::Utc::now().timestamp_millis();
     run.status = WorkflowRunStatus::Cancelled;
@@ -1368,7 +1592,7 @@ async fn run_shell_command(
     workspace_path: &str,
     command_str: &str,
     timeout_seconds: u64,
-    cancel_rx: &mut watch::Receiver<bool>,
+    cancel_rx: &mut watch::Receiver<StopSignal>,
 ) -> CommandOutcome {
     let trimmed = command_str.trim();
     if trimmed.is_empty() {
@@ -1500,7 +1724,16 @@ async fn run_shell_command(
     tokio::pin!(sleep);
 
     let outcome = tokio::select! {
-        _ = cancel_rx.changed() => {
+        _ = async {
+            loop {
+                if *cancel_rx.borrow() != StopSignal::None {
+                    break;
+                }
+                if cancel_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        } => {
             kill_child(&mut child).await;
             CommandOutcome::Cancelled
         }
@@ -1565,4 +1798,190 @@ async fn kill_child(child: &mut tokio::process::Child) {
     }
     let _ = child.kill().await;
     let _ = child.wait().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use session_hub_workflow::builtin_templates;
+
+    fn make_test_run() -> WorkflowRun {
+        let tpl = builtin_templates().into_iter().next().unwrap();
+        // builtin-four-stage-delivery: plan(Codex), review-plan(Claude), implement(Agy), verify(Codex)
+        WorkflowRun {
+            id: "wfr-test".to_string(),
+            template_id: tpl.id,
+            template_name: tpl.name,
+            workspace_path: "/tmp/repo".to_string(),
+            goal: "test rollback".to_string(),
+            stages: tpl.stages,
+            status: WorkflowRunStatus::WaitingHuman,
+            current_stage_index: 2,
+            pause_reason: Some("interrupted_by_user".to_string()),
+            pending_feedback: None,
+            stage_sessions: HashMap::new(),
+            reject_loops: HashMap::new(),
+            reuse_same_cli_session: true,
+            cost_tier: WorkflowCostTier::Standard,
+            max_budget_usd: None,
+            origin_workspace_path: None,
+            worktree_path: None,
+            worktree_branch: None,
+            worktree_base_branch: None,
+            worktree_cleaned: false,
+            base_commit_sha: None,
+            error: None,
+            created_at: 0,
+            updated_at: 0,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn rollback_with_reset_session_clears_target_and_downstream_sessions() {
+        let mut run = make_test_run();
+        run.stage_sessions.insert("plan".into(), "nid-plan".into());
+        run.stage_sessions
+            .insert("cli:codex".into(), "nid-verify".into());
+        run.stage_sessions
+            .insert("review-plan".into(), "nid-review".into());
+        run.stage_sessions
+            .insert("cli:claude".into(), "nid-review".into());
+        run.stage_sessions
+            .insert("implement".into(), "nid-impl".into());
+        run.stage_sessions
+            .insert("cli:agy".into(), "nid-impl".into());
+        run.stage_sessions
+            .insert("verify".into(), "nid-verify".into());
+
+        prune_stage_sessions_for_rollback(&mut run, 0, true);
+        assert!(run.stage_sessions.is_empty());
+    }
+
+    #[test]
+    fn rollback_preserving_target_session_prunes_downstream_and_restores_cli_key() {
+        let mut run = make_test_run();
+        run.stage_sessions.insert("plan".into(), "nid-plan".into());
+        run.stage_sessions
+            .insert("cli:codex".into(), "nid-verify".into());
+        run.stage_sessions
+            .insert("review-plan".into(), "nid-review".into());
+        run.stage_sessions
+            .insert("cli:claude".into(), "nid-review".into());
+        run.stage_sessions
+            .insert("implement".into(), "nid-impl".into());
+        run.stage_sessions
+            .insert("cli:agy".into(), "nid-impl".into());
+        run.stage_sessions
+            .insert("verify".into(), "nid-verify".into());
+
+        prune_stage_sessions_for_rollback(&mut run, 0, false);
+        assert_eq!(
+            run.stage_sessions.get("plan").map(String::as_str),
+            Some("nid-plan")
+        );
+        assert_eq!(
+            run.stage_sessions.get("cli:codex").map(String::as_str),
+            Some("nid-plan")
+        );
+        assert!(!run.stage_sessions.contains_key("review-plan"));
+        assert!(!run.stage_sessions.contains_key("cli:claude"));
+        assert!(!run.stage_sessions.contains_key("implement"));
+        assert!(!run.stage_sessions.contains_key("cli:agy"));
+        assert!(!run.stage_sessions.contains_key("verify"));
+    }
+
+    fn make_stage_run(
+        id: &str,
+        stage_id: &str,
+        stage_index: usize,
+        kind: StageKind,
+        output_text: &str,
+        exit_code: Option<i32>,
+    ) -> WorkflowStageRun {
+        WorkflowStageRun {
+            id: id.to_string(),
+            run_id: "wfr-test".to_string(),
+            stage_id: stage_id.to_string(),
+            stage_name: stage_id.to_string(),
+            stage_index,
+            attempt: 1,
+            kind,
+            source: if kind == StageKind::Agent {
+                Some(CliSource::Codex)
+            } else {
+                None
+            },
+            model: None,
+            native_session_id: None,
+            session_id: None,
+            rendered_prompt: if kind == StageKind::Command {
+                "cargo test".to_string()
+            } else {
+                String::new()
+            },
+            output_text: output_text.to_string(),
+            command_exit_code: exit_code,
+            status: StageRunStatus::Completed,
+            verdict: None,
+            human_note: None,
+            error: None,
+            started_at: 0,
+            finished_at: Some(1),
+        }
+    }
+
+    #[test]
+    fn prompt_context_purges_stale_downstream_outputs_after_rollback() {
+        let mut run = make_test_run();
+        let history = vec![
+            make_stage_run("s1", "plan", 0, StageKind::Agent, "plan-v1", None),
+            make_stage_run("s2", "review-plan", 1, StageKind::Agent, "review-v1", None),
+            make_stage_run("s3", "implement", 2, StageKind::Command, "ok-v1", Some(0)),
+            // Rolled back to stage 0 and finished plan-v2
+            make_stage_run("s4", "plan", 0, StageKind::Agent, "plan-v2", None),
+        ];
+
+        // At stage 0: prev_output and command_output must be empty (no leak from future stages)
+        run.current_stage_index = 0;
+        let ctx0 = build_prompt_context(&run, &history, String::new(), String::new());
+        assert!(ctx0.prev_output.is_empty());
+        assert!(ctx0.stage_outputs.is_empty());
+        assert!(ctx0.command_output.is_empty());
+
+        // At stage 1: sees plan-v2, NOT review-v1 or ok-v1
+        run.current_stage_index = 1;
+        let ctx1 = build_prompt_context(&run, &history, String::new(), String::new());
+        assert_eq!(ctx1.prev_output, "plan-v2");
+        assert_eq!(
+            ctx1.stage_outputs.get("plan").map(String::as_str),
+            Some("plan-v2")
+        );
+        assert!(!ctx1.stage_outputs.contains_key("review-plan"));
+        assert!(!ctx1.stage_outputs.contains_key("implement"));
+        assert!(ctx1.command_output.is_empty());
+
+        // Linear progression after wave 2 stage 1 completes
+        let mut history2 = history;
+        history2.push(make_stage_run(
+            "s5",
+            "review-plan",
+            1,
+            StageKind::Agent,
+            "review-v2",
+            None,
+        ));
+        run.current_stage_index = 2;
+        let ctx2 = build_prompt_context(&run, &history2, String::new(), String::new());
+        assert_eq!(ctx2.prev_output, "review-v2");
+        assert_eq!(
+            ctx2.stage_outputs.get("plan").map(String::as_str),
+            Some("plan-v2")
+        );
+        assert_eq!(
+            ctx2.stage_outputs.get("review-plan").map(String::as_str),
+            Some("review-v2")
+        );
+        assert!(ctx2.command_output.is_empty());
+    }
 }

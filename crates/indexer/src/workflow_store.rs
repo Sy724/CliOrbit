@@ -161,8 +161,8 @@ impl SessionIndex {
                 status, current_stage_index, pause_reason, pending_feedback,
                 stage_sessions_json, reject_loops_json, reuse_same_cli_session, cost_tier, max_budget_usd,
                 origin_workspace_path, worktree_path, worktree_branch, worktree_base_branch, worktree_cleaned,
-                error, created_at, updated_at, finished_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                base_commit_sha, error, created_at, updated_at, finished_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 run.id,
                 run.template_id,
@@ -184,6 +184,7 @@ impl SessionIndex {
                 run.worktree_branch,
                 run.worktree_base_branch,
                 if run.worktree_cleaned { 1 } else { 0 },
+                run.base_commit_sha,
                 run.error,
                 run.created_at,
                 run.updated_at,
@@ -218,9 +219,10 @@ impl SessionIndex {
                 worktree_branch = ?17,
                 worktree_base_branch = ?18,
                 worktree_cleaned = ?19,
-                error = ?20,
-                updated_at = ?21,
-                finished_at = ?22
+                base_commit_sha = ?20,
+                error = ?21,
+                updated_at = ?22,
+                finished_at = ?23
              WHERE id = ?1",
             params![
                 run.id,
@@ -242,6 +244,7 @@ impl SessionIndex {
                 run.worktree_branch,
                 run.worktree_base_branch,
                 if run.worktree_cleaned { 1 } else { 0 },
+                run.base_commit_sha,
                 run.error,
                 run.updated_at,
                 run.finished_at,
@@ -302,7 +305,7 @@ impl SessionIndex {
                     status, current_stage_index, pause_reason, pending_feedback,
                     stage_sessions_json, reject_loops_json, reuse_same_cli_session, cost_tier, max_budget_usd,
                     origin_workspace_path, worktree_path, worktree_branch, worktree_base_branch, worktree_cleaned,
-                    error, created_at, updated_at, finished_at
+                    base_commit_sha, error, created_at, updated_at, finished_at
              FROM workflow_runs WHERE id = ?1",
             params![run_id],
             |row| {
@@ -338,10 +341,11 @@ impl SessionIndex {
                     worktree_branch: row.get(17)?,
                     worktree_base_branch: row.get(18)?,
                     worktree_cleaned: row.get::<_, i64>(19)? != 0,
-                    error: row.get(20)?,
-                    created_at: row.get(21)?,
-                    updated_at: row.get(22)?,
-                    finished_at: row.get(23)?,
+                    base_commit_sha: row.get(20)?,
+                    error: row.get(21)?,
+                    created_at: row.get(22)?,
+                    updated_at: row.get(23)?,
+                    finished_at: row.get(24)?,
                 })
             },
         )
@@ -589,6 +593,7 @@ mod tests {
                 worktree_branch: None,
                 worktree_base_branch: None,
                 worktree_cleaned: false,
+                base_commit_sha: None,
                 error: None,
                 created_at: 100,
                 updated_at: 100,

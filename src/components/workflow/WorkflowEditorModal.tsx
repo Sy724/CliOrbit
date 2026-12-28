@@ -168,7 +168,15 @@ export function WorkflowEditorModal({
       const copy = [...prev];
       const [item] = copy.splice(idx, 1);
       copy.splice(nextIdx, 0, item);
-      return copy;
+      const indexById = new Map(copy.map((s, i) => [s.id, i]));
+      return copy.map((s, i) => {
+        if (!s.rejectTargetStageId) return s;
+        const targetPos = indexById.get(s.rejectTargetStageId);
+        if (targetPos === undefined || targetPos > i) {
+          return { ...s, rejectTargetStageId: null };
+        }
+        return s;
+      });
     });
     setSelectedIdx(nextIdx);
   };

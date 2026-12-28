@@ -167,6 +167,7 @@ impl SessionIndex {
                 worktree_branch TEXT,
                 worktree_base_branch TEXT,
                 worktree_cleaned INTEGER NOT NULL DEFAULT 0,
+                base_commit_sha TEXT,
                 error TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
@@ -243,6 +244,10 @@ impl SessionIndex {
         );
         let _ = conn.execute(
             "ALTER TABLE workflow_runs ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN base_commit_sha TEXT",
             [],
         );
 
@@ -365,22 +370,52 @@ impl SessionIndex {
 
     /// Incrementally scan all adapters, skip unchanged files, upsert updated sessions + per-turn usages, and prune deleted files.
     pub fn sync_all(&self, adapters: &[Arc<dyn CliAdapter>]) -> Result<SyncReport> {
+        self.sync_adapters_scoped(adapters, None)
+    }
+
+    /// Incrementally scan a single adapter, scoping stale-file pruning strictly to that source.
+    pub fn sync_source(&self, adapter: &Arc<dyn CliAdapter>) -> Result<SyncReport> {
+        self.sync_adapters_scoped(std::slice::from_ref(adapter), Some(adapter.source()))
+    }
+
+    fn sync_adapters_scoped(
+        &self,
+        adapters: &[Arc<dyn CliAdapter>],
+        scoped_source: Option<CliSource>,
+    ) -> Result<SyncReport> {
         let _sync_guard = self.sync_lock.lock().expect("sync mutex poisoned");
         let existing_stats: HashMap<String, (String, i64, u64)> = {
             let conn = self.conn.lock().expect("sqlite mutex poisoned");
-            let mut stmt =
-                conn.prepare("SELECT file_path, id, file_mtime, file_size FROM sessions")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)? as u64,
-                ))
-            })?;
             let mut map = HashMap::new();
-            for row in rows.flatten() {
-                map.insert(row.0, (row.1, row.2, row.3));
+            if let Some(src) = scoped_source {
+                let mut stmt = conn.prepare(
+                    "SELECT file_path, id, file_mtime, file_size FROM sessions WHERE source = ?1",
+                )?;
+                let rows = stmt.query_map(params![src.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)? as u64,
+                    ))
+                })?;
+                for row in rows.flatten() {
+                    map.insert(row.0, (row.1, row.2, row.3));
+                }
+            } else {
+                let mut stmt =
+                    conn.prepare("SELECT file_path, id, file_mtime, file_size FROM sessions")?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)? as u64,
+                    ))
+                })?;
+                for row in rows.flatten() {
+                    map.insert(row.0, (row.1, row.2, row.3));
+                }
             }
             map
         };

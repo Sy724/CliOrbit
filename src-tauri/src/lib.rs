@@ -7,11 +7,14 @@ mod updater;
 mod watcher;
 mod workflow_runner;
 
-use git::{GitScopeFilesReport, GitStatusReport, WorktreeMergeResult, WorktreeStatusReport};
+use git::{
+    GitScopeFilesReport, GitStatusReport, WorkflowDeliveryAction, WorktreeDeliveryResult,
+    WorktreeMergeResult, WorktreeMergeStrategy, WorktreeStatusReport,
+};
 use platform::{DirEntryItem, FilePreview, SearchFileItem};
 use terminal::{TerminalInfo, TerminalManager};
 use updater::{AppVersionInfo, UpdateCheckResult, UpdaterManager};
-use workflow_runner::WorkflowManager;
+use workflow_runner::{GeneratedCommitMessage, WorkflowManager};
 use session_hub_workflow::{
     inspect_workspace_profile as profile_workspace,
     recommend_workflow_plan_with_tier as build_workflow_recommendation, HumanAction,
@@ -1069,6 +1072,97 @@ async fn workflow_worktree_status(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn workflow_deliver_worktree(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    action: WorkflowDeliveryAction,
+    strategy: Option<WorktreeMergeStrategy>,
+    commit_message: String,
+    new_branch_name: Option<String>,
+    cleanup_after: bool,
+) -> Result<WorktreeDeliveryResult, String> {
+    if state.workflow_manager.is_running(&run_id) {
+        return Err("工作流仍在运行中，请先完成或中止后再交付".to_string());
+    }
+    let index = state.index.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut run = index
+            .get_workflow_run(&run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流运行记录".to_string())?;
+        let (Some(origin), Some(wt_root), Some(branch)) = (
+            run.origin_workspace_path.clone(),
+            run.worktree_path.clone(),
+            run.worktree_branch.clone(),
+        ) else {
+            return Err("该工作流未使用 Git Worktree 隔离".to_string());
+        };
+        let delivered = git::deliver_workflow_worktree(
+            &origin,
+            &wt_root,
+            &branch,
+            run.worktree_base_branch.as_deref(),
+            action,
+            strategy,
+            &commit_message,
+            new_branch_name.as_deref(),
+            cleanup_after,
+        )?;
+        let mut dirty = false;
+        if delivered.worktree_branch != branch {
+            run.worktree_branch = Some(delivered.worktree_branch.clone());
+            dirty = true;
+        }
+        if delivered.cleaned_up {
+            run.worktree_cleaned = true;
+            dirty = true;
+        }
+        if dirty {
+            run.updated_at = chrono::Utc::now().timestamp_millis();
+            let _ = index.update_workflow_run(&run);
+        }
+        if let Ok(Some(detail)) = index.get_workflow_run_detail(&run.id) {
+            let _ = app.emit("workflow-run-updated", &detail);
+        }
+        Ok(delivered)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn workflow_generate_commit_message(
+    state: State<'_, AppState>,
+    run_id: String,
+    locale: Option<String>,
+) -> Result<GeneratedCommitMessage, String> {
+    let index = state.index.clone();
+    let run = tokio::task::spawn_blocking(move || {
+        index
+            .get_workflow_run(&run_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到工作流运行记录".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let installed = resolve_installed_cli_sources(&state).await;
+    workflow_runner::ai_generate_commit_message(
+        state.chat_manager.clone(),
+        run.origin_workspace_path.clone(),
+        run.workspace_path.clone(),
+        run.worktree_branch.clone(),
+        run.worktree_base_branch.clone(),
+        run.goal.clone(),
+        locale.unwrap_or_else(|| "zh".to_string()),
+        installed,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn workflow_merge_worktree(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1516,6 +1610,8 @@ pub fn run() {
             cancel_workflow_run,
             delete_workflow_run,
             workflow_worktree_status,
+            workflow_deliver_worktree,
+            workflow_generate_commit_message,
             workflow_merge_worktree,
             workflow_cleanup_worktree,
             inspect_workspace_profile,

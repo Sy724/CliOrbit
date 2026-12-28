@@ -154,6 +154,10 @@ pub struct SessionSummary {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub workflow_run_id: Option<String>,
+    #[serde(default)]
+    pub is_worktree_session: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +246,8 @@ pub struct SessionQuery {
     pub search: Option<String>,
     pub pinned_only: Option<bool>,
     pub archived_only: Option<bool>,
+    #[serde(default)]
+    pub hide_workflow_sessions: Option<bool>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }

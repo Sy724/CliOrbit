@@ -219,6 +219,13 @@ export default function App() {
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [archivedCount, setArchivedCount] = useState(0);
   const [terminalsOnly, setTerminalsOnly] = useState(false);
+  const [hideWorkflowSessions, setHideWorkflowSessions] = useState(() => {
+    try {
+      return localStorage.getItem("cliorbit.hideWorkflowSessions") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [search, setSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -271,6 +278,13 @@ export default function App() {
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunSummary[]>([]);
   const [selectedWorkflowRunId, setSelectedWorkflowRunId] = useState<string | null>(null);
   const [selectedWorkflowDetail, setSelectedWorkflowDetail] = useState<WorkflowRunDetail | null>(null);
+  const [workflowsEverMounted, setWorkflowsEverMounted] = useState(false);
+  const [deletedWorkflowRunId, setDeletedWorkflowRunId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab === "workflows" && !workflowsEverMounted) {
+      setWorkflowsEverMounted(true);
+    }
+  }, [activeTab, workflowsEverMounted]);
   const [workflowStreamByStageRunId, setWorkflowStreamByStageRunId] = useState<Record<string, ActiveChatTurn>>({});
   const [editingWorkflowTemplate, setEditingWorkflowTemplate] = useState<WorkflowTemplate | null | undefined>(undefined);
   const [launchingWorkflowTemplate, setLaunchingWorkflowTemplate] = useState<WorkflowTemplate | null>(null);
@@ -2607,12 +2621,16 @@ export default function App() {
 
   const displayedSessions = useMemo(
     () =>
-      terminalsOnly
-        ? sessions.filter(
-            (s) => (terminalStatsBySession[s.id]?.total ?? 0) > 0
-          )
-        : sessions,
-    [terminalsOnly, sessions, terminalStatsBySession]
+      sessions.filter((s) => {
+        if (terminalsOnly && (terminalStatsBySession[s.id]?.total ?? 0) <= 0) {
+          return false;
+        }
+        if (hideWorkflowSessions && s.workflowRunId) {
+          return false;
+        }
+        return true;
+      }),
+    [terminalsOnly, hideWorkflowSessions, sessions, terminalStatsBySession]
   );
 
   const displayedDraftTurns = useMemo(() => {
@@ -2868,6 +2886,7 @@ export default function App() {
     async (runId: string) => {
       try {
         await api.deleteWorkflowRun(runId);
+        setDeletedWorkflowRunId(runId);
         if (selectedWorkflowRunId === runId) {
           setSelectedWorkflowRunId(null);
           setSelectedWorkflowDetail(null);
@@ -3021,6 +3040,7 @@ export default function App() {
             selectedWorkspace={selectedWorkspace}
             archivedOnly={archivedOnly}
             terminalsOnly={terminalsOnly}
+            hideWorkflowSessions={hideWorkflowSessions}
             terminalStatsBySession={terminalStatsBySession}
             completedNoticesById={completedNoticesById}
             totalTerminalSessions={totalTerminalSessions}
@@ -3040,6 +3060,17 @@ export default function App() {
             onRequestDelete={(session) => setDeleteTarget(session)}
             onExitArchived={() => setArchivedOnly(false)}
             onToggleTerminalsOnly={handleToggleTerminalsOnly}
+            onToggleHideWorkflowSessions={(val) => {
+              setHideWorkflowSessions(val);
+              try {
+                localStorage.setItem(
+                  "cliorbit.hideWorkflowSessions",
+                  val ? "1" : "0"
+                );
+              } catch {
+                // ignore
+              }
+            }}
             onOpenSessionTerminal={handleOpenSessionTerminal}
             onDismissTurn={handleDismissTurn}
             onExpandSidebar={() =>
@@ -3249,15 +3280,23 @@ export default function App() {
         </div>
       </div>
 
-      {activeTab === "workflows" && (
-        <Suspense
-          fallback={
-            <main className="flex flex-1 items-center justify-center bg-zinc-950 text-xs text-zinc-500">
-              {translate(settings.locale, "common.loading")}
-            </main>
+      {/* Keep workflows pane (and its embedded TerminalPanel PTYs) persistently mounted across tab switches */}
+      {workflowsEverMounted && (
+        <div
+          className={
+            activeTab === "workflows"
+              ? "flex h-full min-w-0 flex-1 overflow-hidden"
+              : "hidden"
           }
         >
-          <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+          <Suspense
+            fallback={
+              <main className="flex flex-1 items-center justify-center bg-zinc-950 text-xs text-zinc-500">
+                {translate(settings.locale, "common.loading")}
+              </main>
+            }
+          >
+            <div className="flex h-full min-w-0 flex-1 overflow-hidden">
             <CollapsiblePanel
               collapsed={settings.sessionListCollapsed}
               width={settings.sessionListWidth}
@@ -3341,6 +3380,24 @@ export default function App() {
               defaultTemplateId={workflowTemplates[0]?.id ?? null}
               sidebarCollapsed={settings.sidebarCollapsed}
               sessionListCollapsed={settings.sessionListCollapsed}
+              effectiveTheme={effectiveTheme}
+              drawerMaxWidth={drawerMaxWidth}
+              drawerWidth={settings.drawerWidth}
+              drawerPreviewWidth={settings.drawerPreviewWidth}
+              previewFontSize={settings.previewFontSize}
+              deletedRunId={deletedWorkflowRunId}
+              onChangeDrawerWidth={(w) =>
+                setSettings((prev) =>
+                  prev.drawerWidth === w ? prev : { ...prev, drawerWidth: w }
+                )
+              }
+              onChangeDrawerPreviewWidth={(w) =>
+                setSettings((prev) =>
+                  prev.drawerPreviewWidth === w
+                    ? prev
+                    : { ...prev, drawerPreviewWidth: w }
+                )
+              }
               onExpandSidebar={() =>
                 setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
               }
@@ -3379,10 +3436,21 @@ export default function App() {
               onOpenFile={handleOpenFileInDrawer}
               onLaunchSmartRun={(params) => void handleLaunchWorkflow(params)}
               onSaveRecommendationAsTemplate={handleSaveRecommendationAsTemplate}
+              onWorkspacesChanged={() => {
+                void loadMetadata(selectedSource, archivedOnly, false);
+                void loadSessions(
+                  selectedSource,
+                  selectedWorkspace,
+                  search,
+                  pinnedOnly,
+                  archivedOnly
+                );
+              }}
               onNotify={notify}
             />
           </div>
-        </Suspense>
+          </Suspense>
+        </div>
       )}
 
       {activeTab === "analytics" && (

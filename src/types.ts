@@ -97,6 +97,8 @@ export interface SessionSummary {
   fileSize: number;
   pinned: boolean;
   archived: boolean;
+  workflowRunId?: string | null;
+  isWorktreeSession?: boolean;
 }
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
@@ -181,6 +183,7 @@ export interface SessionQuery {
   search?: string | null;
   pinnedOnly?: boolean | null;
   archivedOnly?: boolean | null;
+  hideWorkflowSessions?: boolean | null;
   limit?: number;
   offset?: number;
 }
@@ -680,10 +683,32 @@ export interface WorktreeStatusReport {
   totalDeletions: number;
 }
 
+export type WorktreeMergeStrategy = "squash" | "merge_commit" | "rebase_ff";
+
+export type WorkflowDeliveryAction =
+  | "merge"
+  | "commit_only"
+  | "apply_uncommitted";
+
 export interface WorktreeMergeResult {
   mergedIntoBranch: string;
   worktreeBranch: string;
   committedChanges: boolean;
   cleanedUp: boolean;
   message: string;
+}
+
+export interface WorktreeDeliveryResult {
+  action: WorkflowDeliveryAction;
+  strategy: WorktreeMergeStrategy | null;
+  mergedIntoBranch: string | null;
+  worktreeBranch: string;
+  committedChanges: boolean;
+  cleanedUp: boolean;
+  message: string;
+}
+
+export interface GeneratedCommitMessage {
+  message: string;
+  source: "ai" | "heuristic";
 }

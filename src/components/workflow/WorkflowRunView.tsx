@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -17,6 +25,7 @@ import {
   GitFork,
   Loader2,
   PanelLeftOpen,
+  PanelRight,
   PauseCircle,
   Play,
   RotateCcw,
@@ -26,7 +35,6 @@ import {
   Terminal,
   Trash2,
   Wand2,
-  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -40,13 +48,14 @@ import {
 import { useI18n } from "../../i18n";
 import { pathBasename } from "../../utils/path";
 import { titlebarDragProps } from "../../windowDrag";
-import { ChangesTabView } from "../ChangesTabView";
 import {
   MarkdownRenderer,
   type FilePreviewTarget,
 } from "../MarkdownRenderer";
 import { SelectField } from "../SelectField";
 import { StreamingTurnCard } from "../StreamingTurnCard";
+import type { SessionTerminalStats } from "../TerminalPanel";
+import { WorkflowDeliveryModal } from "./WorkflowDeliveryModal";
 import {
   stripVerdictBlock,
   stripVerdictProtocolInstruction,
@@ -56,6 +65,7 @@ import type {
   ActiveChatTurn,
   GitStatusReport,
   HumanAction,
+  RightPanelMode,
   WorkflowCostTier,
   WorkflowRecommendation,
   WorkflowRun,
@@ -63,8 +73,49 @@ import type {
   WorkflowStage,
   WorkflowStageRun,
   WorkspaceStat,
+  WorkspaceTabItem,
+  WorkspaceTabKind,
   WorktreeStatusReport,
 } from "../../types";
+
+const TerminalPanel = lazy(() =>
+  import("../TerminalPanel").then((m) => ({ default: m.TerminalPanel }))
+);
+const WorkspaceTabDrawer = lazy(() =>
+  import("../WorkspaceTabDrawer").then((m) => ({
+    default: m.WorkspaceTabDrawer,
+  }))
+);
+
+function makeWorkflowTabItem(
+  kind: WorkspaceTabKind,
+  fileTarget?: FilePreviewTarget
+): WorkspaceTabItem {
+  const id = `wf-tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  if (kind === "file") {
+    return {
+      id,
+      kind: "file",
+      title: fileTarget?.path ? pathBasename(fileTarget.path) : "Files",
+      filePath: fileTarget?.path,
+      lineStart: fileTarget?.lineStart,
+      lineEnd: fileTarget?.lineEnd,
+    };
+  }
+  if (kind === "terminal") {
+    return {
+      id,
+      kind: "terminal",
+      title: "Terminal",
+      terminalId: `wf-term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+  }
+  return {
+    id,
+    kind,
+    title: kind === "changes" ? "Changes" : "New Tab",
+  };
+}
 
 interface WorkflowRunViewProps {
   detail: WorkflowRunDetail | null;
@@ -74,13 +125,21 @@ interface WorkflowRunViewProps {
   defaultTemplateId: string | null;
   sidebarCollapsed: boolean;
   sessionListCollapsed: boolean;
+  effectiveTheme: "dark" | "light";
+  drawerMaxWidth: number;
+  drawerWidth: number;
+  drawerPreviewWidth: number;
+  previewFontSize: number;
+  deletedRunId?: string | null;
+  onChangeDrawerWidth: (width: number) => void;
+  onChangeDrawerPreviewWidth: (width: number) => void;
   onExpandSidebar: () => void;
   onExpandSessionList: () => void;
   onHumanAction: (runId: string, action: HumanAction) => void;
   onCancelRun: (runId: string) => void;
   onRerun?: (run: WorkflowRun) => void;
   onOpenSession: (sessionId: string) => void;
-  onOpenFile: (target: FilePreviewTarget) => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
   onLaunchSmartRun: (params: {
     templateId: string;
     workspacePath: string;
@@ -92,6 +151,7 @@ interface WorkflowRunViewProps {
     useWorktree: boolean;
   }) => void;
   onSaveRecommendationAsTemplate: (rec: WorkflowRecommendation) => void;
+  onWorkspacesChanged?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -133,16 +193,6 @@ function pauseReasonText(
   }
 }
 
-function buildDefaultCommitMessage(goal: string): string {
-  const firstLine = goal
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find(Boolean);
-  if (!firstLine) return "chore: apply workflow changes";
-  const clipped = firstLine.length > 64 ? `${firstLine.slice(0, 64)}…` : firstLine;
-  return `feat: ${clipped}`;
-}
-
 export function WorkflowRunView({
   detail,
   streamByStageRunId,
@@ -151,15 +201,23 @@ export function WorkflowRunView({
   defaultTemplateId,
   sidebarCollapsed,
   sessionListCollapsed,
+  effectiveTheme,
+  drawerMaxWidth,
+  drawerWidth,
+  drawerPreviewWidth,
+  previewFontSize,
+  deletedRunId = null,
+  onChangeDrawerWidth,
+  onChangeDrawerPreviewWidth,
   onExpandSidebar,
   onExpandSessionList,
   onHumanAction,
   onCancelRun,
   onRerun,
   onOpenSession,
-  onOpenFile,
   onLaunchSmartRun,
   onSaveRecommendationAsTemplate,
+  onWorkspacesChanged,
   onNotify,
 }: WorkflowRunViewProps) {
   const { locale, t } = useI18n();
@@ -171,17 +229,56 @@ export function WorkflowRunView({
   const [humanNote, setHumanNote] = useState("");
   const [rejectTargetId, setRejectTargetId] = useState<string>("");
 
-  // In-place Git Changes drawer & post-completion smart commit
-  const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
+  // In-place unified WorkspaceTabDrawer (Files, Changes, Persistent Terminal)
+  const [drawerMode, setDrawerMode] = useState<RightPanelMode>("closed");
+  const [drawerMaximized, setDrawerMaximized] = useState(false);
+  const [drawerStateByRunId, setDrawerStateByRunId] = useState<
+    Record<string, { tabs: WorkspaceTabItem[]; activeTabId: string | null }>
+  >({});
+  const drawerStateByRunIdRef = useRef(drawerStateByRunId);
+  drawerStateByRunIdRef.current = drawerStateByRunId;
+  const [wfTerminalEverMounted, setWfTerminalEverMounted] = useState(false);
+  const [terminalStatsByRun, setTerminalStatsByRun] = useState<
+    Record<string, SessionTerminalStats>
+  >({});
+  const [closeTerminalRequest, setCloseTerminalRequest] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  const [renameTerminalRequest, setRenameTerminalRequest] = useState<{
+    id: string;
+    title: string;
+    seq: number;
+  } | null>(null);
   const [gitInfo, setGitInfo] = useState<GitStatusReport | null>(null);
   const [loadingGit, setLoadingGit] = useState(false);
-  const [commitMsg, setCommitMsg] = useState("");
-  const [committing, setCommitting] = useState(false);
+  const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const [wtStatus, setWtStatus] = useState<WorktreeStatusReport | null>(null);
-  const [wtCleanupAfter, setWtCleanupAfter] = useState(true);
-  const [wtMerging, setWtMerging] = useState(false);
   const [wtCleaning, setWtCleaning] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const prevStatusByRunRef = useRef<Record<string, string>>({});
+  const promptedRunIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (wfTerminalEverMounted) return;
+    const hasTerminalTab = Object.values(drawerStateByRunId).some((st) =>
+      st.tabs.some((tab) => tab.kind === "terminal")
+    );
+    if (hasTerminalTab) {
+      setWfTerminalEverMounted(true);
+    }
+  }, [drawerStateByRunId, wfTerminalEverMounted]);
+
+  useEffect(() => {
+    if (!deletedRunId) return;
+    const key = `wf:${deletedRunId}`;
+    setDrawerStateByRunId((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, [deletedRunId]);
 
   // Quick-Start Smart empty state
   const [quickWs, setQuickWs] = useState(
@@ -222,6 +319,232 @@ export function WorkflowRunView({
 
   const run = detail?.run ?? null;
   const stageRuns = detail?.stageRuns ?? [];
+  const effectiveWorkspace = run
+    ? run.worktreeCleaned
+      ? (run.originWorkspacePath ?? run.workspacePath)
+      : run.workspacePath
+    : null;
+  const wfTerminalSessionKey = run ? `wf:${run.id}` : "wf:none";
+  const wfTerminalSessionKeyRef = useRef(wfTerminalSessionKey);
+  wfTerminalSessionKeyRef.current = wfTerminalSessionKey;
+
+  const currentDrawerState = drawerStateByRunId[wfTerminalSessionKey];
+  const currentDrawerTabs = currentDrawerState?.tabs ?? [];
+  const currentActiveDrawerTabId = currentDrawerState?.activeTabId ?? null;
+  const currentActiveDrawerTab = useMemo(() => {
+    if (currentDrawerTabs.length === 0) return null;
+    if (!currentActiveDrawerTabId) return currentDrawerTabs[0];
+    return (
+      currentDrawerTabs.find((item) => item.id === currentActiveDrawerTabId) ??
+      currentDrawerTabs[0]
+    );
+  }, [currentDrawerTabs, currentActiveDrawerTabId]);
+
+  const activeTerminalStats: SessionTerminalStats = useMemo(
+    () =>
+      terminalStatsByRun[wfTerminalSessionKey] ?? {
+        total: 0,
+        running: 0,
+        tabs: [],
+      },
+    [terminalStatsByRun, wfTerminalSessionKey]
+  );
+
+  const effectiveDrawerMode: RightPanelMode = run ? drawerMode : "closed";
+
+  const handleToggleSummary = useCallback(() => {
+    setDrawerMode((mode) => (mode === "summary" ? "closed" : "summary"));
+  }, []);
+
+  const handleToggleTabs = useCallback(() => {
+    setDrawerMode((mode) => {
+      if (mode === "tabs") {
+        setDrawerMaximized(false);
+        return "closed";
+      }
+      const key = wfTerminalSessionKeyRef.current;
+      const existing = drawerStateByRunIdRef.current[key];
+      if (!existing || existing.tabs.length === 0) {
+        const fresh = makeWorkflowTabItem("new");
+        setDrawerStateByRunId((prev) => {
+          const cur = prev[key];
+          if (cur && cur.tabs.length > 0) return prev;
+          return { ...prev, [key]: { tabs: [fresh], activeTabId: fresh.id } };
+        });
+      }
+      return "tabs";
+    });
+  }, []);
+
+  const openOrFocusKindTab = useCallback((kind: WorkspaceTabKind) => {
+    const key = wfTerminalSessionKeyRef.current;
+    const existing = drawerStateByRunIdRef.current[key];
+    const hit = existing?.tabs.find((item) => item.kind === kind);
+    if (hit) {
+      setDrawerStateByRunId((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return { ...prev, [key]: { tabs: cur.tabs, activeTabId: hit.id } };
+      });
+    } else {
+      const fresh = makeWorkflowTabItem(kind);
+      setDrawerStateByRunId((prev) => {
+        const cur = prev[key] ?? { tabs: [], activeTabId: null };
+        const activeTab = cur.tabs.find((item) => item.id === cur.activeTabId);
+        if (activeTab?.kind === "new") {
+          return {
+            ...prev,
+            [key]: {
+              tabs: cur.tabs.map((item) =>
+                item.id === activeTab.id ? fresh : item
+              ),
+              activeTabId: fresh.id,
+            },
+          };
+        }
+        return {
+          ...prev,
+          [key]: { tabs: [...cur.tabs, fresh], activeTabId: fresh.id },
+        };
+      });
+    }
+    setDrawerMode("tabs");
+  }, []);
+
+  const handleOpenFileInWorkflowDrawer = useCallback(
+    (target: FilePreviewTarget) => {
+      const key = wfTerminalSessionKeyRef.current;
+      setDrawerStateByRunId((prev) => {
+        const cur = prev[key] ?? { tabs: [], activeTabId: null };
+        const existing = cur.tabs.find(
+          (item) => item.kind === "file" && item.filePath === target.path
+        );
+        if (existing) {
+          return {
+            ...prev,
+            [key]: {
+              tabs: cur.tabs.map((item) =>
+                item.id === existing.id
+                  ? {
+                      ...item,
+                      lineStart: target.lineStart,
+                      lineEnd: target.lineEnd,
+                    }
+                  : item
+              ),
+              activeTabId: existing.id,
+            },
+          };
+        }
+        const fresh = makeWorkflowTabItem("file", target);
+        const activeTab = cur.tabs.find((item) => item.id === cur.activeTabId);
+        if (activeTab?.kind === "new") {
+          return {
+            ...prev,
+            [key]: {
+              tabs: cur.tabs.map((item) =>
+                item.id === activeTab.id ? fresh : item
+              ),
+              activeTabId: fresh.id,
+            },
+          };
+        }
+        return {
+          ...prev,
+          [key]: { tabs: [...cur.tabs, fresh], activeTabId: fresh.id },
+        };
+      });
+      setDrawerMode("tabs");
+    },
+    []
+  );
+
+  const handleCreateDrawerTab = useCallback((kind: WorkspaceTabKind) => {
+    const key = wfTerminalSessionKeyRef.current;
+    const item = makeWorkflowTabItem(kind);
+    setDrawerStateByRunId((prev) => {
+      const cur = prev[key] ?? { tabs: [], activeTabId: null };
+      return {
+        ...prev,
+        [key]: { tabs: [...cur.tabs, item], activeTabId: item.id },
+      };
+    });
+    setDrawerMode("tabs");
+  }, []);
+
+  const handleSwitchDrawerTabKind = useCallback(
+    (tabId: string, kind: WorkspaceTabKind) => {
+      const key = wfTerminalSessionKeyRef.current;
+      const replacement = makeWorkflowTabItem(kind);
+      setDrawerStateByRunId((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [key]: {
+            tabs: cur.tabs.map((item) => (item.id === tabId ? replacement : item)),
+            activeTabId: replacement.id,
+          },
+        };
+      });
+      setDrawerMode("tabs");
+    },
+    []
+  );
+
+  const handleCloseDrawerTab = useCallback((tabId: string) => {
+    const key = wfTerminalSessionKeyRef.current;
+    const cur = drawerStateByRunIdRef.current[key];
+    if (!cur) return;
+    const idx = cur.tabs.findIndex((item) => item.id === tabId);
+    if (idx < 0) return;
+    const removed = cur.tabs[idx];
+    const nextTabs = cur.tabs.filter((item) => item.id !== tabId);
+    const nextActiveId =
+      cur.activeTabId !== tabId
+        ? cur.activeTabId
+        : (nextTabs[Math.max(0, idx - 1)]?.id ?? nextTabs[0]?.id ?? null);
+
+    if (removed.kind === "terminal" && removed.terminalId) {
+      setCloseTerminalRequest({ id: removed.terminalId, seq: Date.now() });
+    }
+    if (nextTabs.length === 0) {
+      setDrawerMode("closed");
+      setDrawerMaximized(false);
+    }
+    setDrawerStateByRunId((prev) => ({
+      ...prev,
+      [key]: { tabs: nextTabs, activeTabId: nextActiveId },
+    }));
+  }, []);
+
+  const handleUpdateFileTab = useCallback(
+    (tabId: string, target: FilePreviewTarget) => {
+      const key = wfTerminalSessionKeyRef.current;
+      setDrawerStateByRunId((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [key]: {
+            tabs: cur.tabs.map((item) =>
+              item.id === tabId
+                ? {
+                    ...item,
+                    title: pathBasename(target.path),
+                    filePath: target.path,
+                    lineStart: target.lineStart,
+                    lineEnd: target.lineEnd,
+                  }
+                : item
+            ),
+            activeTabId: tabId,
+          },
+        };
+      });
+    },
+    []
+  );
 
   const refreshGit = useCallback(async (ws: string | null) => {
     if (!ws) {
@@ -247,10 +570,10 @@ export function WorkflowRunView({
   }, [run?.status, run?.id]);
 
   useEffect(() => {
-    if (run && (gitDrawerOpen || run.status === "completed")) {
-      void refreshGit(run.workspacePath);
+    if (run && effectiveWorkspace && (effectiveDrawerMode !== "closed" || run.status === "completed")) {
+      void refreshGit(effectiveWorkspace);
     }
-  }, [run?.id, run?.status, run?.workspacePath, gitDrawerOpen, refreshGit]);
+  }, [run?.id, run?.status, effectiveWorkspace, effectiveDrawerMode, refreshGit]);
 
   const refreshWorktreeStatus = useCallback(async (runId: string | null) => {
     if (!runId) {
@@ -274,16 +597,39 @@ export function WorkflowRunView({
   }, [run?.id, run?.status, run?.worktreePath, run?.worktreeCleaned, refreshWorktreeStatus]);
 
   useEffect(() => {
-    if (run?.status === "completed" || (run?.worktreePath && !run.worktreeCleaned)) {
-      setCommitMsg(buildDefaultCommitMessage(run.goal));
+    if (!run) {
+      setSelectedStageId(null);
+      setSelectedAttemptId(null);
+      setDrawerMaximized(false);
+      setDeliveryModalOpen(false);
+      return;
     }
-  }, [run?.id, run?.status, run?.goal, run?.worktreePath, run?.worktreeCleaned]);
+    const prevStatus = prevStatusByRunRef.current[run.id];
+    prevStatusByRunRef.current[run.id] = run.status;
+
+    const hasWtChanges =
+      Boolean(run.worktreePath && !run.worktreeCleaned && wtStatus) &&
+      ((wtStatus?.uncommittedFiles ?? 0) > 0 || (wtStatus?.aheadCommits ?? 0) > 0);
+    const hasDirectChanges =
+      !run.worktreePath &&
+      Boolean(gitInfo?.isRepo) &&
+      (gitInfo?.files.length ?? 0) > 0;
+
+    if (
+      prevStatus === "running" &&
+      run.status === "completed" &&
+      (hasWtChanges || hasDirectChanges) &&
+      !promptedRunIdsRef.current.has(run.id)
+    ) {
+      promptedRunIdsRef.current.add(run.id);
+      setDeliveryModalOpen(true);
+    }
+  }, [run?.id, run?.status, run?.worktreePath, run?.worktreeCleaned, wtStatus, gitInfo]);
 
   useEffect(() => {
     if (!run) {
       setSelectedStageId(null);
       setSelectedAttemptId(null);
-      setGitDrawerOpen(false);
       return;
     }
     const cur =
@@ -356,41 +702,6 @@ export function WorkflowRunView({
     }
   };
 
-  const handleSmartCommit = async () => {
-    if (!run || !commitMsg.trim() || committing) return;
-    setCommitting(true);
-    try {
-      await api.gitCommit(run.workspacePath, commitMsg.trim(), true);
-      onNotify(t("wf.deliveryCommitted", { msg: commitMsg.trim() }));
-      await refreshGit(run.workspacePath);
-    } catch (err) {
-      onNotify(String(err));
-    } finally {
-      setCommitting(false);
-    }
-  };
-
-  const handleMergeWorktree = async () => {
-    if (!run || wtMerging) return;
-    setWtMerging(true);
-    try {
-      const res = await api.workflowMergeWorktree(
-        run.id,
-        commitMsg.trim() || buildDefaultCommitMessage(run.goal),
-        wtCleanupAfter
-      );
-      onNotify(res.message);
-      if (!res.cleanedUp) {
-        await refreshWorktreeStatus(run.id);
-      }
-      await refreshGit(run.workspacePath);
-    } catch (err) {
-      onNotify(String(err));
-    } finally {
-      setWtMerging(false);
-    }
-  };
-
   const handleCleanupWorktree = async () => {
     if (!run || wtCleaning) return;
     setWtCleaning(true);
@@ -398,6 +709,7 @@ export function WorkflowRunView({
       await api.workflowCleanupWorktree(run.id, true);
       onNotify(t("wf.worktreeCleanedToast"));
       setWtStatus(null);
+      onWorkspacesChanged?.();
     } catch (err) {
       onNotify(String(err));
     } finally {
@@ -405,37 +717,84 @@ export function WorkflowRunView({
     }
   };
 
-  // Smart Quick-Start empty state when no run is selected
-  if (!run) {
-    return (
-      <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
-        <header
-          {...titlebarDragProps}
-          className={`glass-chrome flex h-12 shrink-0 items-center justify-between pr-3 ${
-            needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
-          }`}
-        >
-          {expandButtons}
-        </header>
+  const liveStreamTurn = activeStageRun
+    ? streamByStageRunId[activeStageRun.id]
+    : undefined;
+  const displayStreamTurn = liveStreamTurn
+    ? {
+        ...liveStreamTurn,
+        prompt: stripVerdictProtocolInstruction(
+          liveStreamTurn.prompt || activeStageRun?.renderedPrompt || ""
+        ),
+        text:
+          activeStageRun?.kind === "agent"
+            ? stripVerdictBlock(
+                liveStreamTurn.text,
+                liveStreamTurn.status === "running"
+              )
+            : liveStreamTurn.text,
+      }
+    : undefined;
+  const cleanedOutput = activeStageRun
+    ? activeStageRun.kind === "agent"
+      ? stripVerdictBlock(activeStageRun.outputText)
+      : activeStageRun.outputText
+    : "";
+  const cleanedRenderedPrompt = activeStageRun
+    ? activeStageRun.kind === "agent"
+      ? stripVerdictProtocolInstruction(activeStageRun.renderedPrompt)
+      : activeStageRun.renderedPrompt
+    : "";
 
-        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
-          <div className="w-full max-w-2xl space-y-5">
-            <div className="text-center space-y-1.5">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-400">
-                <Sparkles className="h-5 w-5" />
+  const latestByStageId = new Map<string, WorkflowStageRun>();
+  const countByStageId = new Map<string, number>();
+  for (const sr of stageRuns) {
+    latestByStageId.set(sr.stageId, sr);
+    countByStageId.set(sr.stageId, (countByStageId.get(sr.stageId) ?? 0) + 1);
+  }
+
+  const rejectTargets = run
+    ? run.stages.slice(0, Math.min(run.stages.length, run.currentStageIndex + 1))
+    : [];
+
+  const recommendApprove = run?.pauseReason === "verdict_inferred_pass";
+  const recommendReject = run?.pauseReason === "verdict_inferred_reject";
+  const recommendRetry =
+    run?.pauseReason === "stage_execution_error" ||
+    run?.pauseReason === "command_failed";
+  const uncommittedCount = gitInfo?.files.length ?? 0;
+
+  return (
+    <div className="flex min-w-0 flex-1 overflow-hidden">
+      {!run ? (
+        <main className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+          <header
+            {...titlebarDragProps}
+            className={`glass-chrome flex h-12 shrink-0 items-center justify-between pr-3 ${
+              needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
+            }`}
+          >
+            {expandButtons}
+          </header>
+
+          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+            <div className="w-full max-w-2xl space-y-5">
+              <div className="text-center space-y-1.5">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-400">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <h1 className="text-base font-semibold tracking-tight text-zinc-100">
+                  {t("wf.quickStartTitle")}
+                </h1>
+                <p className="mx-auto max-w-md text-xs leading-relaxed text-zinc-400">
+                  {t("wf.quickStartSubtitle")}
+                </p>
               </div>
-              <h1 className="text-base font-semibold tracking-tight text-zinc-100">
-                {t("wf.quickStartTitle")}
-              </h1>
-              <p className="mx-auto max-w-md text-xs leading-relaxed text-zinc-400">
-                {t("wf.quickStartSubtitle")}
-              </p>
-            </div>
 
-            <div className="composer-card space-y-4 rounded-2xl border p-4">
-              <div className="flex items-center gap-2">
-                <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                <SelectField
+              <div className="composer-card space-y-4 rounded-2xl border p-4">
+                <div className="flex items-center gap-2">
+                  <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  <SelectField
                   value={quickWs}
                   onChange={(e) => setQuickWs(e.target.value)}
                 >
@@ -632,59 +991,7 @@ export function WorkflowRunView({
           </div>
         </div>
       </main>
-    );
-  }
-
-  const liveStreamTurn = activeStageRun
-    ? streamByStageRunId[activeStageRun.id]
-    : undefined;
-  const displayStreamTurn = liveStreamTurn
-    ? {
-        ...liveStreamTurn,
-        prompt: stripVerdictProtocolInstruction(
-          liveStreamTurn.prompt || activeStageRun?.renderedPrompt || ""
-        ),
-        text:
-          activeStageRun?.kind === "agent"
-            ? stripVerdictBlock(
-                liveStreamTurn.text,
-                liveStreamTurn.status === "running"
-              )
-            : liveStreamTurn.text,
-      }
-    : undefined;
-  const cleanedOutput = activeStageRun
-    ? activeStageRun.kind === "agent"
-      ? stripVerdictBlock(activeStageRun.outputText)
-      : activeStageRun.outputText
-    : "";
-  const cleanedRenderedPrompt = activeStageRun
-    ? activeStageRun.kind === "agent"
-      ? stripVerdictProtocolInstruction(activeStageRun.renderedPrompt)
-      : activeStageRun.renderedPrompt
-    : "";
-
-  const latestByStageId = new Map<string, WorkflowStageRun>();
-  const countByStageId = new Map<string, number>();
-  for (const sr of stageRuns) {
-    latestByStageId.set(sr.stageId, sr);
-    countByStageId.set(sr.stageId, (countByStageId.get(sr.stageId) ?? 0) + 1);
-  }
-
-  const rejectTargets = run.stages.slice(
-    0,
-    Math.min(run.stages.length, run.currentStageIndex + 1)
-  );
-
-  const recommendApprove = run.pauseReason === "verdict_inferred_pass";
-  const recommendReject = run.pauseReason === "verdict_inferred_reject";
-  const recommendRetry =
-    run.pauseReason === "stage_execution_error" ||
-    run.pauseReason === "command_failed";
-  const uncommittedCount = gitInfo?.files.length ?? 0;
-
-  return (
-    <div className="flex min-w-0 flex-1 overflow-hidden">
+      ) : !(effectiveDrawerMode === "tabs" && drawerMaximized) ? (
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-zinc-950">
         {/* Top Liquid Glass header matching ConversationView */}
         <header
@@ -785,9 +1092,20 @@ export function WorkflowRunView({
             <Tooltip content={t("wf.openGitDrawer")}>
               <button
                 type="button"
-                onClick={() => setGitDrawerOpen((v) => !v)}
+                onClick={() => {
+                  if (
+                    effectiveDrawerMode === "tabs" &&
+                    currentActiveDrawerTab?.kind === "changes"
+                  ) {
+                    setDrawerMode("closed");
+                    setDrawerMaximized(false);
+                  } else {
+                    openOrFocusKindTab("changes");
+                  }
+                }}
                 className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition ${
-                  gitDrawerOpen
+                  effectiveDrawerMode === "tabs" &&
+                  currentActiveDrawerTab?.kind === "changes"
                     ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
                     : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
                 }`}
@@ -799,6 +1117,51 @@ export function WorkflowRunView({
                     {uncommittedCount}
                   </span>
                 )}
+              </button>
+            </Tooltip>
+            <Tooltip content={t("panel.tabTerminal")}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    effectiveDrawerMode === "tabs" &&
+                    currentActiveDrawerTab?.kind === "terminal"
+                  ) {
+                    setDrawerMode("closed");
+                    setDrawerMaximized(false);
+                  } else {
+                    openOrFocusKindTab("terminal");
+                  }
+                }}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs transition ${
+                  effectiveDrawerMode === "tabs" &&
+                  currentActiveDrawerTab?.kind === "terminal"
+                    ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
+                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                {activeTerminalStats.total > 0 && (
+                  <span className="text-micro font-semibold">
+                    {activeTerminalStats.total}
+                  </span>
+                )}
+                {activeTerminalStats.running > 0 && (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                )}
+              </button>
+            </Tooltip>
+            <Tooltip content={t("panel.tabsTooltip")}>
+              <button
+                type="button"
+                onClick={handleToggleTabs}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                  effectiveDrawerMode === "tabs"
+                    ? "border-zinc-700/90 bg-zinc-800/90 text-zinc-100"
+                    : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                }`}
+              >
+                <PanelRight className="h-3.5 w-3.5" />
               </button>
             </Tooltip>
             {run.status === "running" && (
@@ -995,7 +1358,7 @@ export function WorkflowRunView({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setGitDrawerOpen(true)}
+                      onClick={() => openOrFocusKindTab("changes")}
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
                     >
                       <GitBranch className="h-3 w-3" />
@@ -1040,39 +1403,17 @@ export function WorkflowRunView({
                     {t("wf.worktreeNoChanges")}
                   </p>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={commitMsg}
-                      onChange={(e) => setCommitMsg(e.target.value)}
-                      placeholder={t("wf.deliveryCommitPlaceholder")}
-                      className="h-8 min-w-[220px] flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 text-xs text-zinc-100 outline-none focus:border-cyan-500/60"
-                    />
-                    <label className="flex cursor-pointer items-center gap-1.5 text-micro text-zinc-300">
-                      <input
-                        type="checkbox"
-                        className="accent-cyan-500"
-                        checked={wtCleanupAfter}
-                        onChange={(e) => setWtCleanupAfter(e.target.checked)}
-                      />
-                      <span>{t("wf.worktreeCleanupAfter")}</span>
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-micro text-zinc-400">
+                      {t("wf.deliveryActionMergeDesc")}
+                    </span>
                     <button
                       type="button"
-                      disabled={wtStatus.mainDirty || wtMerging}
-                      onClick={() => void handleMergeWorktree()}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-medium text-white transition hover:bg-cyan-500 disabled:opacity-40"
+                      onClick={() => setDeliveryModalOpen(true)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 text-xs font-medium text-white transition hover:bg-cyan-500"
                     >
-                      {wtMerging ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <GitFork className="h-3.5 w-3.5" />
-                      )}
-                      {wtMerging
-                        ? t("wf.worktreeMerging")
-                        : t("wf.worktreeMergeBtn", {
-                            branch: wtStatus.mainCurrentBranch,
-                          })}
+                      <GitFork className="h-3.5 w-3.5" />
+                      {t("wf.deliveryOpenBtn")}
                     </button>
                   </div>
                 )}
@@ -1084,53 +1425,37 @@ export function WorkflowRunView({
             run.status === "completed" &&
             gitInfo?.isRepo &&
             gitInfo.files.length > 0 && (
-              <div className="msg-card space-y-3 rounded-xl border border-emerald-500/35 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    <span className="text-xs font-semibold text-zinc-100">
-                      {t("wf.deliveryTitle")}
-                    </span>
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-300">
-                      {t("wf.deliveryFilesChanged", {
-                        count: gitInfo.files.length,
-                      })}
-                    </span>
-                    <span className="font-mono text-micro text-zinc-400">
-                      +{gitInfo.totalAdditions} / -{gitInfo.totalDeletions}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setGitDrawerOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 py-1 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    <GitBranch className="h-3 w-3" />
-                    {t("wf.deliveryViewDiff")}
-                  </button>
+              <div className="msg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/35 p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <span className="text-xs font-semibold text-zinc-100">
+                    {t("wf.deliveryTitle")}
+                  </span>
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-300">
+                    {t("wf.deliveryFilesChanged", {
+                      count: gitInfo.files.length,
+                    })}
+                  </span>
+                  <span className="font-mono text-micro text-zinc-400">
+                    +{gitInfo.totalAdditions} / -{gitInfo.totalDeletions}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={commitMsg}
-                    onChange={(e) => setCommitMsg(e.target.value)}
-                    placeholder={t("wf.deliveryCommitPlaceholder")}
-                    className="h-8 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
-                  />
                   <button
                     type="button"
-                    disabled={!commitMsg.trim() || committing}
-                    onClick={() => void handleSmartCommit()}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                    onClick={() => openOrFocusKindTab("changes")}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
                   >
-                    {committing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <GitCommitHorizontal className="h-3.5 w-3.5" />
-                    )}
-                    {committing
-                      ? t("wf.deliveryCommitting")
-                      : t("wf.deliveryCommitBtn")}
+                    <GitBranch className="h-3.5 w-3.5" />
+                    {t("wf.deliveryViewDiff")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryModalOpen(true)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-medium text-white transition hover:bg-emerald-500"
+                  >
+                    <GitCommitHorizontal className="h-3.5 w-3.5" />
+                    {t("wf.deliveryOpenBtn")}
                   </button>
                 </div>
               </div>
@@ -1331,7 +1656,10 @@ export function WorkflowRunView({
               {t("wf.noStageOutput")}
             </div>
           ) : activeStageRun.status === "running" && displayStreamTurn ? (
-            <StreamingTurnCard turn={displayStreamTurn} onOpenFile={onOpenFile} />
+            <StreamingTurnCard
+              turn={displayStreamTurn}
+              onOpenFile={handleOpenFileInWorkflowDrawer}
+            />
           ) : (
             <div className="space-y-3">
               {/* Stage run meta bar */}
@@ -1453,8 +1781,8 @@ export function WorkflowRunView({
                   <div className="msg-card rounded-xl border px-5 py-4">
                     <MarkdownRenderer
                       content={cleanedOutput}
-                      workspacePath={run.workspacePath}
-                      onOpenFile={onOpenFile}
+                      workspacePath={effectiveWorkspace ?? run.workspacePath}
+                      onOpenFile={handleOpenFileInWorkflowDrawer}
                     />
                   </div>
                 )
@@ -1493,36 +1821,109 @@ export function WorkflowRunView({
           </div>
         </div>
       </main>
+      ) : null}
 
-      {/* In-place Liquid Glass Git Changes Drawer */}
-      {gitDrawerOpen && (
-        <aside className="drawer-pane flex w-[420px] shrink-0 flex-col border-l border-zinc-800/80">
-          <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-              <GitBranch className="h-3.5 w-3.5 text-indigo-400" />
-              <span>{t("wf.openGitDrawer")}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setGitDrawerOpen(false)}
-              className="btn-icon-ghost p-1"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <ChangesTabView
-              workspacePath={run.workspacePath}
-              inferredProjectRoot={run.workspacePath}
-              gitInfo={gitInfo}
-              loadingGit={loadingGit}
-              turns={[]}
-              onRefreshGit={() => void refreshGit(run.workspacePath)}
-              onOpenFile={onOpenFile}
-              onNotify={onNotify}
-            />
-          </div>
-        </aside>
+      {/* Unified WorkspaceTabDrawer (Files, Changes, Persistent Terminal) matching Session Mode */}
+      {(effectiveDrawerMode !== "closed" || wfTerminalEverMounted) && (
+        <Suspense fallback={null}>
+          <WorkspaceTabDrawer
+            mode={effectiveDrawerMode}
+            maximized={drawerMaximized}
+            tabs={currentDrawerTabs}
+            activeTabId={currentActiveDrawerTabId}
+            workspacePath={effectiveWorkspace}
+            inferredProjectRoot={effectiveWorkspace}
+            gitInfo={gitInfo}
+            loadingGit={loadingGit}
+            touchedFiles={[]}
+            turns={[]}
+            terminalStats={activeTerminalStats}
+            maxWidth={drawerMaxWidth}
+            drawerWidth={drawerWidth}
+            drawerPreviewWidth={drawerPreviewWidth}
+            previewFontSize={previewFontSize}
+            terminalHost={
+              wfTerminalEverMounted ? (
+                <Suspense fallback={null}>
+                  <TerminalPanel
+                    embedded
+                    sessionKey={wfTerminalSessionKey}
+                    open={
+                      effectiveDrawerMode === "tabs" &&
+                      currentActiveDrawerTab?.kind === "terminal"
+                    }
+                    activeTerminalId={
+                      currentActiveDrawerTab?.terminalId ?? null
+                    }
+                    workspacePath={effectiveWorkspace}
+                    effectiveTheme={effectiveTheme}
+                    deletedSessionId={deletedRunId ? `wf:${deletedRunId}` : null}
+                    migratedSession={null}
+                    closeTerminalRequest={closeTerminalRequest}
+                    renameTerminalRequest={renameTerminalRequest}
+                    onStatsChange={setTerminalStatsByRun}
+                    onNotify={onNotify}
+                  />
+                </Suspense>
+              ) : null
+            }
+            onToggleSummary={handleToggleSummary}
+            onToggleTabs={handleToggleTabs}
+            onToggleMaximize={() => setDrawerMaximized((v) => !v)}
+            onSelectTab={(tabId) => {
+              const key = wfTerminalSessionKeyRef.current;
+              setDrawerStateByRunId((prev) => {
+                const cur = prev[key];
+                if (!cur) return prev;
+                return {
+                  ...prev,
+                  [key]: { tabs: cur.tabs, activeTabId: tabId },
+                };
+              });
+            }}
+            onCloseTab={handleCloseDrawerTab}
+            onCreateTab={handleCreateDrawerTab}
+            onSwitchTabKind={handleSwitchDrawerTabKind}
+            onOpenChangesTab={() => openOrFocusKindTab("changes")}
+            onOpenNewFileTab={handleOpenFileInWorkflowDrawer}
+            onUpdateFileTab={handleUpdateFileTab}
+            onRenameTerminalTab={(terminalId, title) =>
+              setRenameTerminalRequest({
+                id: terminalId,
+                title,
+                seq: Date.now(),
+              })
+            }
+            onRefreshGit={() =>
+              effectiveWorkspace && void refreshGit(effectiveWorkspace)
+            }
+            onChangeDrawerWidth={onChangeDrawerWidth}
+            onChangeDrawerPreviewWidth={onChangeDrawerPreviewWidth}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+      {run && deliveryModalOpen && (
+        <WorkflowDeliveryModal
+          run={run}
+          wtStatus={wtStatus}
+          gitInfo={gitInfo}
+          onViewDiff={() => openOrFocusKindTab("changes")}
+          onDelivered={(msg, cleanedUp) => {
+            setDeliveryModalOpen(false);
+            onNotify(msg);
+            if (cleanedUp) {
+              setWtStatus(null);
+            } else if (run.worktreePath && !run.worktreeCleaned) {
+              void refreshWorktreeStatus(run.id);
+            }
+            if (effectiveWorkspace) {
+              void refreshGit(effectiveWorkspace);
+            }
+            onWorkspacesChanged?.();
+          }}
+          onClose={() => setDeliveryModalOpen(false)}
+        />
       )}
     </div>
   );

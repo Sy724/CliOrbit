@@ -318,6 +318,8 @@ mod tests {
                 file_size: 0,
                 pinned: false,
                 archived: false,
+                workflow_run_id: None,
+                is_worktree_session: false,
             },
             messages: vec![
                 SessionMessage {
@@ -389,6 +391,8 @@ mod tests {
                 file_size: 0,
                 pinned: false,
                 archived: false,
+                workflow_run_id: None,
+                is_worktree_session: false,
             },
             messages: vec![SessionMessage {
                 id: "a1".into(),

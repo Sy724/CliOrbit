@@ -9,6 +9,7 @@ import type {
   DirEntryItem,
   ExecutionMode,
   FilePreview,
+  GeneratedCommitMessage,
   GitScopeFilesReport,
   GitStatusReport,
   HandoffDraft,
@@ -24,6 +25,7 @@ import type {
   TokenStatsReport,
   UpdateCheckResult,
   WorkflowCostTier,
+  WorkflowDeliveryAction,
   WorkflowRecommendation,
   WorkflowRun,
   WorkflowRunDetail,
@@ -32,7 +34,9 @@ import type {
   WorkflowTemplate,
   WorkspaceProfile,
   WorkspaceStat,
+  WorktreeDeliveryResult,
   WorktreeMergeResult,
+  WorktreeMergeStrategy,
   WorktreeStatusReport,
 } from "./types";
 
@@ -230,6 +234,27 @@ export const api = {
       runId,
       commitMessage,
       cleanupAfter,
+    }),
+  workflowDeliverWorktree: (params: {
+    runId: string;
+    action: WorkflowDeliveryAction;
+    strategy?: WorktreeMergeStrategy | null;
+    commitMessage: string;
+    newBranchName?: string | null;
+    cleanupAfter: boolean;
+  }) =>
+    invoke<WorktreeDeliveryResult>("workflow_deliver_worktree", {
+      runId: params.runId,
+      action: params.action,
+      strategy: params.strategy ?? null,
+      commitMessage: params.commitMessage,
+      newBranchName: params.newBranchName ?? null,
+      cleanupAfter: params.cleanupAfter,
+    }),
+  workflowGenerateCommitMessage: (runId: string, locale: "zh" | "en" = "zh") =>
+    invoke<GeneratedCommitMessage>("workflow_generate_commit_message", {
+      runId,
+      locale,
     }),
   workflowCleanupWorktree: (runId: string, deleteBranch = true) =>
     invoke<boolean>("workflow_cleanup_worktree", { runId, deleteBranch }),

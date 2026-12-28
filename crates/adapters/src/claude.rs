@@ -292,6 +292,8 @@ impl ClaudeAdapter {
             file_size,
             pinned: false,
             archived: false,
+            workflow_run_id: None,
+            is_worktree_session: false,
         };
 
         let searchable_text = searchable_chunks.join("\n");

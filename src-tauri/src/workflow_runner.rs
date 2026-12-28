@@ -150,6 +150,10 @@ impl WorkflowManager {
 
         let (effective_ws, origin_ws, wt_path, wt_branch, wt_base) = if use_worktree {
             let created = git::create_workflow_worktree(&ws, &short_id)?;
+            let _ = index.upsert_workspace_alias(&created.effective_workspace, &ws, Some(&run_id));
+            if created.worktree_root != created.effective_workspace {
+                let _ = index.upsert_workspace_alias(&created.worktree_root, &ws, Some(&run_id));
+            }
             (
                 created.effective_workspace,
                 Some(ws.clone()),
@@ -608,6 +612,181 @@ pub async fn ai_generate_workflow_plan(
                 fb.rationale
             );
             Ok(fb)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedCommitMessage {
+    pub message: String,
+    /// "ai" | "heuristic"
+    pub source: String,
+}
+
+fn clean_generated_commit_message(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if let Some(rest) = s.strip_prefix("```") {
+        let rest = rest
+            .strip_prefix("text")
+            .or_else(|| rest.strip_prefix("gitcommit"))
+            .or_else(|| rest.strip_prefix("markdown"))
+            .unwrap_or(rest);
+        s = rest.trim_start().to_string();
+        if let Some(stripped) = s.strip_suffix("```") {
+            s = stripped.trim_end().to_string();
+        }
+    }
+    let s = s.trim().trim_matches('"').trim_matches('`').trim();
+    // Collapse excessive blank lines
+    let mut out: Vec<&str> = Vec::new();
+    let mut prev_blank = false;
+    for line in s.lines() {
+        let trimmed_end = line.trim_end();
+        let is_blank = trimmed_end.trim().is_empty();
+        if is_blank && prev_blank {
+            continue;
+        }
+        out.push(trimmed_end);
+        prev_blank = is_blank;
+    }
+    out.join("\n").trim().to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_generate_commit_message(
+    chat_manager: Arc<ChatManager>,
+    origin_workspace: Option<String>,
+    target_workspace: String,
+    branch: Option<String>,
+    base_branch: Option<String>,
+    goal: String,
+    locale: String,
+    installed_clis: Vec<CliSource>,
+) -> Result<GeneratedCommitMessage, String> {
+    let origin_c = origin_workspace.clone();
+    let target_c = target_workspace.clone();
+    let branch_c = branch.clone();
+    let base_c = base_branch.clone();
+    let ctx = tokio::task::spawn_blocking(move || {
+        git::collect_delivery_diff_context(
+            origin_c.as_deref(),
+            &target_c,
+            branch_c.as_deref(),
+            base_c.as_deref(),
+            10_000,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let heuristic =
+        git::build_heuristic_commit_message(&goal, &ctx.status_short, &ctx.diff_stat, &locale);
+    if !ctx.has_changes || installed_clis.is_empty() {
+        return Ok(GeneratedCommitMessage {
+            message: heuristic,
+            source: "heuristic".to_string(),
+        });
+    }
+
+    let source = pick_cli_for_role(
+        &[CliSource::Claude, CliSource::Codex, CliSource::Agy],
+        &installed_clis,
+    );
+
+    let lang_rule = if locale.eq_ignore_ascii_case("en") {
+        "Write the subject and optional body bullets in concise English."
+    } else {
+        "类型前缀（feat/fix/refactor/docs/test/chore）保持英文，标题描述与可选要点正文使用简洁的中文。"
+    };
+
+    let commit_log_section = if ctx.commit_log.is_empty() {
+        String::new()
+    } else {
+        format!("\n### 分支已有提交记录\n{}\n", ctx.commit_log)
+    };
+    let diff_stat_section = if ctx.diff_stat.is_empty() {
+        String::new()
+    } else {
+        format!("\n### Diff Stat\n{}\n", ctx.diff_stat)
+    };
+    let status_section = if ctx.status_short.is_empty() {
+        String::new()
+    } else {
+        format!("\n### Git Status\n{}\n", ctx.status_short)
+    };
+
+    let prompt = format!(
+        "你是资深软件工程师。请**严格依据下面的真实 Git Diff 与文件变更统计**生成一条精准的 Conventional Commit Message。\n\
+要求：\n\
+1. 只输出 Commit Message 本身，不要任何解释、前后缀、引号或 Markdown 代码围栏。\n\
+2. 第一行格式：`<type>(<scope>): <subject>`（scope 可选，标题尽量不超过 72 字符，末尾不加句号）。\n\
+3. 若改动涉及多个模块，可在空一行后附 2~4 条简洁的 `- ` 要点；单点小改只需一行标题。\n\
+4. {lang_rule}\n\
+5. 原始任务目标仅作背景参考，**严禁虚构 Diff 中不存在的改动**。\n\
+6. 严禁调用任何工具或读写文件，仅基于下方内容直接生成。\n\
+{status_section}{diff_stat_section}{commit_log_section}\n### 真实 Diff 片段\n```diff\n{}\n```\n\n### 任务目标（仅供参考）\n{}",
+        ctx.diff_snippet,
+        goal.trim()
+    );
+
+    let run_id = format!("wf-commit-{}", uuid_short());
+    let req = ChatRequest {
+        run_id: run_id.clone(),
+        source,
+        native_session_id: None,
+        workspace_path: if Path::new(&target_workspace).is_dir() {
+            Some(target_workspace)
+        } else {
+            None
+        },
+        model: None,
+        execution_mode: ExecutionMode::Plan,
+        reasoning_effort: ReasoningEffort::Low,
+        fork_session: false,
+        max_turns: Some(1),
+        prompt,
+    };
+
+    let text_buf = Arc::new(Mutex::new(String::new()));
+    let text_cb = text_buf.clone();
+    let run_fut = chat_manager.run_turn(req, move |ev| match ev {
+        ChatStreamEvent::TextDelta { text, .. } => {
+            if let Ok(mut g) = text_cb.lock() {
+                g.push_str(&text);
+            }
+        }
+        ChatStreamEvent::TextReplace { text, .. } => {
+            if let Ok(mut g) = text_cb.lock() {
+                *g = text;
+            }
+        }
+        _ => {}
+    });
+
+    let res = tokio::time::timeout(Duration::from_secs(30), run_fut).await;
+    let raw = text_buf.lock().map(|g| g.clone()).unwrap_or_default();
+    match res {
+        Ok(Ok(_)) => {
+            let cleaned = clean_generated_commit_message(&raw);
+            if !cleaned.is_empty() && cleaned.len() <= 800 {
+                Ok(GeneratedCommitMessage {
+                    message: cleaned,
+                    source: "ai".to_string(),
+                })
+            } else {
+                Ok(GeneratedCommitMessage {
+                    message: heuristic,
+                    source: "heuristic".to_string(),
+                })
+            }
+        }
+        _ => {
+            let _ = chat_manager.cancel(&run_id);
+            Ok(GeneratedCommitMessage {
+                message: heuristic,
+                source: "heuristic".to_string(),
+            })
         }
     }
 }

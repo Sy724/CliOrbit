@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   CheckCircle2,
+  GitFork,
   Loader2,
   MessageSquare,
   PanelLeftClose,
@@ -15,6 +16,7 @@ import {
   SquarePen,
   Terminal,
   Trash2,
+  Workflow,
   X,
 } from "lucide-react";
 import {
@@ -51,6 +53,7 @@ interface SessionListProps {
   selectedWorkspace: string | null;
   archivedOnly: boolean;
   terminalsOnly: boolean;
+  hideWorkflowSessions: boolean;
   terminalStatsBySession: Record<string, SessionTerminalStats>;
   completedNoticesById: Record<string, CompletedSessionNotice>;
   totalTerminalSessions: number;
@@ -66,6 +69,7 @@ interface SessionListProps {
   onRequestDelete: (session: SessionSummary) => void;
   onExitArchived: () => void;
   onToggleTerminalsOnly: (val: boolean) => void;
+  onToggleHideWorkflowSessions: (val: boolean) => void;
   onOpenSessionTerminal: (sessionKey: string) => void;
   onDismissTurn: (turnKey: string) => void;
   onExpandSidebar: () => void;
@@ -84,6 +88,7 @@ export function SessionList({
   selectedWorkspace,
   archivedOnly,
   terminalsOnly,
+  hideWorkflowSessions,
   terminalStatsBySession,
   completedNoticesById,
   totalTerminalSessions,
@@ -99,6 +104,7 @@ export function SessionList({
   onRequestDelete,
   onExitArchived,
   onToggleTerminalsOnly,
+  onToggleHideWorkflowSessions,
   onOpenSessionTerminal,
   onDismissTurn,
   onExpandSidebar,
@@ -279,6 +285,19 @@ export function SessionList({
             </button>
           </Tooltip>
         )}
+        <Tooltip content={t("sessionList.hideWorkflowTooltip")}>
+          <button
+            type="button"
+            onClick={() => onToggleHideWorkflowSessions(!hideWorkflowSessions)}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+              hideWorkflowSessions
+                ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-300"
+                : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            }`}
+          >
+            <Workflow className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
         <Tooltip content={quickNewTitle}>
           <button
             type="button"
@@ -511,6 +530,20 @@ export function SessionList({
                       <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-micro font-medium text-rose-400">
                         <AlertCircle className="h-2.5 w-2.5" />
                         {t("sessionList.statusError")}
+                      </span>
+                    ) : null}
+                    {session.isWorktreeSession ? (
+                      <span
+                        title={session.gitBranch || t("sessionList.worktreeBadge")}
+                        className="inline-flex items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 text-micro font-medium text-cyan-300"
+                      >
+                        <GitFork className="h-2.5 w-2.5" />
+                        {t("sessionList.worktreeBadge")}
+                      </span>
+                    ) : session.workflowRunId ? (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-micro font-medium text-indigo-300">
+                        <Workflow className="h-2.5 w-2.5" />
+                        {t("sessionList.workflowBadge")}
                       </span>
                     ) : null}
                     {renderTerminalBadge(

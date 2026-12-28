@@ -199,6 +199,16 @@ impl SessionIndex {
             );
 
             CREATE INDEX IF NOT EXISTS idx_workflow_stage_runs_run ON workflow_stage_runs(run_id, started_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_workflow_stage_runs_session ON workflow_stage_runs(session_id);
+
+            CREATE TABLE IF NOT EXISTS workspace_aliases (
+                alias_path TEXT PRIMARY KEY,
+                canonical_path TEXT NOT NULL,
+                run_id TEXT,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workspace_aliases_canonical ON workspace_aliases(canonical_path);
             ",
         )?;
 
@@ -234,6 +244,37 @@ impl SessionIndex {
         let _ = conn.execute(
             "ALTER TABLE workflow_runs ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0",
             [],
+        );
+
+        // Idempotently backfill workspace_aliases from historical worktree workflow runs
+        let backfill_now = chrono::Utc::now().timestamp_millis();
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO workspace_aliases (alias_path, canonical_path, run_id, created_at)
+             SELECT RTRIM(RTRIM(workspace_path, '/'), '\\'),
+                    RTRIM(RTRIM(origin_workspace_path, '/'), '\\'),
+                    id,
+                    COALESCE(created_at, ?1)
+             FROM workflow_runs
+             WHERE origin_workspace_path IS NOT NULL
+               AND origin_workspace_path != ''
+               AND workspace_path IS NOT NULL
+               AND workspace_path != ''
+               AND RTRIM(RTRIM(workspace_path, '/'), '\\') != RTRIM(RTRIM(origin_workspace_path, '/'), '\\')",
+            params![backfill_now],
+        );
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO workspace_aliases (alias_path, canonical_path, run_id, created_at)
+             SELECT RTRIM(RTRIM(worktree_path, '/'), '\\'),
+                    RTRIM(RTRIM(origin_workspace_path, '/'), '\\'),
+                    id,
+                    COALESCE(created_at, ?1)
+             FROM workflow_runs
+             WHERE origin_workspace_path IS NOT NULL
+               AND origin_workspace_path != ''
+               AND worktree_path IS NOT NULL
+               AND worktree_path != ''
+               AND RTRIM(RTRIM(worktree_path, '/'), '\\') != RTRIM(RTRIM(origin_workspace_path, '/'), '\\')",
+            params![backfill_now],
         );
 
         // Seed built-in workflow templates without overwriting user customizations
@@ -982,9 +1023,19 @@ impl SessionIndex {
 
         if let Some(ref ws) = query.workspace_path {
             if !ws.is_empty() {
-                bind_values.push(rusqlite::types::Value::Text(ws.clone()));
-                conditions.push(format!("s.workspace_path = ?{}", bind_values.len()));
+                bind_values.push(rusqlite::types::Value::Text(normalize_alias_path(ws)));
+                conditions.push(format!(
+                    "RTRIM(RTRIM(COALESCE(wa.canonical_path, s.workspace_path), '/'), '\\') = ?{}",
+                    bind_values.len()
+                ));
             }
+        }
+
+        if query.hide_workflow_sessions == Some(true) {
+            conditions.push(
+                "NOT EXISTS (SELECT 1 FROM workflow_stage_runs wsr WHERE wsr.session_id = s.id)"
+                    .to_string(),
+            );
         }
 
         if query.pinned_only == Some(true) {
@@ -1017,7 +1068,8 @@ impl SessionIndex {
                          OR s.title LIKE ?{like_idx} ESCAPE '\\' \
                          OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
                          OR COALESCE(t.searchable_body, '') LIKE ?{like_idx} ESCAPE '\\' \
-                         OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
+                         OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\' \
+                         OR COALESCE(wa.canonical_path, '') LIKE ?{like_idx} ESCAPE '\\')"
                     ));
                 } else {
                     conditions.push(format!(
@@ -1033,7 +1085,8 @@ impl SessionIndex {
                     "(s.title LIKE ?{like_idx} ESCAPE '\\' \
                      OR s.searchable_body LIKE ?{like_idx} ESCAPE '\\' \
                      OR COALESCE(t.searchable_body, '') LIKE ?{like_idx} ESCAPE '\\' \
-                     OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\')"
+                     OR COALESCE(s.workspace_path, '') LIKE ?{like_idx} ESCAPE '\\' \
+                     OR COALESCE(wa.canonical_path, '') LIKE ?{like_idx} ESCAPE '\\')"
                 ));
             }
         }
@@ -1086,12 +1139,15 @@ impl SessionIndex {
                 END,
                 s.file_path, s.file_mtime, s.file_size,
                 CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
-                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
+                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived,
+                wa.canonical_path,
+                COALESCE((SELECT wsr.run_id FROM workflow_stage_runs wsr WHERE wsr.session_id = s.id LIMIT 1), wa.run_id)
             FROM sessions s
             LEFT JOIN session_pins p ON p.session_id = s.id
             LEFT JOIN session_archives a ON a.session_id = s.id
             LEFT JOIN session_continuations c ON c.origin_session_id = s.id
             LEFT JOIN sessions t ON t.id = c.target_session_id
+            LEFT JOIN workspace_aliases wa ON wa.alias_path = RTRIM(RTRIM(s.workspace_path, '/'), '\\')
             {where_clause}
             {order_clause}
             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
@@ -1139,12 +1195,15 @@ impl SessionIndex {
                 END,
                 s.file_path, s.file_mtime, s.file_size,
                 CASE WHEN p.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned,
-                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived
+                CASE WHEN a.session_id IS NOT NULL THEN 1 ELSE 0 END AS is_archived,
+                wa.canonical_path,
+                COALESCE((SELECT wsr.run_id FROM workflow_stage_runs wsr WHERE wsr.session_id = s.id LIMIT 1), wa.run_id)
             FROM sessions s
             LEFT JOIN session_pins p ON p.session_id = s.id
             LEFT JOIN session_archives a ON a.session_id = s.id
             LEFT JOIN session_continuations c ON c.origin_session_id = s.id
             LEFT JOIN sessions t ON t.id = c.target_session_id
+            LEFT JOIN workspace_aliases wa ON wa.alias_path = RTRIM(RTRIM(s.workspace_path, '/'), '\\')
             WHERE s.id = ?1 LIMIT 1",
         )?;
         let mut rows = stmt.query_map([id], row_to_summary)?;
@@ -1152,6 +1211,42 @@ impl SessionIndex {
             Some(row) => Ok(Some(row?)),
             None => Ok(None),
         }
+    }
+
+    pub fn upsert_workspace_alias(
+        &self,
+        alias_path: &str,
+        canonical_path: &str,
+        run_id: Option<&str>,
+    ) -> Result<()> {
+        let alias = normalize_alias_path(alias_path);
+        let canonical = normalize_alias_path(canonical_path);
+        if alias.is_empty() || canonical.is_empty() || alias == canonical {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute(
+            "INSERT INTO workspace_aliases (alias_path, canonical_path, run_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(alias_path) DO UPDATE SET
+                 canonical_path = excluded.canonical_path,
+                 run_id = COALESCE(excluded.run_id, workspace_aliases.run_id)",
+            params![alias, canonical, run_id, now],
+        )?;
+        // Also store forward-slash variant on Windows-style paths so git/CLI logs match consistently
+        let slash_alias = alias.replace('\\', "/");
+        if slash_alias != alias {
+            conn.execute(
+                "INSERT INTO workspace_aliases (alias_path, canonical_path, run_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(alias_path) DO UPDATE SET
+                     canonical_path = excluded.canonical_path,
+                     run_id = COALESCE(excluded.run_id, workspace_aliases.run_id)",
+                params![slash_alias, canonical, run_id, now],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn list_workspaces(
@@ -1180,13 +1275,15 @@ impl SessionIndex {
 
         if let Some(src) = source {
             let sql = format!(
-                "SELECT workspace_path, COUNT(*) as cnt
+                "SELECT COALESCE(wa.canonical_path, sessions.workspace_path) AS eff_ws, COUNT(*) as cnt
                  FROM sessions
-                 WHERE workspace_path IS NOT NULL AND workspace_path != '' AND source = ?1
+                 LEFT JOIN workspace_aliases wa ON wa.alias_path = RTRIM(RTRIM(sessions.workspace_path, '/'), '\\')
+                 WHERE sessions.workspace_path IS NOT NULL AND sessions.workspace_path != '' AND sessions.source = ?1
                  {hide_linked}
                  {archive_filter}
-                 GROUP BY workspace_path
-                 ORDER BY cnt DESC, workspace_path ASC"
+                 GROUP BY eff_ws
+                 HAVING eff_ws IS NOT NULL AND eff_ws != ''
+                 ORDER BY cnt DESC, eff_ws ASC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([src.as_str()], |row| {
@@ -1199,13 +1296,15 @@ impl SessionIndex {
             }
         } else {
             let sql = format!(
-                "SELECT workspace_path, COUNT(*) as cnt
+                "SELECT COALESCE(wa.canonical_path, sessions.workspace_path) AS eff_ws, COUNT(*) as cnt
                  FROM sessions
-                 WHERE workspace_path IS NOT NULL AND workspace_path != ''
+                 LEFT JOIN workspace_aliases wa ON wa.alias_path = RTRIM(RTRIM(sessions.workspace_path, '/'), '\\')
+                 WHERE sessions.workspace_path IS NOT NULL AND sessions.workspace_path != ''
                  {hide_linked}
                  {archive_filter}
-                 GROUP BY workspace_path
-                 ORDER BY cnt DESC, workspace_path ASC"
+                 GROUP BY eff_ws
+                 HAVING eff_ws IS NOT NULL AND eff_ws != ''
+                 ORDER BY cnt DESC, eff_ws ASC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |row| {
@@ -1565,11 +1664,44 @@ fn build_fts_query(raw: &str) -> Option<String> {
     }
 }
 
+fn normalize_alias_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = trimmed.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() {
+        return "/".to_string();
+    }
+    // Preserve Windows drive root like "C:\"
+    if stripped.len() == 2 && stripped.as_bytes()[1] == b':' {
+        return format!("{stripped}\\");
+    }
+    stripped.to_string()
+}
+
 fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     let source_str: String = row.get(1)?;
     let source = CliSource::from_str(&source_str).unwrap_or(CliSource::Claude);
     let models_json: String = row.get(7)?;
     let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
+    let raw_ws: Option<String> = row.get(5)?;
+    let canonical_ws: Option<String> = row.get(21).unwrap_or(None);
+    let workflow_run_id: Option<String> = row.get(22).unwrap_or(None);
+    let is_worktree_session = canonical_ws.is_some();
+    let resolved_ws = match canonical_ws {
+        Some(canon) => {
+            if raw_ws
+                .as_deref()
+                .is_none_or(|p| !std::path::Path::new(p).is_dir())
+            {
+                Some(canon)
+            } else {
+                raw_ws
+            }
+        }
+        None => raw_ws,
+    };
 
     Ok(SessionSummary {
         id: row.get(0)?,
@@ -1577,7 +1709,7 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         native_id: row.get(2)?,
         title: row.get(3)?,
         preview: row.get(4)?,
-        workspace_path: row.get(5)?,
+        workspace_path: resolved_ws,
         git_branch: row.get(6)?,
         models,
         created_at: row.get(8)?,
@@ -1595,6 +1727,8 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         file_size: row.get::<_, i64>(18)? as u64,
         pinned: row.get::<_, i64>(19).unwrap_or(0) != 0,
         archived: row.get::<_, i64>(20).unwrap_or(0) != 0,
+        workflow_run_id,
+        is_worktree_session,
     })
 }
 
@@ -2053,5 +2187,81 @@ mod tests {
             .unwrap()
             .hourly
             .is_empty());
+    }
+
+    #[test]
+    fn workspace_aliases_group_cleaned_worktree_sessions_and_filter_workflow_runs() {
+        let tmp = TempDir::new().unwrap();
+        let main_ws = tmp.path().join("my-repo");
+        let wt_ws = tmp.path().join("worktrees/my-repo-abcd1234");
+        std::fs::create_dir_all(&main_ws).unwrap();
+        std::fs::create_dir_all(&wt_ws).unwrap();
+
+        let main_ws_str = main_ws.to_string_lossy().to_string();
+        let wt_ws_str = wt_ws.to_string_lossy().to_string();
+
+        let proj_main = tmp.path().join("claude/projects/main-proj");
+        let proj_wt = tmp.path().join("claude/projects/wt-proj");
+        std::fs::create_dir_all(&proj_main).unwrap();
+        std::fs::create_dir_all(&proj_wt).unwrap();
+
+        {
+            let mut f = File::create(proj_main.join("s-main.jsonl")).unwrap();
+            writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"s-main","cwd":{main_ws_json},"timestamp":"2026-12-28T10:00:00Z","message":{{"role":"user","content":"Main session"}}}}"#, main_ws_json = serde_json::to_string(&main_ws_str).unwrap()).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"s-main","timestamp":"2026-12-28T10:00:05Z","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#).unwrap();
+        }
+        {
+            let mut f = File::create(proj_wt.join("s-wt.jsonl")).unwrap();
+            writeln!(f, r#"{{"type":"user","uuid":"u2","sessionId":"s-wt","cwd":{wt_ws_json},"timestamp":"2026-12-28T11:00:00Z","message":{{"role":"user","content":"Worktree session"}}}}"#, wt_ws_json = serde_json::to_string(&wt_ws_str).unwrap()).unwrap();
+            writeln!(f, r#"{{"type":"assistant","uuid":"a2","sessionId":"s-wt","timestamp":"2026-12-28T11:00:05Z","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"done"}}],"usage":{{"input_tokens":20,"output_tokens":10}}}}}}"#).unwrap();
+        }
+
+        let adapter: Arc<dyn CliAdapter> =
+            Arc::new(ClaudeAdapter::with_root(tmp.path().join("claude")));
+        let index = SessionIndex::open(&tmp.path().join("idx.sqlite")).unwrap();
+        index.sync_all(std::slice::from_ref(&adapter)).unwrap();
+
+        index
+            .upsert_workspace_alias(&format!("{wt_ws_str}/"), &main_ws_str, Some("wfr-test-1"))
+            .unwrap();
+        // Record workflow stage run linked to s-wt for hide_workflow_sessions filter
+        {
+            let conn = index.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO workflow_stage_runs (id, run_id, stage_id, stage_name, stage_index, attempt, kind, source, session_id, rendered_prompt, status, started_at)
+                 VALUES ('sr-1', 'wfr-test-1', 'impl', 'Implement', 0, 1, 'agent', 'claude', 'claude:s-wt', 'p', 'completed', 1000)",
+                [],
+            ).unwrap();
+        }
+
+        // Delete physical worktree directory to simulate post-cleanup state
+        std::fs::remove_dir_all(&wt_ws).unwrap();
+
+        let workspaces = index.list_workspaces(None, false).unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].workspace_path, main_ws_str);
+        assert_eq!(workspaces[0].session_count, 2);
+
+        let all_in_main = index
+            .query_sessions(&SessionQuery {
+                workspace_path: Some(main_ws_str.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all_in_main.len(), 2);
+        let wt_sess = all_in_main.iter().find(|s| s.id == "claude:s-wt").unwrap();
+        assert!(wt_sess.is_worktree_session);
+        assert_eq!(wt_sess.workflow_run_id.as_deref(), Some("wfr-test-1"));
+        assert_eq!(wt_sess.workspace_path.as_deref(), Some(main_ws_str.as_str()));
+
+        let filtered = index
+            .query_sessions(&SessionQuery {
+                workspace_path: Some(main_ws_str.clone()),
+                hide_workflow_sessions: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "claude:s-main");
     }
 }

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +104,38 @@ fn run_git(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
         cmd.env("PATH", p);
     }
     cmd.output().map_err(|e| format!("执行 git 失败: {e}"))
+}
+
+fn run_git_with_stdin(
+    cwd: &str,
+    args: &[&str],
+    input: &[u8],
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-c")
+        .arg("core.quotepath=false")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    if let Some(p) = enriched_git_path() {
+        cmd.env("PATH", p);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动 git 失败: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input)
+            .map_err(|e| format!("写入 git stdin 失败: {e}"))?;
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| format!("等待 git 输出失败: {e}"))
 }
 
 fn merge_numstat_into(stdout: &[u8], map: &mut HashMap<String, (u32, u32)>) {
@@ -758,6 +791,23 @@ pub struct WorktreeStatusReport {
     pub total_deletions: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeMergeStrategy {
+    #[default]
+    Squash,
+    MergeCommit,
+    RebaseFf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowDeliveryAction {
+    Merge,
+    CommitOnly,
+    ApplyUncommitted,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeMergeResult {
@@ -766,6 +816,27 @@ pub struct WorktreeMergeResult {
     pub committed_changes: bool,
     pub cleaned_up: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDeliveryResult {
+    pub action: WorkflowDeliveryAction,
+    pub strategy: Option<WorktreeMergeStrategy>,
+    pub merged_into_branch: Option<String>,
+    pub worktree_branch: String,
+    pub committed_changes: bool,
+    pub cleaned_up: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeliveryDiffContext {
+    pub status_short: String,
+    pub diff_stat: String,
+    pub commit_log: String,
+    pub diff_snippet: String,
+    pub has_changes: bool,
 }
 
 fn worktrees_base_dir() -> Result<std::path::PathBuf, String> {
@@ -939,13 +1010,303 @@ pub fn worktree_status(
     })
 }
 
-pub fn merge_workflow_worktree(
+fn collect_conflict_files(repo_dir: &str) -> Vec<String> {
+    run_git(repo_dir, &["diff", "--name-only", "--diff-filter=U"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_conflict_suffix(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<&str> = files.iter().take(8).map(String::as_str).collect();
+    let extra = files.len().saturating_sub(shown.len());
+    if extra > 0 {
+        format!("\n冲突文件：\n- {}\n- ... 等共 {} 个", shown.join("\n- "), files.len())
+    } else {
+        format!("\n冲突文件：\n- {}", shown.join("\n- "))
+    }
+}
+
+fn resolve_delivery_base_ref(
+    origin_workspace: Option<&str>,
+    target_workspace: &str,
+    base_branch: Option<&str>,
+) -> Option<String> {
+    let base_candidate = origin_workspace
+        .filter(|p| Path::new(p).is_dir())
+        .map(current_branch_name)
+        .filter(|b| b != "HEAD")
+        .or_else(|| {
+            base_branch
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && *b != "HEAD")
+                .map(str::to_string)
+        });
+    if let Some(ref b) = base_candidate {
+        if let Ok(out) = run_git(target_workspace, &["merge-base", b, "HEAD"]) {
+            if out.status.success() {
+                let mb = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !mb.is_empty() {
+                    return Some(mb);
+                }
+            }
+        }
+    }
+    if let Some(b) = base_branch.map(str::trim).filter(|b| !b.is_empty() && *b != "HEAD") {
+        if let Ok(out) = run_git(target_workspace, &["merge-base", b, "HEAD"]) {
+            if out.status.success() {
+                let mb = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !mb.is_empty() {
+                    return Some(mb);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn collect_delivery_diff_context(
+    origin_workspace: Option<&str>,
+    target_workspace: &str,
+    _branch: Option<&str>,
+    base_branch: Option<&str>,
+    max_bytes: usize,
+) -> Result<DeliveryDiffContext, String> {
+    if !Path::new(target_workspace).is_dir() {
+        return Err("目标工作目录不存在".to_string());
+    }
+
+    let status_short = run_git(target_workspace, &["status", "--short"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    let merge_base = resolve_delivery_base_ref(origin_workspace, target_workspace, base_branch);
+    let diff_base = merge_base.as_deref().unwrap_or("HEAD");
+
+    let diff_stat = run_git(target_workspace, &["diff", "--stat", diff_base])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    let commit_log = if let Some(ref mb) = merge_base {
+        let range = format!("{mb}..HEAD");
+        run_git(target_workspace, &["log", "--oneline", "-n", "20", &range])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let exclude_specs = [
+        "--",
+        ".",
+        ":(exclude)Cargo.lock",
+        ":(exclude)pnpm-lock.yaml",
+        ":(exclude)package-lock.json",
+        ":(exclude)yarn.lock",
+        ":(exclude)dist/*",
+        ":(exclude)*.min.js",
+    ];
+
+    let mut diff_args: Vec<&str> = vec!["diff", "--no-color", "-U2", diff_base];
+    diff_args.extend_from_slice(&exclude_specs);
+
+    let mut diff_text = run_git(target_workspace, &diff_args)
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    // Include untracked file names / brief summary when working tree has new files
+    let untracked_lines: Vec<String> = status_short
+        .lines()
+        .filter(|l| l.starts_with("?? "))
+        .map(|l| l[3..].trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !untracked_lines.is_empty() {
+        let mut section = String::from("### 新增未跟踪文件\n");
+        for path in untracked_lines.iter().take(20) {
+            section.push_str(&format!("- {path}\n"));
+        }
+        if !diff_text.is_empty() {
+            diff_text.push_str("\n\n");
+        }
+        diff_text.push_str(section.trim_end());
+    }
+
+    let diff_snippet = if diff_text.len() <= max_bytes {
+        diff_text
+    } else {
+        let cut = session_hub_workflow::truncate_utf8(&diff_text, max_bytes);
+        format!("{cut}\n... (diff 已截断)")
+    };
+
+    let has_changes = !status_short.is_empty()
+        || !diff_stat.is_empty()
+        || !commit_log.is_empty()
+        || !diff_snippet.is_empty();
+
+    Ok(DeliveryDiffContext {
+        status_short,
+        diff_stat,
+        commit_log,
+        diff_snippet,
+        has_changes,
+    })
+}
+
+pub fn build_heuristic_commit_message(
+    goal: &str,
+    status_short: &str,
+    diff_stat: &str,
+    locale: &str,
+) -> String {
+    let mut files: Vec<String> = Vec::new();
+    for line in status_short.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() > 2 {
+            let path = trimmed[2..].trim().trim_start_matches("-> ").trim();
+            if !path.is_empty() && !files.contains(&path.to_string()) {
+                files.push(path.to_string());
+            }
+        }
+    }
+    if files.is_empty() {
+        for line in diff_stat.lines() {
+            if let Some((left, _)) = line.split_once('|') {
+                let path = left.trim();
+                if !path.is_empty() && !files.contains(&path.to_string()) {
+                    files.push(path.to_string());
+                }
+            }
+        }
+    }
+
+    let lower_goal = goal.to_lowercase();
+    let all_docs = !files.is_empty()
+        && files
+            .iter()
+            .all(|f| f.ends_with(".md") || f.starts_with("docs/"));
+    let all_tests = !files.is_empty()
+        && files
+            .iter()
+            .all(|f| f.contains("test") || f.contains("spec"));
+
+    let commit_type = if all_docs {
+        "docs"
+    } else if all_tests {
+        "test"
+    } else if ["fix", "bug", "error", "crash", "修复", "报错", "异常", "崩溃", "失败"]
+        .iter()
+        .any(|k| lower_goal.contains(k))
+    {
+        "fix"
+    } else if ["refactor", "cleanup", "optimize", "重构", "优化", "清理"]
+        .iter()
+        .any(|k| lower_goal.contains(k))
+    {
+        "refactor"
+    } else if ["chore", "config", "bump", "release", "配置", "升级"]
+        .iter()
+        .any(|k| lower_goal.contains(k))
+    {
+        "chore"
+    } else {
+        "feat"
+    };
+
+    let scope = files.first().and_then(|f| {
+        let parts: Vec<&str> = f.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2 && matches!(parts[0], "crates" | "src" | "src-tauri" | "packages") {
+            let candidate = parts[1].split('.').next().unwrap_or("");
+            if !candidate.is_empty() && candidate != "src" && candidate != "components" {
+                return Some(candidate.to_string());
+            }
+            if parts.len() >= 3 && parts[1] == "components" {
+                let c = parts[2].split('.').next().unwrap_or("");
+                if !c.is_empty() {
+                    return Some(c.to_string());
+                }
+            }
+        }
+        None
+    });
+
+    let header_prefix = match scope {
+        Some(ref s) => format!("{commit_type}({s}): "),
+        None => format!("{commit_type}: "),
+    };
+
+    let is_en = locale.eq_ignore_ascii_case("en");
+    if files.is_empty() {
+        let fallback = if is_en {
+            "apply workflow changes".to_string()
+        } else {
+            "应用工作流变更".to_string()
+        };
+        return format!("{header_prefix}{fallback}");
+    }
+
+    let names: Vec<String> = files
+        .iter()
+        .take(3)
+        .map(|f| {
+            f.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(f.as_str())
+                .to_string()
+        })
+        .collect();
+    let summary = if files.len() == 1 {
+        if is_en {
+            format!("update {}", names[0])
+        } else {
+            format!("更新 {}", names[0])
+        }
+    } else if files.len() <= 3 {
+        if is_en {
+            format!("update {}", names.join(", "))
+        } else {
+            format!("更新 {} 等 {} 个文件", names.join("、"), files.len())
+        }
+    } else if is_en {
+        format!("update {} and {} more files", names[0], files.len() - 1)
+    } else {
+        format!("更新 {} 等 {} 个文件", names.join("、"), files.len())
+    };
+
+    format!("{header_prefix}{summary}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn deliver_workflow_worktree(
     origin_workspace: &str,
     worktree_root: &str,
     branch: &str,
+    base_branch: Option<&str>,
+    action: WorkflowDeliveryAction,
+    strategy: Option<WorktreeMergeStrategy>,
     commit_message: &str,
+    new_branch_name: Option<&str>,
     cleanup_after: bool,
-) -> Result<WorktreeMergeResult, String> {
+) -> Result<WorktreeDeliveryResult, String> {
     if !Path::new(worktree_root).is_dir() {
         return Err("隔离 Worktree 目录不存在或已被清理".to_string());
     }
@@ -955,63 +1316,256 @@ pub fn merge_workflow_worktree(
     }
     let origin_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
 
-    if is_dirty(&origin_root) {
-        return Err("主工作区存在未提交改动，请先提交或暂存后再合并".to_string());
-    }
-
-    let mut committed_changes = false;
-    if is_dirty(worktree_root) {
-        let msg = {
-            let t = commit_message.trim();
-            if t.is_empty() {
-                format!("feat: apply changes from {branch}")
-            } else {
-                t.to_string()
-            }
-        };
-        let _ = git_commit(worktree_root, &msg, true)?;
-        committed_changes = true;
-    }
-
-    let ahead = count_commits_between(&origin_root, "HEAD", branch);
-    if ahead == 0 {
-        return Err("隔离分支相对于当前主分支没有可合并的新改动".to_string());
-    }
-
-    let main_branch = current_branch_name(&origin_root);
-    let merge_msg = {
+    let effective_msg = {
         let t = commit_message.trim();
         if t.is_empty() {
-            format!("Merge {branch} into {main_branch}")
+            format!("feat: apply changes from {branch}")
         } else {
-            format!("Merge {branch}: {t}")
+            t.to_string()
         }
     };
 
-    let merge_out = run_git(&origin_root, &["merge", "--no-ff", branch, "-m", &merge_msg])?;
-    if !merge_out.status.success() {
-        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
-        // Always abort conflicted merge so the main repo stays clean
-        let _ = run_git(&origin_root, &["merge", "--abort"]);
-        let reason = if !stderr.is_empty() { stderr } else { stdout };
-        return Err(format!(
-            "合并存在冲突，已自动中止以保护主工作区（隔离分支 {branch} 已保留）: {reason}"
-        ));
-    }
+    match action {
+        WorkflowDeliveryAction::Merge => {
+            if is_dirty(&origin_root) {
+                return Err("主工作区存在未提交改动，请先提交或暂存后再合并".to_string());
+            }
 
-    let mut cleaned_up = false;
-    if cleanup_after {
-        cleanup_workflow_worktree(&origin_root, worktree_root, Some(branch), true)?;
-        cleaned_up = true;
-    }
+            let mut committed_changes = false;
+            if is_dirty(worktree_root) {
+                let _ = git_commit(worktree_root, &effective_msg, true)?;
+                committed_changes = true;
+            }
 
+            let ahead = count_commits_between(&origin_root, "HEAD", branch);
+            if ahead == 0 {
+                return Err("隔离分支相对于当前主分支没有可合并的新改动".to_string());
+            }
+
+            let main_branch = current_branch_name(&origin_root);
+            let strat = strategy.unwrap_or_default();
+
+            match strat {
+                WorktreeMergeStrategy::Squash => {
+                    let sq_out = run_git(&origin_root, &["merge", "--squash", branch])?;
+                    if !sq_out.status.success() {
+                        let conflicts = collect_conflict_files(&origin_root);
+                        let stderr = String::from_utf8_lossy(&sq_out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&sq_out.stdout).trim().to_string();
+                        // Squash merge does not write MERGE_HEAD; reset --merge safely restores clean state
+                        let _ = run_git(&origin_root, &["reset", "--merge"]);
+                        let reason = if !stderr.is_empty() { stderr } else { stdout };
+                        return Err(format!(
+                            "Squash 合并存在冲突，已自动回滚主工作区（隔离分支 {branch} 已保留）: {reason}{}",
+                            format_conflict_suffix(&conflicts)
+                        ));
+                    }
+                    let commit_out = run_git(&origin_root, &["commit", "-m", &effective_msg])?;
+                    if !commit_out.status.success() {
+                        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+                        let _ = run_git(&origin_root, &["reset", "--merge"]);
+                        let reason = if !stderr.is_empty() { stderr } else { stdout };
+                        return Err(format!("创建 Squash 提交失败: {reason}"));
+                    }
+                }
+                WorktreeMergeStrategy::MergeCommit => {
+                    let merge_msg = {
+                        let first_line = effective_msg.lines().next().unwrap_or(&effective_msg).trim();
+                        if effective_msg.contains('\n') {
+                            format!("Merge {branch}: {effective_msg}")
+                        } else {
+                            format!("Merge {branch}: {first_line}")
+                        }
+                    };
+                    let merge_out =
+                        run_git(&origin_root, &["merge", "--no-ff", branch, "-m", &merge_msg])?;
+                    if !merge_out.status.success() {
+                        let conflicts = collect_conflict_files(&origin_root);
+                        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
+                        let _ = run_git(&origin_root, &["merge", "--abort"]);
+                        let reason = if !stderr.is_empty() { stderr } else { stdout };
+                        return Err(format!(
+                            "合并存在冲突，已自动中止以保护主工作区（隔离分支 {branch} 已保留）: {reason}{}",
+                            format_conflict_suffix(&conflicts)
+                        ));
+                    }
+                }
+                WorktreeMergeStrategy::RebaseFf => {
+                    let rb_out = run_git(worktree_root, &["rebase", &main_branch])?;
+                    if !rb_out.status.success() {
+                        let conflicts = collect_conflict_files(worktree_root);
+                        let stderr = String::from_utf8_lossy(&rb_out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&rb_out.stdout).trim().to_string();
+                        let _ = run_git(worktree_root, &["rebase", "--abort"]);
+                        let reason = if !stderr.is_empty() { stderr } else { stdout };
+                        return Err(format!(
+                            "Rebase 存在冲突，已自动中止（隔离分支 {branch} 与主工作区均未受损）: {reason}{}",
+                            format_conflict_suffix(&conflicts)
+                        ));
+                    }
+                    let ff_out = run_git(&origin_root, &["merge", "--ff-only", branch])?;
+                    if !ff_out.status.success() {
+                        let stderr = String::from_utf8_lossy(&ff_out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&ff_out.stdout).trim().to_string();
+                        let reason = if !stderr.is_empty() { stderr } else { stdout };
+                        return Err(format!("Fast-Forward 合并失败: {reason}"));
+                    }
+                }
+            }
+
+            let mut cleaned_up = false;
+            if cleanup_after {
+                cleanup_workflow_worktree(&origin_root, worktree_root, Some(branch), true)?;
+                cleaned_up = true;
+            }
+
+            Ok(WorktreeDeliveryResult {
+                action: WorkflowDeliveryAction::Merge,
+                strategy: Some(strat),
+                merged_into_branch: Some(main_branch.clone()),
+                worktree_branch: branch.to_string(),
+                committed_changes,
+                cleaned_up,
+                message: format!("已成功合并 {branch} 到 {main_branch}"),
+            })
+        }
+        WorkflowDeliveryAction::CommitOnly => {
+            let mut committed_changes = false;
+            if is_dirty(worktree_root) {
+                let _ = git_commit(worktree_root, &effective_msg, true)?;
+                committed_changes = true;
+            }
+
+            let compare_base = base_branch
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && *b != "HEAD")
+                .unwrap_or("HEAD");
+            let ahead = if compare_base != "HEAD" {
+                count_commits_between(&origin_root, compare_base, branch)
+            } else {
+                count_commits_between(&origin_root, "HEAD", branch)
+            };
+            if !committed_changes && ahead == 0 {
+                return Err("隔离分支暂无可提交的新改动".to_string());
+            }
+
+            let mut effective_branch = branch.to_string();
+            if let Some(raw_new) = new_branch_name.map(str::trim).filter(|s| !s.is_empty()) {
+                if raw_new != branch {
+                    let chk = run_git(worktree_root, &["check-ref-format", "--branch", raw_new])?;
+                    if !chk.status.success() {
+                        return Err(format!("无效的目标分支名称: {raw_new}"));
+                    }
+                    let mv = run_git(worktree_root, &["branch", "-m", branch, raw_new])?;
+                    if !mv.status.success() {
+                        let stderr = String::from_utf8_lossy(&mv.stderr).trim().to_string();
+                        return Err(format!("重命名分支失败: {stderr}"));
+                    }
+                    effective_branch = raw_new.to_string();
+                }
+            }
+
+            let mut cleaned_up = false;
+            if cleanup_after {
+                // Keep the local branch intact while removing the temporary worktree directory
+                cleanup_workflow_worktree(&origin_root, worktree_root, Some(&effective_branch), false)?;
+                cleaned_up = true;
+            }
+
+            Ok(WorktreeDeliveryResult {
+                action: WorkflowDeliveryAction::CommitOnly,
+                strategy: None,
+                merged_into_branch: None,
+                worktree_branch: effective_branch.clone(),
+                committed_changes,
+                cleaned_up,
+                message: if cleaned_up {
+                    format!("已提交到分支 {effective_branch} 并清理 Worktree 目录（分支已保留）")
+                } else {
+                    format!("已提交到隔离分支 {effective_branch}")
+                },
+            })
+        }
+        WorkflowDeliveryAction::ApplyUncommitted => {
+            let merge_base = resolve_delivery_base_ref(Some(&origin_root), worktree_root, base_branch)
+                .unwrap_or_else(|| "HEAD".to_string());
+
+            let _ = run_git(worktree_root, &["add", "-N", "."]);
+            let patch_out = run_git(worktree_root, &["diff", "--binary", &merge_base]);
+            let _ = run_git(worktree_root, &["reset", "--mixed"]);
+
+            let patch_out = patch_out?;
+            if !patch_out.status.success() {
+                let stderr = String::from_utf8_lossy(&patch_out.stderr).trim().to_string();
+                return Err(format!("生成补丁失败: {stderr}"));
+            }
+            if patch_out.stdout.is_empty() {
+                return Err("隔离分支暂无可应用的改动".to_string());
+            }
+
+            let check_out = run_git_with_stdin(&origin_root, &["apply", "--check"], &patch_out.stdout)?;
+            if !check_out.status.success() {
+                let stderr = String::from_utf8_lossy(&check_out.stderr).trim().to_string();
+                return Err(format!(
+                    "补丁无法干净应用到主工作区（主工作区未被修改，隔离分支 {branch} 已保留）: {stderr}"
+                ));
+            }
+
+            let apply_out = run_git_with_stdin(&origin_root, &["apply"], &patch_out.stdout)?;
+            if !apply_out.status.success() {
+                let stderr = String::from_utf8_lossy(&apply_out.stderr).trim().to_string();
+                return Err(format!("应用补丁失败: {stderr}"));
+            }
+
+            let mut cleaned_up = false;
+            if cleanup_after {
+                cleanup_workflow_worktree(&origin_root, worktree_root, Some(branch), true)?;
+                cleaned_up = true;
+            }
+
+            Ok(WorktreeDeliveryResult {
+                action: WorkflowDeliveryAction::ApplyUncommitted,
+                strategy: None,
+                merged_into_branch: None,
+                worktree_branch: branch.to_string(),
+                committed_changes: false,
+                cleaned_up,
+                message: if cleaned_up {
+                    "已将改动应用到主工作区（未提交）并清理 Worktree".to_string()
+                } else {
+                    "已将改动应用到主工作区（未提交）".to_string()
+                },
+            })
+        }
+    }
+}
+
+pub fn merge_workflow_worktree(
+    origin_workspace: &str,
+    worktree_root: &str,
+    branch: &str,
+    commit_message: &str,
+    cleanup_after: bool,
+) -> Result<WorktreeMergeResult, String> {
+    let res = deliver_workflow_worktree(
+        origin_workspace,
+        worktree_root,
+        branch,
+        None,
+        WorkflowDeliveryAction::Merge,
+        Some(WorktreeMergeStrategy::MergeCommit),
+        commit_message,
+        None,
+        cleanup_after,
+    )?;
     Ok(WorktreeMergeResult {
-        merged_into_branch: main_branch.clone(),
-        worktree_branch: branch.to_string(),
-        committed_changes,
-        cleaned_up,
-        message: format!("已成功合并 {branch} 到 {main_branch}"),
+        merged_into_branch: res.merged_into_branch.unwrap_or_default(),
+        worktree_branch: res.worktree_branch,
+        committed_changes: res.committed_changes,
+        cleaned_up: res.cleaned_up,
+        message: res.message,
     })
 }
 
@@ -1139,5 +1693,136 @@ mod tests {
         );
         // Clean up test worktree
         let _ = cleanup_workflow_worktree(&repo_str, &wt.worktree_root, Some(&wt.branch), true);
+    }
+
+    #[test]
+    fn worktree_squash_merge_compresses_commits_and_aborts_on_conflict() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+
+        let short_id = format!("sq{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt = create_workflow_worktree(&repo_str, &short_id).unwrap();
+
+        // Two commits in worktree
+        std::fs::write(Path::new(&wt.worktree_root).join("a.txt"), "one\n").unwrap();
+        let _ = git_commit(&wt.worktree_root, "step 1", true).unwrap();
+        std::fs::write(Path::new(&wt.worktree_root).join("b.txt"), "two\n").unwrap();
+        let _ = git_commit(&wt.worktree_root, "step 2", true).unwrap();
+
+        let res = deliver_workflow_worktree(
+            &repo_str,
+            &wt.worktree_root,
+            &wt.branch,
+            Some(&wt.base_branch),
+            WorkflowDeliveryAction::Merge,
+            Some(WorktreeMergeStrategy::Squash),
+            "feat: squashed workflow output",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(res.cleaned_up);
+        assert_eq!(res.strategy, Some(WorktreeMergeStrategy::Squash));
+        // Main should be exactly 1 commit ahead of initial
+        let log_out = run_git(&repo_str, &["log", "--oneline"]).unwrap();
+        let lines: Vec<&str> = std::str::from_utf8(&log_out.stdout).unwrap().lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("feat: squashed workflow output"));
+        assert!(repo_dir.path().join("a.txt").is_file());
+        assert!(repo_dir.path().join("b.txt").is_file());
+
+        // Squash conflict aborts cleanly
+        let short_id2 = format!("sqc{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt2 = create_workflow_worktree(&repo_str, &short_id2).unwrap();
+        std::fs::write(Path::new(&wt2.worktree_root).join("hello.txt"), "wt edit\n").unwrap();
+        std::fs::write(repo_dir.path().join("hello.txt"), "main edit\n").unwrap();
+        let _ = git_commit(&repo_str, "main hello edit", true).unwrap();
+
+        let err = deliver_workflow_worktree(
+            &repo_str,
+            &wt2.worktree_root,
+            &wt2.branch,
+            Some(&wt2.base_branch),
+            WorkflowDeliveryAction::Merge,
+            Some(WorktreeMergeStrategy::Squash),
+            "conflict squash",
+            None,
+            true,
+        );
+        assert!(err.is_err());
+        assert!(err.unwrap_err().contains("hello.txt"));
+        assert!(!is_dirty(&repo_str));
+        let _ = cleanup_workflow_worktree(&repo_str, &wt2.worktree_root, Some(&wt2.branch), true);
+    }
+
+    #[test]
+    fn worktree_commit_only_renames_branch_and_keeps_it_after_cleanup() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+
+        let short_id = format!("co{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt = create_workflow_worktree(&repo_str, &short_id).unwrap();
+        std::fs::write(Path::new(&wt.worktree_root).join("note.txt"), "saved\n").unwrap();
+
+        let new_branch = format!("feat/wf-saved-{short_id}");
+        let res = deliver_workflow_worktree(
+            &repo_str,
+            &wt.worktree_root,
+            &wt.branch,
+            Some(&wt.base_branch),
+            WorkflowDeliveryAction::CommitOnly,
+            None,
+            "feat: save on feature branch",
+            Some(&new_branch),
+            true,
+        )
+        .unwrap();
+        assert!(res.committed_changes);
+        assert!(res.cleaned_up);
+        assert_eq!(res.worktree_branch, new_branch);
+        assert!(!Path::new(&wt.worktree_root).exists());
+        assert!(!repo_dir.path().join("note.txt").exists());
+        // Renamed branch must still exist in main repo
+        let br_check = run_git(&repo_str, &["rev-parse", "--verify", &new_branch]).unwrap();
+        assert!(br_check.status.success());
+    }
+
+    #[test]
+    fn worktree_apply_uncommitted_transfers_modified_and_untracked_files() {
+        let repo_dir = tempdir().unwrap();
+        init_test_repo(repo_dir.path());
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+
+        let short_id = format!("ap{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) & 0xffff_ffff);
+        let wt = create_workflow_worktree(&repo_str, &short_id).unwrap();
+        std::fs::write(Path::new(&wt.worktree_root).join("hello.txt"), "modified in wt\n").unwrap();
+        std::fs::write(Path::new(&wt.worktree_root).join("new_file.txt"), "untracked in wt\n").unwrap();
+
+        let res = deliver_workflow_worktree(
+            &repo_str,
+            &wt.worktree_root,
+            &wt.branch,
+            Some(&wt.base_branch),
+            WorkflowDeliveryAction::ApplyUncommitted,
+            None,
+            "",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(res.cleaned_up);
+        assert!(!res.committed_changes);
+        assert!(!Path::new(&wt.worktree_root).exists());
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.path().join("hello.txt")).unwrap(),
+            "modified in wt\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.path().join("new_file.txt")).unwrap(),
+            "untracked in wt\n"
+        );
+        assert!(is_dirty(&repo_str));
     }
 }

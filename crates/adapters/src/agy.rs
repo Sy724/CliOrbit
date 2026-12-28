@@ -473,6 +473,8 @@ impl AgyAdapter {
             file_size,
             pinned: false,
             archived: false,
+            workflow_run_id: None,
+            is_worktree_session: false,
         };
 
         Ok(Some((

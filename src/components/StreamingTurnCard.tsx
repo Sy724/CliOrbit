@@ -142,20 +142,22 @@ export function StreamingTurnCard({
   return (
     <div className="space-y-2.5">
       {/* User's just-sent prompt */}
-      <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
-        <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">
-          <User className="h-3.5 w-3.5 text-indigo-400" />
-          <span className="font-semibold text-zinc-200">
-            {t("conv.roleUser")}
-          </span>
-          <span className="text-indigo-400">{t("common.justNow")}</span>
+      {turn.prompt.trim() && (
+        <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
+          <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">
+            <User className="h-3.5 w-3.5 text-indigo-400" />
+            <span className="font-semibold text-zinc-200">
+              {t("conv.roleUser")}
+            </span>
+            <span className="text-indigo-400">{t("common.justNow")}</span>
+          </div>
+          <MarkdownRenderer
+            content={turn.prompt}
+            workspacePath={turn.workspacePath}
+            onOpenFile={onOpenFile}
+          />
         </div>
-        <MarkdownRenderer
-          content={turn.prompt}
-          workspacePath={turn.workspacePath}
-          onOpenFile={onOpenFile}
-        />
-      </div>
+      )}
 
       {/* Live assistant stream */}
       <div

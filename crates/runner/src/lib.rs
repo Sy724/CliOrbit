@@ -1082,6 +1082,65 @@ async fn fetch_agy_models_cached() -> Vec<CliModelOption> {
     refresh_agy_models_live().await
 }
 
+fn strip_ansi_codes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_codex_stdin_info(source: CliSource, clean: &str) -> bool {
+    source == CliSource::Codex
+        && clean == "Reading additional input from stdin. Close stdin to start the turn."
+}
+
+pub(crate) fn is_ignorable_cli_stderr(source: CliSource, raw_line: &str) -> bool {
+    let stripped = strip_ansi_codes(raw_line);
+    let clean = stripped.trim();
+    if clean.is_empty() {
+        return true;
+    }
+    if is_codex_stdin_info(source, clean) {
+        return true;
+    }
+    if clean.contains("rmcp::transport::worker")
+        && (clean.contains("AuthRequired")
+            || clean.contains("www_authenticate_header")
+            || clean.contains("oauth-protected-resource")
+            || clean.contains("Transport channel closed"))
+    {
+        return true;
+    }
+    if clean.contains("rmcp::transport::")
+        && (clean.contains("AuthRequired")
+            || clean.contains("AuthRequiredError")
+            || clean.contains("www_authenticate_header"))
+    {
+        return true;
+    }
+    if source == CliSource::Codex
+        && (clean.contains("codex_rmcp_client") || clean.contains("codex_core::mcp"))
+        && (clean.contains("AuthRequired")
+            || clean.contains("AuthRequiredError")
+            || clean.contains("www_authenticate_header")
+            || clean.contains("oauth-protected-resource"))
+    {
+        return true;
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct ChatManager {
     active_cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
@@ -1176,11 +1235,13 @@ impl ChatManager {
         let stderr = child.stderr.take();
 
         let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let suppressed_stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
         let req_source = req.source;
         let stderr_task = stderr.map(|err_pipe| {
             let emit_err = emit.clone();
             let run_id = req.run_id.clone();
             let buf = stderr_lines.clone();
+            let suppressed_buf = suppressed_stderr_lines.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(err_pipe).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -1188,10 +1249,16 @@ impl ChatManager {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    // Codex prints this informational line whenever stdin is non-TTY (/dev/null)
-                    if req_source == CliSource::Codex
-                        && trimmed == "Reading additional input from stdin. Close stdin to start the turn."
-                    {
+                    if is_ignorable_cli_stderr(req_source, &trimmed) {
+                        let stripped = strip_ansi_codes(&trimmed);
+                        let clean = stripped.trim();
+                        if !clean.is_empty() && !is_codex_stdin_info(req_source, clean) {
+                            if let Ok(mut g) = suppressed_buf.lock() {
+                                if g.len() < 20 {
+                                    g.push(trimmed);
+                                }
+                            }
+                        }
                         continue;
                     }
                     if let Ok(mut g) = buf.lock() {
@@ -1276,7 +1343,16 @@ impl ChatManager {
                 .map(|v| v.join("\n"))
                 .unwrap_or_default();
             if tail.is_empty() {
-                Some(format!("进程异常退出 (exit code {exit_code})"))
+                let suppressed_tail = suppressed_stderr_lines
+                    .lock()
+                    .ok()
+                    .map(|v| v.join("\n"))
+                    .unwrap_or_default();
+                if suppressed_tail.is_empty() {
+                    Some(format!("进程异常退出 (exit code {exit_code})"))
+                } else {
+                    Some(suppressed_tail)
+                }
             } else {
                 Some(tail)
             }
@@ -1489,5 +1565,34 @@ mod tests {
         let (def2, _) = parse_claude_settings_models(&tmp);
         assert_eq!(def2.as_deref(), Some("opus"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn filters_non_fatal_mcp_oauth_stderr_noise() {
+        let plain = r#"rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: "Bearer resource_metadata=\"https://mcp.postman.com/.well-known/oauth-protected-resource/mcp\"" })"#;
+        let timestamped = format!("2026-12-28T13:37:09Z ERROR {plain}");
+        let ansi = format!("\x1b[2m2026-12-28T13:37:09Z\x1b[0m \x1b[31mERROR\x1b[0m {plain}");
+
+        assert!(is_ignorable_cli_stderr(CliSource::Codex, plain));
+        assert!(is_ignorable_cli_stderr(CliSource::Codex, &timestamped));
+        assert!(is_ignorable_cli_stderr(CliSource::Codex, &ansi));
+        assert!(is_ignorable_cli_stderr(CliSource::Claude, plain));
+        assert!(is_ignorable_cli_stderr(
+            CliSource::Codex,
+            "Reading additional input from stdin. Close stdin to start the turn."
+        ));
+
+        assert!(!is_ignorable_cli_stderr(
+            CliSource::Codex,
+            "Error: 401 Unauthorized"
+        ));
+        assert!(!is_ignorable_cli_stderr(
+            CliSource::Codex,
+            "fatal: not a git repository"
+        ));
+        assert!(!is_ignorable_cli_stderr(
+            CliSource::Codex,
+            "thread 'main' panicked at src/main.rs:12:5"
+        ));
     }
 }

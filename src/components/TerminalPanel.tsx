@@ -283,6 +283,10 @@ export function TerminalPanel({
 
   const fitActiveTerminal = useCallback((id: string | null) => {
     if (!id) return;
+    const container = containersRef.current.get(id);
+    if (!container || container.clientWidth <= 0 || container.clientHeight <= 0) {
+      return;
+    }
     const inst = instancesRef.current.get(id);
     if (!inst) return;
     try {

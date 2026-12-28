@@ -1112,7 +1112,12 @@ pub async fn detect_cli_binary(
         cmd.env("PATH", p);
     }
 
-    let version = match tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
+    #[cfg(windows)]
+    const VERSION_TIMEOUT_SECS: u64 = 8;
+    #[cfg(not(windows))]
+    const VERSION_TIMEOUT_SECS: u64 = 4;
+
+    let version = match tokio::time::timeout(Duration::from_secs(VERSION_TIMEOUT_SECS), cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);

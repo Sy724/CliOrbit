@@ -19,7 +19,10 @@ pub use prompt::{
 };
 pub use state::{decide_next_transition, TransitionOutcome};
 pub use templates::builtin_templates;
-pub use verdict::{parse_verdict, strip_verdict_block, verdict_protocol_instruction};
+pub use verdict::{
+    parse_verdict, strip_verdict_block, strip_verdict_protocol_instruction,
+    verdict_protocol_instruction,
+};
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +136,33 @@ mod tests {
         assert!(!resumed.contains("计划内容A"));
         assert!(resumed.contains("+line"));
         assert!(resumed.contains("<<<WORKFLOW_VERDICT"));
+
+        let stripped_fresh = strip_verdict_protocol_instruction(&fresh);
+        assert!(stripped_fresh.contains("计划内容A"));
+        assert!(!stripped_fresh.contains("<<<WORKFLOW_VERDICT"));
+        assert!(!stripped_fresh.contains("请在你的回复最末尾严格附加"));
+        assert!(!stripped_fresh.ends_with("---"));
+
+        let stripped_resumed = strip_verdict_protocol_instruction(&resumed);
+        assert!(stripped_resumed.contains("请补测试"));
+        assert!(!stripped_resumed.contains("<<<WORKFLOW_VERDICT"));
+        assert!(!stripped_resumed.contains("请在你的回复最末尾严格附加"));
+        assert!(!stripped_resumed.ends_with("---"));
+
+        let cross = render_stage_prompt_with_mode(&stage, &ctx, PromptResumeMode::SameCliCrossStage);
+        assert!(cross.contains("<<<WORKFLOW_VERDICT"));
+        let stripped_cross = strip_verdict_protocol_instruction(&cross);
+        assert!(!stripped_cross.contains("<<<WORKFLOW_VERDICT"));
+        assert!(!stripped_cross.contains("请在你的回复最末尾严格附加"));
+        assert!(!stripped_cross.ends_with("---"));
+
+        let worker_stage = WorkflowStage {
+            role: StageRole::Worker,
+            prompt_template: "直接实现 {{goal}}".to_string(),
+            ..stage
+        };
+        let worker_prompt = render_stage_prompt(&worker_stage, &ctx, false);
+        assert_eq!(strip_verdict_protocol_instruction(&worker_prompt), worker_prompt.trim());
     }
 
     #[test]

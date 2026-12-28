@@ -47,6 +47,10 @@ import {
 } from "../MarkdownRenderer";
 import { SelectField } from "../SelectField";
 import { StreamingTurnCard } from "../StreamingTurnCard";
+import {
+  stripVerdictBlock,
+  stripVerdictProtocolInstruction,
+} from "./workflowStream";
 import { Tooltip } from "../Tooltip";
 import type {
   ActiveChatTurn,
@@ -97,20 +101,6 @@ function formatDuration(startMs: number, endMs: number): string {
   const mins = Math.floor(sec / 60);
   const rem = sec % 60;
   return `${mins}m ${rem}s`;
-}
-
-function stripVerdictBlock(text: string): string {
-  const startMarker = "<<<WORKFLOW_VERDICT";
-  const endMarker = "WORKFLOW_VERDICT>>>";
-  const startIdx = text.lastIndexOf(startMarker);
-  if (startIdx === -1) return text.trim();
-  const endIdx = text.indexOf(endMarker, startIdx + startMarker.length);
-  if (endIdx === -1) return text.trim();
-  const before = text.slice(0, startIdx).trimEnd();
-  const after = text.slice(endIdx + endMarker.length).trimStart();
-  if (!after) return before;
-  if (!before) return after;
-  return `${before}\n\n${after}`;
 }
 
 function pauseReasonText(
@@ -648,10 +638,30 @@ export function WorkflowRunView({
   const liveStreamTurn = activeStageRun
     ? streamByStageRunId[activeStageRun.id]
     : undefined;
+  const displayStreamTurn = liveStreamTurn
+    ? {
+        ...liveStreamTurn,
+        prompt: stripVerdictProtocolInstruction(
+          liveStreamTurn.prompt || activeStageRun?.renderedPrompt || ""
+        ),
+        text:
+          activeStageRun?.kind === "agent"
+            ? stripVerdictBlock(
+                liveStreamTurn.text,
+                liveStreamTurn.status === "running"
+              )
+            : liveStreamTurn.text,
+      }
+    : undefined;
   const cleanedOutput = activeStageRun
     ? activeStageRun.kind === "agent"
       ? stripVerdictBlock(activeStageRun.outputText)
       : activeStageRun.outputText
+    : "";
+  const cleanedRenderedPrompt = activeStageRun
+    ? activeStageRun.kind === "agent"
+      ? stripVerdictProtocolInstruction(activeStageRun.renderedPrompt)
+      : activeStageRun.renderedPrompt
     : "";
 
   const latestByStageId = new Map<string, WorkflowStageRun>();
@@ -1320,8 +1330,8 @@ export function WorkflowRunView({
             <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-10 text-center text-xs text-zinc-500">
               {t("wf.noStageOutput")}
             </div>
-          ) : activeStageRun.status === "running" && liveStreamTurn ? (
-            <StreamingTurnCard turn={liveStreamTurn} onOpenFile={onOpenFile} />
+          ) : activeStageRun.status === "running" && displayStreamTurn ? (
+            <StreamingTurnCard turn={displayStreamTurn} onOpenFile={onOpenFile} />
           ) : (
             <div className="space-y-3">
               {/* Stage run meta bar */}
@@ -1455,7 +1465,7 @@ export function WorkflowRunView({
               )}
 
               {/* Collapsible rendered prompt */}
-              {activeStageRun.renderedPrompt && (
+              {cleanedRenderedPrompt && (
                 <div className="msg-card rounded-xl border">
                   <button
                     type="button"
@@ -1473,7 +1483,7 @@ export function WorkflowRunView({
                   </button>
                   {showPrompt && (
                     <pre className="max-h-72 overflow-auto border-t border-zinc-800/70 px-3.5 py-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-400">
-                      {activeStageRun.renderedPrompt}
+                      {cleanedRenderedPrompt}
                     </pre>
                   )}
                 </div>

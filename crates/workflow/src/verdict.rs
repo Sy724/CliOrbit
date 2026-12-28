@@ -3,6 +3,7 @@ use serde::Deserialize;
 
 pub const VERDICT_START: &str = "<<<WORKFLOW_VERDICT";
 pub const VERDICT_END: &str = "WORKFLOW_VERDICT>>>";
+pub const VERDICT_PROTOCOL_HEAD: &str = "请在你的回复最末尾严格附加以下结构化结论块";
 
 pub fn verdict_protocol_instruction() -> &'static str {
     "\n\n---\n请在你的回复最末尾严格附加以下结构化结论块（JSON 格式，不要省略起止标记）：\n\
@@ -190,4 +191,45 @@ pub fn strip_verdict_block(text: &str) -> String {
     } else {
         format!("{before}\n\n{after}")
     }
+}
+
+/// Removes the internal verdict protocol instruction appended to Reviewer prompts so UI views stay clean.
+pub fn strip_verdict_protocol_instruction(text: &str) -> String {
+    let mut current = text.to_string();
+    while let Some(head_idx) = current.rfind(VERDICT_PROTOCOL_HEAD) {
+        let mut remove_start = current[..head_idx].trim_end().len();
+        let before_trimmed = &current[..remove_start];
+        let line_start = before_trimmed.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if before_trimmed[line_start..].trim() == "---" {
+            remove_start = current[..line_start].trim_end().len();
+        }
+
+        let remove_end = if let Some(rel_end) = current[head_idx..].find(VERDICT_END) {
+            let mut end = head_idx + rel_end + VERDICT_END.len();
+            let after_end = &current[end..];
+            let ws_len = after_end.len() - after_end.trim_start().len();
+            let next_non_ws = &after_end[ws_len..];
+            if next_non_ws.starts_with("如需打回修改") {
+                let tail_line_len = next_non_ws
+                    .find('\n')
+                    .map(|i| i + 1)
+                    .unwrap_or(next_non_ws.len());
+                end += ws_len + tail_line_len;
+            }
+            end
+        } else {
+            current.len()
+        };
+
+        let before = current[..remove_start].trim_end();
+        let after = current[remove_end..].trim_start();
+        current = if after.is_empty() {
+            before.to_string()
+        } else if before.is_empty() {
+            after.to_string()
+        } else {
+            format!("{before}\n\n{after}")
+        };
+    }
+    current.trim().to_string()
 }

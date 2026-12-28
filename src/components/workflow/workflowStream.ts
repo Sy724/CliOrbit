@@ -4,6 +4,47 @@ import type {
   WorkflowStepStreamEvent,
 } from "../../types";
 
+const VERDICT_START_MARKER = "<<<WORKFLOW_VERDICT";
+const VERDICT_END_MARKER = "WORKFLOW_VERDICT>>>";
+const VERDICT_PROTOCOL_HEAD = "请在你的回复最末尾严格附加以下结构化结论块";
+
+export function stripVerdictProtocolInstruction(text: string): string {
+  if (!text || !text.includes(VERDICT_PROTOCOL_HEAD)) return text.trim();
+  let cleaned = text.replace(
+    /(?:(?:^|\r?\n)[ \t]*---[ \t]*\r?\n+)?请在你的回复最末尾严格附加以下结构化结论块[\s\S]*?WORKFLOW_VERDICT>>>(?:[ \t]*\r?\n+如需打回修改[^\r\n]*)?/g,
+    ""
+  );
+  const headIdx = cleaned.lastIndexOf(VERDICT_PROTOCOL_HEAD);
+  if (headIdx !== -1) {
+    let before = cleaned.slice(0, headIdx).trimEnd();
+    before = before.replace(/(?:^|\r?\n)[ \t]*---[ \t]*$/, "").trimEnd();
+    cleaned = before;
+  }
+  return cleaned.trim();
+}
+
+export function stripVerdictBlock(text: string, isStreaming = false): string {
+  const startIdx = text.lastIndexOf(VERDICT_START_MARKER);
+  if (startIdx === -1) return text.trim();
+  const endIdx = text.indexOf(
+    VERDICT_END_MARKER,
+    startIdx + VERDICT_START_MARKER.length
+  );
+  if (endIdx === -1) {
+    if (!isStreaming) return text.trim();
+    return text
+      .slice(0, startIdx)
+      .trimEnd()
+      .replace(/(?:^|\r?\n)[ \t]*---[ \t]*$/, "")
+      .trimEnd();
+  }
+  const before = text.slice(0, startIdx).trimEnd();
+  const after = text.slice(endIdx + VERDICT_END_MARKER.length).trimStart();
+  if (!after) return before;
+  if (!before) return after;
+  return `${before}\n\n${after}`;
+}
+
 export function applyWorkflowStreamEvent(
   prev: Record<string, ActiveChatTurn>,
   payload: WorkflowStepStreamEvent,
@@ -27,7 +68,9 @@ export function applyWorkflowStreamEvent(
         model: sr?.model ?? st?.model ?? null,
         executionMode: st?.executionMode ?? "default",
         reasoningEffort: st?.reasoningEffort ?? "default",
-        prompt: sr?.renderedPrompt ?? st?.command ?? "",
+        prompt: stripVerdictProtocolInstruction(
+          sr?.renderedPrompt ?? st?.command ?? ""
+        ),
         startedAt: sr?.startedAt ?? now,
         lastActivityAt: now,
         finishedAt: null,

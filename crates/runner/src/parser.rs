@@ -1,4 +1,4 @@
-use crate::ChatStreamEvent;
+use crate::{is_ignorable_cli_stderr, ChatStreamEvent};
 use serde_json::Value;
 use session_hub_core::CliSource;
 use std::collections::HashMap;
@@ -76,6 +76,9 @@ pub fn parse_stream_line(
     }
 
     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        if is_ignorable_cli_stderr(state.source, trimmed) {
+            return Vec::new();
+        }
         // Non-JSON plain text fallback
         state.received_delta = true;
         return vec![ChatStreamEvent::TextDelta {
@@ -533,10 +536,12 @@ fn parse_codex_event(
                 .or_else(|| val.pointer("/error/message"))
                 .and_then(Value::as_str)
             {
-                events.push(ChatStreamEvent::StderrLine {
-                    run_id: run_id.to_string(),
-                    line: msg.to_string(),
-                });
+                if !is_ignorable_cli_stderr(CliSource::Codex, msg) {
+                    events.push(ChatStreamEvent::StderrLine {
+                        run_id: run_id.to_string(),
+                        line: msg.to_string(),
+                    });
+                }
             }
         }
         _ => {}

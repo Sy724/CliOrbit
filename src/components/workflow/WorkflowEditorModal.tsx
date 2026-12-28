@@ -549,7 +549,9 @@ export function WorkflowEditorModal({
                               />
                             </div>
                             <span className="mt-1 max-w-full truncate font-mono text-micro text-zinc-500">
-                              {cliInfo?.version ?? t("newChat.notInstalled")}
+                              {installed
+                                ? cliInfo?.version || t("cliModal.installed")
+                                : t("newChat.notInstalled")}
                             </span>
                           </button>
                         );

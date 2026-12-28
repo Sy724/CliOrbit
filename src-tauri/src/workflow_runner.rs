@@ -12,7 +12,8 @@ use session_hub_runner::{
 use session_hub_workflow::{
     build_ai_architect_prompt, decide_next_transition, inspect_workspace_profile,
     parse_ai_architect_output, parse_verdict, pick_cli_for_role, recommend_workflow_plan,
-    render_stage_prompt_with_mode, truncate_utf8_tail, HumanAction, PromptRenderContext,
+    render_stage_prompt_with_mode, strip_verdict_protocol_instruction, truncate_utf8_tail,
+    HumanAction, PromptRenderContext,
     PromptResumeMode, StageKind, StageRole, StageRunStatus, StageVerdict, TransitionOutcome,
     VerdictConfidence, VerdictDecision, WorkflowCostTier, WorkflowRecommendation, WorkflowRun,
     WorkflowRunStatus, WorkflowStage, WorkflowStageRun,
@@ -774,6 +775,11 @@ async fn execute_workflow_loop(
         } else {
             stage.command.clone().unwrap_or_default()
         };
+        let display_prompt = if stage.kind == StageKind::Agent {
+            strip_verdict_protocol_instruction(&rendered_prompt)
+        } else {
+            rendered_prompt.clone()
+        };
 
         let mut sr = WorkflowStageRun {
             id: stage_run_id.clone(),
@@ -793,7 +799,7 @@ async fn execute_workflow_loop(
             session_id: existing_nid
                 .as_ref()
                 .map(|nid| format!("{}:{nid}", stage.source.as_str())),
-            rendered_prompt: rendered_prompt.clone(),
+            rendered_prompt: display_prompt,
             output_text: String::new(),
             command_exit_code: None,
             status: StageRunStatus::Running,

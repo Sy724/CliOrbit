@@ -77,6 +77,19 @@ export function NewChatModal({
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
 
+  const selectedCliInstalled =
+    trackedClis.length === 0 ||
+    trackedClis.some((c) => c.source === source && c.installed);
+
+  useEffect(() => {
+    if (
+      trackedClis.some((c) => c.installed) &&
+      !trackedClis.some((c) => c.source === source && c.installed)
+    ) {
+      setSource(preferredDefault);
+    }
+  }, [trackedClis, source, preferredDefault]);
+
   useEffect(() => {
     setModel("");
     let cancelled = false;
@@ -118,7 +131,7 @@ export function NewChatModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim()) return;
+    if (!prompt.trim() || !selectedCliInstalled) return;
     onStart({
       source,
       workspacePath: workspacePath.trim(),
@@ -190,7 +203,9 @@ export function NewChatModal({
                     />
                   </div>
                   <span className="mt-1 max-w-full truncate font-mono text-micro text-zinc-500">
-                    {cli.version ?? t("newChat.notInstalled")}
+                    {cli.installed
+                      ? cli.version || t("cliModal.installed")
+                      : t("newChat.notInstalled")}
                   </span>
                 </button>
               );
@@ -304,7 +319,8 @@ export function NewChatModal({
                   composingRef.current,
                   lastCompositionEndRef.current
                 ) &&
-                prompt.trim()
+                prompt.trim() &&
+                selectedCliInstalled
               ) {
                 e.preventDefault();
                 onStart({
@@ -337,7 +353,7 @@ export function NewChatModal({
           </button>
           <button
             type="submit"
-            disabled={!prompt.trim()}
+            disabled={!prompt.trim() || !selectedCliInstalled}
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-4 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40"
           >
             <Send className="h-3.5 w-3.5" />

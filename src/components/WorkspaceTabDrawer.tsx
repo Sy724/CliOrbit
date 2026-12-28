@@ -203,18 +203,36 @@ export function WorkspaceTabDrawer({
     return <Plus className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
   };
 
-  // Always keep terminalHost mounted so PTYs stay alive even when closed or on Summary/other tabs
-  if (mode === "closed") {
-    return <div className="hidden">{terminalHost}</div>;
-  }
+  // Always keep terminalHost at a single stable React tree position so PTYs stay alive
+  // across closed / summary / tabs transitions (and maximized toggles).
+  const isClosed = mode === "closed";
+  const isSummary = mode === "summary";
+  const isTabs = mode === "tabs";
+  const showTerminal = isTabs && activeTab?.kind === "terminal";
 
-  if (mode === "summary") {
-    const summaryWidth = Math.max(
-      260,
-      Math.min(460, Math.min(maxWidth, drawerWidth))
-    );
-    return (
-      <div className="flex h-full shrink-0">
+  const summaryWidth = Math.max(
+    260,
+    Math.min(460, Math.min(maxWidth, drawerWidth))
+  );
+  const safeMax = Math.max(360, Math.floor(maxWidth));
+  const tabsWidth = Math.min(safeMax, Math.max(420, drawerPreviewWidth));
+  const hasGitChanges =
+    Boolean(gitInfo?.isRepo) &&
+    ((gitInfo?.files.length ?? 0) > 0 ||
+      (gitInfo?.totalAdditions ?? 0) > 0 ||
+      (gitInfo?.totalDeletions ?? 0) > 0);
+
+  return (
+    <div
+      className={
+        isClosed
+          ? "hidden"
+          : isTabs && maximized
+            ? "flex h-full min-w-0 flex-1"
+            : "flex h-full shrink-0"
+      }
+    >
+      {isSummary && (
         <ResizeHandle
           title={t("layout.resizeTooltip")}
           onDragStart={() => {
@@ -228,10 +246,38 @@ export function WorkspaceTabDrawer({
           }}
           onReset={() => onChangeDrawerWidth(320)}
         />
-        <aside
-          style={{ width: summaryWidth }}
-          className="drawer-pane flex h-full min-w-0 shrink-0 flex-col border-l border-zinc-800/80"
-        >
+      )}
+      {isTabs && !maximized && (
+        <ResizeHandle
+          title={t("layout.resizeTooltip")}
+          onDragStart={() => {
+            dragStartWidthRef.current = tabsWidth;
+          }}
+          onDragMove={(dx) => {
+            const next = Math.round(
+              Math.max(420, Math.min(safeMax, dragStartWidthRef.current - dx))
+            );
+            onChangeDrawerPreviewWidth(next);
+          }}
+          onReset={() => onChangeDrawerPreviewWidth(Math.min(safeMax, 680))}
+        />
+      )}
+      <aside
+        style={
+          isClosed
+            ? undefined
+            : isSummary
+              ? { width: summaryWidth }
+              : maximized
+                ? undefined
+                : { width: tabsWidth }
+        }
+        className={`drawer-pane flex h-full min-w-0 flex-col border-l border-zinc-800/80 ${
+          isTabs && maximized ? "flex-1" : "shrink-0"
+        }`}
+      >
+        {/* Summary header */}
+        {isSummary && (
           <div
             {...titlebarDragProps}
             className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/70 px-3.5"
@@ -260,61 +306,14 @@ export function WorkspaceTabDrawer({
               </Tooltip>
             </div>
           </div>
+        )}
 
-          <div className="flex-1 overflow-y-auto">
-            <SummaryCard
-              workspacePath={inferredProjectRoot ?? workspacePath}
-              gitInfo={gitInfo}
-              loadingGit={loadingGit}
-              mode="panel"
-              onRefreshGit={onRefreshGit}
-              onOpenChangesTab={onOpenChangesTab}
-              onNotify={onNotify}
-            />
-          </div>
-          <div className="hidden">{terminalHost}</div>
-        </aside>
-      </div>
-    );
-  }
-
-  // mode === "tabs"
-  const safeMax = Math.max(360, Math.floor(maxWidth));
-  const tabsWidth = Math.min(safeMax, Math.max(420, drawerPreviewWidth));
-  const hasGitChanges =
-    Boolean(gitInfo?.isRepo) &&
-    ((gitInfo?.files.length ?? 0) > 0 ||
-      (gitInfo?.totalAdditions ?? 0) > 0 ||
-      (gitInfo?.totalDeletions ?? 0) > 0);
-
-  return (
-    <div className={`flex h-full min-w-0 ${maximized ? "flex-1" : "shrink-0"}`}>
-      {!maximized && (
-        <ResizeHandle
-          title={t("layout.resizeTooltip")}
-          onDragStart={() => {
-            dragStartWidthRef.current = tabsWidth;
-          }}
-          onDragMove={(dx) => {
-            const next = Math.round(
-              Math.max(420, Math.min(safeMax, dragStartWidthRef.current - dx))
-            );
-            onChangeDrawerPreviewWidth(next);
-          }}
-          onReset={() => onChangeDrawerPreviewWidth(Math.min(safeMax, 680))}
-        />
-      )}
-      <aside
-        style={maximized ? undefined : { width: tabsWidth }}
-        className={`drawer-pane flex h-full min-w-0 flex-col border-l border-zinc-800/80 ${
-          maximized ? "flex-1" : "shrink-0"
-        }`}
-      >
         {/* Browser-style tab bar */}
-        <div
-          {...titlebarDragProps}
-          className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-2.5 select-none"
-        >
+        {isTabs && (
+          <div
+            {...titlebarDragProps}
+            className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-2.5 select-none"
+          >
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((item) => {
               const isActive = activeTab?.id === item.id;
@@ -433,11 +432,26 @@ export function WorkspaceTabDrawer({
               </button>
             </Tooltip>
           </div>
-        </div>
+          </div>
+        )}
 
-        {/* Active Tab Content */}
+        {/* Active Drawer / Tab Content */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {activeTab?.kind === "new" && (
+          {isSummary && (
+            <div className="flex-1 overflow-y-auto">
+              <SummaryCard
+                workspacePath={inferredProjectRoot ?? workspacePath}
+                gitInfo={gitInfo}
+                loadingGit={loadingGit}
+                mode="panel"
+                onRefreshGit={onRefreshGit}
+                onOpenChangesTab={onOpenChangesTab}
+                onNotify={onNotify}
+              />
+            </div>
+          )}
+
+          {isTabs && activeTab?.kind === "new" && (
             <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-8 py-10">
               <div className="w-full max-w-md space-y-7">
                 <div className="relative">
@@ -539,7 +553,7 @@ export function WorkspaceTabDrawer({
             </div>
           )}
 
-          {activeTab?.kind === "changes" && (
+          {isTabs && activeTab?.kind === "changes" && (
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
@@ -560,7 +574,7 @@ export function WorkspaceTabDrawer({
             </Suspense>
           )}
 
-          {activeTab?.kind === "file" && (
+          {isTabs && activeTab?.kind === "file" && (
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
@@ -584,10 +598,11 @@ export function WorkspaceTabDrawer({
             </Suspense>
           )}
 
-          {/* Persistently mounted terminal PTY host (hidden when another tab kind is active) */}
+          {/* Persistently mounted terminal PTY host (hidden when closed, on summary, or on another tab kind) */}
           <div
+            key="persistent-terminal-host"
             className={
-              activeTab?.kind === "terminal"
+              showTerminal
                 ? "flex min-h-0 flex-1 flex-col overflow-hidden"
                 : "hidden"
             }

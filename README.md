@@ -4,8 +4,8 @@
 
 # CliOrbit
 
-**面向 macOS 与 Windows（64 位）的一站式本地 AI CLI 统一工作台**  
-*A native desktop hub (macOS Liquid Glass & Windows 10/11 x64) to unify AI CLI sessions, track Token & API costs, run parallel chats, and work with an integrated PTY terminal & Git drawer.*
+**面向 macOS 与 Windows（64 位）的轻量级多 Agent 协同工作台**  
+*A native desktop hub (macOS Liquid Glass & Windows 10/11 x64) featuring deterministic Multi-Agent Workflows, Git Worktree isolation, unified AI CLI sessions, Token & API cost analytics, and an integrated Workspace Drawer (Files · Git · PTY Terminal).*
 
 [![Version](https://img.shields.io/badge/version-0.2.1-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/Sy724/CliOrbit)
@@ -15,14 +15,14 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
-[界面预览](#-界面预览) · [核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [本地安装](#-本地构建与安装) · [使用教程](#-使用教程) · [快捷键](#-快捷键) · [架构设计](#-架构设计) · [隐私说明](#-本地优先与隐私)
+[多 Agent 工作流](#-多-agent-协同工作流) · [界面预览](#-界面预览) · [核心特性](#-核心特性) · [支持工具](#-支持的-ai-cli) · [安装构建](#-本地构建与安装) · [使用教程](#-使用教程) · [架构设计](#-架构设计) · [隐私说明](#-本地优先与隐私)
 
 <br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/workflow-pipeline.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
-  <img src="docs/screenshots/overview-dark.png" alt="CliOrbit 主界面预览" width="100%" />
+  <img src="docs/screenshots/workflow-pipeline.png" alt="CliOrbit 多 Agent 协同工作流主界面" width="100%" />
 </picture>
 
 </div>
@@ -33,34 +33,107 @@
 
 当你日常同时使用 **Claude Code**、**Codex CLI**、**Antigravity (`agy`)** 等多个终端 AI 编程工具时，很快会遇到这些痛点：
 
-- **会话分散**：不同 CLI 的历史对话各自存放在 `~/.claude`、`~/.codex`、`~/.gemini/antigravity` 等不同目录与格式里，跨工具找一次历史问答极其困难。
-- **黑盒等待与多任务割裂**：开多个终端窗口并行跑任务难以管理，命令行输出杂乱或无法按轮次定位文件改动。
-- **Token 与成本不透明**：缺少跨工具、按时间/模型/项目维度的统一 Token 与缓存命中率统计。
-- **缺少轻量协同工作台**：在查看对话时经常需要随手看文件树、Diff、提交 Git 或在项目目录里执行终端命令。
+- **多模型协同靠人工搬运**：想让 Codex 出方案、Claude 审查、Agy 实现、再跑测试与最终验收，传统方式只能在不同终端窗口之间反复复制粘贴上下文和 Diff，缺少客观门禁与自动打回机制。
+- **重型编排成本高、不可控**：养一个常驻 LLM 当协调者（Coordinator）既烧上下文又容易偏航，一旦误放行或卡住很难精准中断与回退。
+- **会话分散与黑盒等待**：不同 CLI 的历史对话各自存放在 `~/.claude`、`~/.codex`、`~/.gemini/antigravity` 等目录里，难以统一检索、跨端续聊或按轮次追踪改动。
+- **Token 与成本不透明**：缺少跨工具、按小时/按天/模型/项目维度的统一 Token、缓存命中率与等效 API 费用统计。
 
-**CliOrbit** 用 **Rust + Tauri v2** 原生构建，100% 本地运行、极低内存占用，将你本机的所有 AI CLI 会话、实时对话流、内置终端、文件改动与 Token 账单统一在一个流畅的 macOS / Windows 桌面应用里。
+**CliOrbit** 用 **Rust + Tauri v2** 原生构建，100% 本地运行。它以**轻量级确定性状态机**为核心打造了多 Agent 协同工作流引擎，同时将历史会话管理、实时对话流、统一代码/Git/PTY 终端抽屉与 Token 账单整合在一个流畅的 macOS / Windows 桌面工作台中。
+
+---
+
+## 🔄 多 Agent 协同工作流
+
+CliOrbit 的工作流模式采用 **Hub-and-Spoke 中心化确定性编排**——**不额外养一个昂贵的 Coordinator 大模型**，所有跨阶段交接、真实 Diff 校验、结构化结论解析、自动打回与预算熔断都由 Rust 状态机精准控制：
+
+```mermaid
+flowchart LR
+    P["1. 方案设计<br/>(Codex · Plan)"]
+    R["2. 方案审查<br/>(Claude · Reviewer)"]
+    I["3. 代码实现<br/>(Agy · Auto)"]
+    T["4. 测试门禁<br/>(Shell Command)"]
+    V["5. 最终验收<br/>(Codex · Git Diff)"]
+    D["交付与合并<br/>(Worktree / AI Commit)"]
+
+    P --> R
+    R -- "PASS (暂停人工确认)" --> I
+    R -- "REJECT (带问题自动打回)" --> P
+    I --> T
+    T -- "exit ≠ 0 (附尾部报错)" --> I
+    T -- "exit 0" --> V
+    V -- "PASS" --> D
+    V -- "REJECT (上限内自动返工)" --> I
+```
+
+### 工作流界面预览
+
+#### 流水线执行、软中断暂停与可选阶段回退
+
+阶段状态条实时呈现各 CLI 角色、轮次耗时与累计 Token/缓存/预算；**误点放行后可随时点击「中断」**进入 `待人工确认` 状态，安全选择**重试当前阶段**、**回退至任意前置阶段**（可选留空全新重跑或填意见续聊原会话）、**跳过**或**彻底终止**，同时对脏工作区改动给出醒目提醒：
+
+![CliOrbit 多 Agent 工作流流水线与软中断回退](docs/screenshots/workflow-pipeline.png)
+
+#### 智能编排快速发起（技术栈探测 + 规则/AI 匹配）
+
+选择项目目录并输入一句话目标，自动探测语言、框架与验证命令，实时匹配最优多 CLI 流水线（也支持一键调用「AI 深度编排」），并在启动前统一配置**成本档位**、**预算熔断上限**与 **Git Worktree 隔离**：
+
+![CliOrbit 智能工作流快速发起](docs/screenshots/workflow-quickstart.png)
+
+#### Git Worktree 隔离交付与 AI Commit 生成
+
+工作流完成后弹出统一交付弹窗，支持在 **Squash（推荐）/ Merge Commit / Rebase + FF / 仅提交到隔离分支 / 应用到主工作区（不提交）/ 放弃清理** 之间自由选择，合并冲突自动回滚主工作区；**严格基于真实 Git Diff** 一键生成中/英 Conventional Commit Message：
+
+![CliOrbit Worktree 交付合并与 AI Commit 弹窗](docs/screenshots/workflow-delivery.png)
+
+### 工作流核心能力
+
+#### 1. 灵活编排与智能启动
+- **3 套内置模板 + 可视化编辑器**：内置 **`四段协同交付`**、**`编码 + 测试门禁 + 互审`**、**`双模型只读架构评审`**；可视化编辑阶段顺序、CLI 工具、模型与思考深度、权限模式、上下文注入开关、暂停门禁与打回目标（重排阶段时自动清理失效打回目标）。
+- **模板导入 / 导出 & 智能推荐**：支持 JSON 导入导出、一键恢复预设；自动探测 Rust / Tauri / Node / Python / Go 项目技术栈与测试命令，同时支持即时启发式匹配与 **AI 深度编排**。
+
+#### 2. 客观上下文交接与质量门禁
+- **基准 Commit 真实 Diff**：启动时记录 `base_commit_sha`（Worktree 模式下结合 `merge-base`），即使 Agent 在阶段内自行执行了 `git commit` 或新建了**未跟踪子目录文本文件**，下游验收阶段也能拿到完整客观的变更内容（自动排除 lockfile、构建产物与二进制文件）。
+- **结构化 Verdict 协议（UI 隐形）**：Reviewer 阶段自动注入 `PASS / REJECT` 哨兵协议并在 UI 展示与下游注入时自动剥离；采用三级解析（严格哨兵块 → JSON 代码块 → 保守语义推断，低置信度**强制暂停交由人工确认**）。
+- **Shell 自动门禁与打回闭环**：可插入 `cargo test`、`pnpm build` 等命令节点；非零退出或 Reviewer 严格判定 `REJECT` 时，在 `max_reject_loops` 上限内自动带着问题清单/报错尾部日志打回目标阶段返工。
+
+#### 3. 容错与安全机制（v0.2.1 强化）
+- **软中断 + 任意前置阶段回退**：运行中点击「中断」会立即终止子进程（不污染 `stage_sessions`）并安全进入 `WaitingHuman`，**未完成阶段自动隐藏「通过并继续」防止二次误操作**；已完成、已取消或失败的运行同样支持回退至任意阶段重跑。
+- **回退波次上下文净化 & 会话可控**：回退到上游阶段后，自动清除下游 `reject_loops` 计数以及旧波次的下游产出/过期测试结果，杜绝旧内容倒灌；提供「**保留目标阶段原会话（续聊）**」勾选框（默认：有修改意见勾选续聊，无意见重置冷启动）。
+- **脏工作区提醒 & 超时保护 & 并发同步**：被中断阶段具备写权限（`auto` / `acceptEdits`）且工作区存在未提交变更时自动警示并直达 Diff；Agent 阶段强制受 `timeout_seconds` 超时保护（自动中止并置为 `stage_timeout`）；取消/删除/清理 Worktree 前等待后台循环退出，消除竞态与孤儿写入。
+
+#### 4. 极致的 Token 成本治理
+- **三级成本档位（Eco / Standard / Strict）**：按需控制 Diff 紧凑度、验收轮数上限与审查强度。
+- **跨阶段热会话复用 + 增量 Prompt**：开启「同 CLI 跨阶段复用」时，同一 CLI 后续阶段仅发送新增 Delta 产出，最大化命中 Prompt Cache。
+- **0-Token 空 Diff 预检短路**：写代码阶段结束后若工作区无任何真实改动，直接本地拦截并打回实现阶段，避免白白唤醒昂贵验收模型。
+- **SHA-256 Diff 去重与预算熔断**：同一会话连续收到相同 Diff 时自动省略；支持设置美元预算上限（`max_budget_usd`），触达后自动暂停熔断（继续、重试、跳过或回退时明确解除本次上限）。
+- **单源定向索引同步**：每个 Agent 阶段结束后仅增量同步对应 CLI 源，毫秒级刷新费用与预算统计。
+
+#### 5. Git Worktree 物理隔离
+- 开启隔离后，每条工作流在独立分支（`cliorbit/wf-*`）与独立目录中执行，完全不污染主工作区；
+- **规范化工作区归并**：已清理的隔离 Worktree 会话自动归并回原项目目录分组下显示，历史可追溯；
+- 若 Worktree 已清理，系统会安全拦截原位重试/回退并引导「再次运行」。
 
 ---
 
 ## 🖼 界面预览
 
-### 会话内置 PTY 终端与 Git 变更工作台
+### 统一右侧工作区抽屉（文件预览 · Git 变更 · 持久 PTY 终端）
 
-会话列表一键折叠释放空间，底部直接打开与当前会话 1:1 绑定的原生 PTY 终端（`xterm.js` + `portable-pty`），右侧同步预览 Git 变更文件、逐行 Diff 与一键提交推送：
+会话模式与工作流模式复用同一套右侧多标签抽屉（`WorkspaceTabDrawer`），支持一键折叠会话列表释放空间，同步浏览文件树与逐行 Diff，并在原生 PTY 终端（`xterm.js` + `portable-pty`）中持续保活执行命令：
 
-![CliOrbit 内置 PTY 终端与 Git 变更工作台](docs/screenshots/workbench-terminal.png)
+![CliOrbit 统一右侧工作区抽屉与 PTY 终端](docs/screenshots/workbench-terminal.png)
 
-### Token 消耗与 API 成本分析看板
+### Token 消耗与 API 成本分析看板（含今日按小时趋势）
 
-跨 Claude Code、Codex CLI、Antigravity 自动汇总每日 Token 趋势、Prompt 缓存命中率、按 CLI 来源分布，以及模型与项目目录维度的等效 API 费用明细：
+跨 Claude Code、Codex CLI、Antigravity 自动汇总**今日按小时** / 近 7 天 / 30 天 / 90 天 / 全部 Token 趋势、Prompt 缓存命中率、按 CLI 来源分布，以及模型与项目目录维度的等效 API 费用明细：
 
 ![CliOrbit Token 消耗与成本分析看板](docs/screenshots/analytics.png)
 
 ### 深色 / 浅色双主题与可折叠三栏布局
 
-完整适配深色、浅色与跟随系统主题；支持左侧导航（`⌘B` / `Ctrl+B`）、会话列表（`⌘⇧B` / `Ctrl+Shift+B`）独立折叠，以及终端收起后的底部紧凑运行状态条：
+完整适配深色、浅色与跟随系统主题；支持左侧导航（`⌘B` / `Ctrl+B`）、会话列表（`⌘⇧B` / `Ctrl+Shift+B`）独立折叠，以及多栏宽高拖拽调整与双击重置：
 
-| 深色模式（Dark Mode） | 浅色模式（Light Mode · 终端收起状态条） |
+| 深色模式（Dark Mode） | 浅色模式（Light Mode） |
 | :---: | :---: |
 | ![CliOrbit 深色模式](docs/screenshots/overview-dark.png) | ![CliOrbit 浅色模式](docs/screenshots/overview-light.png) |
 
@@ -68,45 +141,40 @@
 
 ## ✨ 核心特性
 
-### 1. 跨 CLI 统一会话索引与全局检索
-- **实时增量同步**：基于 `SQLite + FTS5` 与跨平台原生文件监听（macOS `FSEvents` / Windows `ReadDirectoryChangesW`），自动增量解析本地会话日志，无需手动刷新。
-- **全生命周期管理**：支持按 CLI 来源 / 项目目录筛选、**置顶**、**归档**，以及对**已归档会话的本地文件安全永久删除**（含二次确认与路径边界校验）。
-- **高效导航**：支持 `⌘K` / `Ctrl+K` 全局中英文全文检索；对话区左侧内置精准**对话轮次导航条（Turn Minimap）**，全面兼容 **Claude Code / Codex CLI / Antigravity**，悬停实时预览提问摘要并点击直达。
+### 1. 多 Agent 协同工作流（核心亮点）
+- 确定性 Rust 状态机编排 Claude Code / Codex CLI / Antigravity 与 Shell 验证门禁；
+- 支持软中断暂停、任意前置阶段回退、会话复用/重置开关、脏工作区提醒、回退波次上下文净化与 Agent 阶段超时保护；
+- 支持 Git Worktree 物理隔离、统一交付合并弹窗（Squash / Merge Commit / Rebase FF / 仅提交 / 应用未提交）与基于真实 Diff 的 AI Commit Message 生成；
+- 内置 Eco/Standard/Strict 成本档位、0-Token 空 Diff 预检、Diff SHA-256 去重与预算熔断保护。
 
-### 2. 多会话并行对话与实时运行时观测
+### 2. 跨 CLI 统一会话索引与全局检索
+- **实时增量同步**：基于 `SQLite + FTS5` 与跨平台原生文件监听（macOS `FSEvents` / Windows `ReadDirectoryChangesW`），自动增量解析本地会话日志，支持按单 CLI 源定向同步（`sync_source`）。
+- **全生命周期管理**：支持按 CLI 来源 / 项目目录筛选、隐藏工作流派生会话、**置顶**、**归档**，以及对**已归档会话的本地文件安全永久删除**（含二次确认与路径边界校验）。
+- **高效导航**：支持 `⌘K` / `Ctrl+K` 全局中英文全文检索；对话区左侧内置精准**对话轮次导航条（Turn Minimap）**，全面兼容 Claude Code / Codex CLI / Antigravity。
+
+### 3. 多会话并行对话与实时运行时观测
 - **并行执行**：支持同时在多个项目/多个 CLI 中并发发起或续聊对话，互不阻塞，支持随时中止与失败重试。
-- **实时运行时状态面板**：在保持默认对话简洁阅读体验的同时，流式生成期间实时显示**当前阶段**（启动 / 思考 / 调用工具 / 输出回复）、**动态耗时计时器**、思考尾部预览、工具执行状态与可一键展开的「运行详情」时间线；已完成对话支持按单轮就地展开「运行过程」。
-- **无缝跨端续聊与容错**：
-  - **Codex 写锁冲突自动处理**：当目标会话正被 VS Code Codex 插件占锁时，自动继承完整上下文执行 `codex exec fork` 无缝续聊并统一归并显示，同时将新建/分叉会话提升为交互式来源，使其在 VS Code 插件侧边栏可见。
-  - **Antigravity Desktop ↔ CLI 续聊**：自动将 Desktop 会话 1:1 关联至 `agy` CLI 续聊轨迹，保持单一会话视图不产生重复条目。
-  - **跨 CLI 上下文转交（Handoff）**：一键提炼当前会话摘要、改动文件与上下文，无缝转交给另一个 CLI 继续工作。
-- **精细控制与舒适输入**：支持按 CLI 动态拉取模型列表、按模型动态适配思考深度（Reasoning Effort）、切换执行权限模式（Default / Plan / Accept Edits / Auto）、`/` 快捷 Prompt 模板，以及**输入框顶部拖拽调整高度**（双击重置、自动记忆）。
+- **实时运行时状态面板**：流式生成期间实时显示当前阶段（启动 / 思考 / 调用工具 / 输出回复）、动态耗时计时器、工具执行状态与「运行详情」时间线；已完成对话支持按单轮就地展开「运行过程」，自动过滤 MCP OAuth stderr 噪音。
+- **无缝跨端续聊与转交**：
+  - **Codex 写锁冲突自动处理**：当目标会话正被 VS Code Codex 插件占锁时，自动执行 `codex exec fork` 无缝续聊并归并显示，完成后提升为交互式来源。
+  - **Antigravity Desktop ↔ CLI 续聊**：自动关联 Desktop 会话与 `agy` CLI 续聊轨迹，保持单一会话视图。
+  - **跨 CLI 转交 / 升级为工作流**：一键提炼当前会话摘要与改动文件，转交给另一个 CLI 继续工作或**直接升级为多 Agent 协同工作流**。
 
-### 3. 会话级内置真终端（PTY + xterm.js）
-- **原生 PTY 内核**：基于 Rust `portable-pty` 在 macOS 上拉起系统登录 Shell（`$SHELL -l`），在 Windows 上通过 ConPTY 自动探测并拉起 `pwsh` / Windows PowerShell / `cmd`，自动进入当前会话对应项目目录，完整支持 ANSI 256 色 / Truecolor、中文多字节流与交互式 CLI。
-- **与会话 1:1 绑定**：每个会话独立维护自己的多标签终端与展开/收起状态；切换会话或收起终端时，后台进程持续运行不中断。
-- **融合界面与灵活收起**：支持顶部拖拽调整高度（无残留黑边）、顶部按钮实时绿点角标提示、底部紧凑折叠展开条一键恢复，以及 `⌃\`` / `⌘J`（Windows：`Ctrl+J`）全局快捷键随时呼出。
+### 4. 统一右侧工作区抽屉（文件 · Git · 持久 PTY 终端）
+- **原生 PTY 内核**：基于 `portable-pty` 在 macOS 上拉起登录 Shell（`$SHELL -l`），在 Windows 上通过 ConPTY 自动探测 `pwsh` / PowerShell / `cmd`，自动进入当前项目/Worktree 目录。
+- **多标签保活与跨模式复用**：会话与工作流共享同一套右侧抽屉（文件预览、Git 变更、多标签终端），切换视图或收起抽屉时后台进程持续保活运行。
+- **本轮改动追踪 & Git 操作**：点击回复徽章聚焦该轮读写文件与 Diff，支持切换/新建分支、Stage & Commit、Pull 与 Push。
 
-### 4. 精准 Token 与费用统计看板
-- **按轮次精准记账**：解析每轮真实时间戳与模型，自动换算 API 等价成本与 Prompt 缓存命中率。
-- **多维可视化**：支持今日 / 近 7 天 / 30 天 / 90 天 / 全部时间范围，按日期趋势、CLI 来源、模型分布、项目排行立体展示。
-- **系统托盘常驻**：macOS 菜单栏 / Windows 系统托盘实时展示并行任务数、今日 Token 消耗与估算费用，支持关闭窗口最小化到托盘与开机自启（macOS `LaunchAgent` / Windows 注册表 `HKCU\...\Run`）。
-
-### 5. 右侧代码抽屉与 Git 工作台
-- **跨 CLI 本轮改动追踪**：点击任意 Assistant 回复或「本轮改动」徽章，右侧抽屉自动聚焦该轮次读写/修改的文件列表与改动 Diff（支持 Claude Code、Codex `apply_patch` 与 Antigravity 文件工具）。
-- **完整项目浏览与代码检索**：内置 VS Code 风格目录树（支持文件名快速搜索）与代码高亮预览（支持代码块折叠与页内查找），一键在 VS Code / Cursor / Finder（或 Windows 文件资源管理器）中打开。
-- **内建 Git 面板**：查看变更文件与单文件 Diff、切换或新建分支、一键 Stage & Commit、Pull 与 Push。
-
-### 6. 原生跨平台桌面体验与中英双语
-- macOS 采用原生 Overlay 标题栏、交通灯安全避让与 **Liquid Glass 液态玻璃**多栏界面；Windows 采用原生标题栏与 Win11 Mica 质感（Win10 自动回退实色），窗口材质自动随应用主题同步；
-- 左侧面板（`⌘B` / `Ctrl+B`）与会话列表（`⌘⇧B` / `Ctrl+Shift+B`）均可独立折叠，会话列表、右侧抽屉、终端与输入框高度/宽度均支持拖拽调节与双击重置；
-- 完整适配 **深色 / 浅色 / 跟随系统** 三种主题，支持正文/预览/文件树字号与字体自定义，内置 **中文 / English** 一键切换。
+### 5. 精准 Token 与费用统计看板 + 原生桌面体验
+- **按小时/按天精准记账**：「今日」视图自动展示按小时 Token 堆叠趋势图，实时计算缓存命中率与 API 等价成本。
+- **系统托盘常驻 & 懒加载优化**：托盘实时展示并行任务数、今日 Token 与估算费用，支持关闭最小化到托盘与开机自启；前端已对托盘弹窗、抽屉、终端、统计图表与各弹窗做懒加载与代码分包。
+- **双主题与中英双语**：macOS 原生 Liquid Glass 液态玻璃 / Windows 11 Mica 质感（Win10 实色回退），内置中文 / English 一键切换。
 
 ---
 
 ## 🤖 支持的 AI CLI
 
-### 深度集成（完整会话索引 + 实时续聊 + Token 统计 + 运行时观测）
+### 深度集成（完整会话索引 + 实时续聊 + 多 Agent 工作流 + Token 统计）
 
 | 工具 | 厂商 | 命令 | 本地数据目录 |
 | :--- | :--- | :--- | :--- |
@@ -129,7 +197,7 @@
 | `⌘K` / `Ctrl+K` | 全局全文检索会话（若会话列表已折叠会自动展开） |
 | `⌘B` / `Ctrl+B` | 折叠 / 展开左侧导航面板 |
 | `⌘⇧B` / `Ctrl+Shift+B` | 折叠 / 展开会话列表 |
-| `⌃\`` / `⌘J` / `Ctrl+J` | 展开 / 收起当前会话的内置终端 |
+| `⌃\`` / `⌘J` / `Ctrl+J` | 展开 / 收起当前工作区的终端标签页 |
 | `⌘K` / `Ctrl+K`（终端聚焦时） | 清空当前终端屏幕缓冲 |
 | `/`（输入框首字符） | 呼出快捷 Prompt 模板菜单 |
 | `Enter` / `Shift+Enter` | 发送消息 / 换行 |
@@ -140,18 +208,22 @@
 
 ```mermaid
 flowchart LR
-    UI["React 19 + TS + Tailwind v4<br/>(SessionList / Conversation / xterm.js / Recharts)"]
-    Tauri["Tauri v2 Host (src-tauri)<br/>Commands · FS Watcher · PTY · Git · Tray & Platform"]
+    UI["React 19 + TS + Tailwind v4<br/>(Sessions · Workflows · WorkspaceDrawer · Recharts)"]
+    Tauri["Tauri v2 Host (src-tauri)<br/>workflow_runner · git · terminal · watcher · tray"]
     Core["crates/core<br/>Models · CLI Discovery · Pricing"]
+    Workflow["crates/workflow<br/>State Machine · Prompt · Verdict · Planner"]
     Adapters["crates/adapters<br/>Claude · Codex · Antigravity"]
-    Indexer["crates/indexer<br/>SQLite + FTS5 · Archives · Stats"]
+    Indexer["crates/indexer<br/>SQLite + FTS5 · workflow_store · sync_source"]
     Runner["crates/runner<br/>Streaming Subprocess · Handoff"]
     Disk[("Local CLI Stores<br/>~/.claude · ~/.codex · ~/.gemini")]
 
     UI <-->|"IPC / Events"| Tauri
+    Tauri --> Workflow
     Tauri --> Indexer
     Tauri --> Runner
+    Indexer --> Workflow
     Indexer --> Adapters
+    Workflow --> Core
     Adapters --> Core
     Runner --> Core
     Adapters <--> Disk
@@ -164,16 +236,17 @@ flowchart LR
 CliOrbit/
 ├── crates/
 │   ├── core/            # 统一数据模型、16+ CLI 自动探测与 API 等价定价表
+│   ├── workflow/        # 确定性状态机、Prompt 渲染/压缩、Verdict 三级解析、智能规划与模板
 │   ├── adapters/        # 本地会话适配器（Claude / Codex / Antigravity Desktop+CLI）
-│   ├── indexer/         # SQLite + FTS5 增量索引、置顶/归档/删除、按轮次 Token 统计
+│   ├── indexer/         # SQLite + FTS5 增量/单源同步、工作流持久化、别名归并、按轮次统计
 │   └── runner/          # 流式子进程执行器、结构化事件解析、模型探测与跨 CLI 转交
-├── src-tauri/           # Tauri v2 宿主：命令路由、跨平台文件监听、PTY 终端、Git、托盘与自启
-└── src/                 # React 19 + TypeScript + Tailwind CSS v4 前端（中英双语 + 深浅主题）
+├── src-tauri/           # Tauri v2 宿主：workflow_runner 编排器、Worktree/Diff、PTY、托盘与更新
+└── src/                 # React 19 + TypeScript + Tailwind CSS v4 前端（懒加载分包 + 双语双主题）
 ```
 
 ### 技术栈
 
-- **桌面宿主与后端**：Rust 2021、Tauri v2、`rusqlite` (SQLite + FTS5)、`portable-pty`、`tokio`、`notify`
+- **桌面宿主与后端**：Rust 2021、Tauri v2、`rusqlite` (SQLite + FTS5)、`portable-pty`、`tokio`、`notify`、`sha2`
 - **前端界面**：React 19、TypeScript 5.8、Tailwind CSS v4、Vite 6、`@tanstack/react-virtual`、`@xterm/xterm`、`recharts`、`react-markdown`、`highlight.js`、`lucide-react`
 
 ---
@@ -186,7 +259,7 @@ CliOrbit/
 
 ### macOS 安装与升级
 
-#### 方式一：一行命令一键安装 / 升级（推荐）
+#### 一行命令一键安装 / 升级（推荐）
 
 打开 macOS 终端直接运行（托管于 [scripts/install.sh](scripts/install.sh)）：
 
@@ -194,10 +267,7 @@ CliOrbit/
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh
 ```
 
-脚本会自动完成以下流程：
-- 检查 macOS 环境与芯片架构（Apple Silicon / Intel）；
-- 优先从 GitHub Releases 拉取对应架构的预编译 `CliOrbit.app`，自动解除隔离属性、完成本地 ad-hoc 签名并安装到 `/Applications/CliOrbit.app`（无写权限时自动安装到 `~/Applications`）；
-- 如无可用预编译包或指定源码构建，自动回退到源码构建流程并支持再次执行命令**一键升级**（也可直接在应用内「设置 → 关于与更新」升级）。
+脚本会自动检测芯片架构（Apple Silicon / Intel），从 GitHub Releases 拉取预编译 `CliOrbit.app`，解除隔离属性并完成本地 ad-hoc 签名安装到 `/Applications/CliOrbit.app`（无写权限时自动安装到 `~/Applications`）。也可直接在应用内「设置 → 关于与更新」升级。
 
 常用可选参数：
 
@@ -205,9 +275,8 @@ curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install
 # 仅安装不自动启动应用
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --no-open
 
-# 指定分支或镜像源构建
-CLIORBIT_REPO="https://github.com/Sy724/CliOrbit.git" \
-  curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --branch main
+# 指定版本标签安装
+curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --version v0.2.1
 
 # 一键卸载（保留本地索引数据库；追加 --purge 可彻底清理索引）
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --uninstall
@@ -217,15 +286,13 @@ curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install
 
 > **系统要求**：Windows 10 1903+ / Windows 11（64 位 x64）。一期面向原生 Windows 安装的 AI CLI（WSL2 支持计划在后续版本单独提供）。NSIS 安装包会自动检测并静默补装 Microsoft Edge WebView2 Runtime。
 
-#### 方式一：PowerShell 一行命令一键安装 / 升级（推荐）
+#### PowerShell 一行命令一键安装 / 升级（推荐）
 
 打开 PowerShell 直接运行（托管于 [scripts/install.ps1](scripts/install.ps1)）：
 
 ```powershell
 irm https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.ps1 | iex
 ```
-
-脚本默认拉取最新的 NSIS 安装包，校验 SHA-256 后以**当前用户模式**静默安装到 `%LOCALAPPDATA%\CliOrbit`（无需管理员 UAC 权限），并写入版本元数据以支持应用内自动检查与升级。
 
 常用可选参数：
 
@@ -243,49 +310,29 @@ irm https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.ps1 | 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.ps1))) -Uninstall
 ```
 
-#### 方式二：从 GitHub Releases 手动下载
-
-前往 [GitHub Releases](https://github.com/Sy724/CliOrbit/releases/latest) 下载：
-
-- **`CliOrbit-windows-x64-setup.exe`**（推荐）：NSIS 安装程序，默认每用户安装到 `%LOCALAPPDATA%\CliOrbit`，自带卸载程序与开始菜单快捷方式，支持应用内一键静默升级重启；
-- **`CliOrbit-windows-x64-portable.zip`**：免安装便携版，解压后直接运行 `CliOrbit.exe`。
-
-> **SmartScreen 提示**：由于开源构建未购买商业代码签名证书，首次运行安装包或 `CliOrbit.exe` 时可能会出现 Windows Defender SmartScreen 提示，点击 **「更多信息 → 仍要运行」** 即可。
+> **手动下载 & SmartScreen 提示**：也可前往 [GitHub Releases](https://github.com/Sy724/CliOrbit/releases/latest) 下载 `CliOrbit-windows-x64-setup.exe` 或 `CliOrbit-windows-x64-portable.zip`。首次运行若出现 SmartScreen 提示，点击 **「更多信息 → 仍要运行」** 即可。
 
 ### 手动从源码构建
-
-如果你希望自己管理源码目录或自行打出安装包，可按平台执行以下步骤：
 
 #### macOS 源码构建
 
 ```bash
-# 1) 基础环境（macOS 12+，Apple Silicon / Intel）
 xcode-select --install
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 brew install node pnpm
 
-# 2) 克隆源码并构建
 git clone https://github.com/Sy724/CliOrbit.git
 cd CliOrbit
 pnpm install
 pnpm tauri build
 ```
 
-产物位于 `target/release/bundle/dmg/CliOrbit_*.dmg` 与 `target/release/bundle/macos/CliOrbit.app`：
-
-```bash
-rm -rf /Applications/CliOrbit.app
-cp -R target/release/bundle/macos/CliOrbit.app /Applications/CliOrbit.app
-open /Applications/CliOrbit.app
-```
-
-> 若将构建好的 `.app` 拷贝到另一台 Mac 上遇到“无法验证开发者”或“应用已损坏”，执行一次 `xattr -cr /Applications/CliOrbit.app` 即可。
+产物位于 `target/release/bundle/dmg/CliOrbit_*.dmg` 与 `target/release/bundle/macos/CliOrbit.app`。拷贝到其他 Mac 若遇到“无法验证开发者”，执行 `xattr -cr /Applications/CliOrbit.app` 即可。
 
 #### Windows x64 源码构建
 
-1. 安装 **Visual Studio Build Tools**（勾选 **使用 C++ 的桌面开发** / MSVC v143 与 Windows SDK）、**Rust**（`x86_64-pc-windows-msvc`）以及 **Node.js 22+ 与 pnpm**；
-2. 克隆仓库并构建 NSIS 安装包：
+安装 Visual Studio Build Tools（MSVC v143 + Windows SDK）、Rust（`x86_64-pc-windows-msvc`）、Node.js 22+ 与 pnpm 后执行：
 
 ```powershell
 git clone https://github.com/Sy724/CliOrbit.git
@@ -294,51 +341,34 @@ pnpm install
 pnpm tauri build --bundles nsis --config src-tauri/tauri.windows.conf.json
 ```
 
-产物路径：
-- **NSIS 安装包**：`target\release\bundle\nsis\CliOrbit_*-setup.exe`
-- **可执行文件**：`target\release\cli-orbit.exe`
-
-#### 日常更新版本
-
-拉取最新代码并重新构建覆盖安装即可，**本地索引、置顶/归档记录与偏好设置不会丢失**：
-
-```bash
-cd CliOrbit
-git pull
-pnpm install
-pnpm tauri build
-```
-
 ---
 
 ## 📖 使用教程
 
-### 1. 首次启动与环境探测
-- 打开 **CliOrbit** 后，应用会自动扫描本机已安装的 AI CLI 与历史对话记录（首次同步仅需数秒，之后由系统原生文件监听后台实时增量更新）。
-- 点击左侧「CLI 来源」旁的 **`环境 (N)`** 按钮，可查看所有探测到的 CLI 路径、版本与状态；顶部工具栏支持一键切换中英文、手动重新扫描与打开设置。
+### 1. 快速上手多 Agent 工作流
+1. 切换到左侧 **`工作流`** 标签，默认进入 **智能编排快速发起** 界面（也可从左侧列表直接点击任意模板右上角「运行」）。
+2. 选择目标项目目录并输入任务目标，CliOrbit 会自动探测技术栈、验证命令并推荐多 CLI 流水线；也可点击 **`AI 深度编排`** 动态生成定制阶段。
+3. 按需选择成本档位（Eco / Standard / Strict）、设置预算熔断上限（可选）并勾选 **`Git Worktree 隔离`**，点击 **`启动协同流水线`**。
+4. **运行与干预**：
+   - 阶段状态条可随时点击查看任意阶段的输出、结构化 `PASS / REJECT` 结论卡片、人工批注及原始会话链接；
+   - 若误点放行或需要纠偏，随时点击顶部 **`中断`** 按钮暂停，在干预栏中按需选择 **重试当前阶段**、**回退至指定前置阶段**（可选勾选「保留目标阶段原会话（续聊）」）、**跳过** 或 **彻底终止**；
+   - 运行完成后（或中途）可点击 **`交付与合并…`**，选择合并策略并由 AI 基于真实 Git Diff 生成提交信息完成一键交付与清理。
 
-### 2. 浏览、检索与管理会话
-- **多维筛选**：通过左侧栏按 **全部会话 / 已置顶 / 已归档 / CLI 来源 / 项目目录** 快速过滤；也可点击「项目目录 → 添加」手动收藏常用本地项目。
-- **全文检索**：按 `⌘K` / `Ctrl+K` 聚焦搜索框，支持跨全部 CLI 的中英文全文搜索。
-- **轮次导航**：长对话左侧自带**对话轮次导航条**，悬停预览每轮提问摘要，点击直达对应轮次。
-- **置顶 / 归档 / 清理**：悬停会话条目或使用对话顶部按钮可置顶、归档；进入「已归档会话」后支持还原或**永久删除**本地原始会话文件（带二次确认弹窗）。
+### 2. 浏览、检索与管理历史会话
+- 打开 CliOrbit 自动扫描本机已安装的 AI CLI 与历史对话，点击 **`环境 (N)`** 查看详情；
+- 通过 **`全部会话 / 已置顶 / 已归档 / 终端会话 / CLI 来源 / 项目目录`** 多维过滤，按 `⌘K` / `Ctrl+K` 全文搜索，长对话左侧自带轮次导航条；
+- 支持对已归档会话安全永久删除本地原始文件（含二次确认弹窗）。
 
-### 3. 发起对话与多会话并行
-- 点击左侧 **`新建对话`** 或会话列表顶部的快捷新建按钮，选择 CLI、项目目录、模型、思考深度与执行权限模式即可开始。
-- 在任意已有会话底部输入框直接发消息即可续聊；输入 `/` 可呼出快捷 Prompt 模板（可在「设置」中自定义增删）。
-- **多任务并行**：发送后无需原地等待，可直接切换到其他会话继续发起新任务；运行中的会话会在列表显示「生成中」状态。
-- **实时观测运行状态**：等待模型输出期间，流式卡片会实时显示当前阶段（思考中 / 执行工具 / 输出中）、耗时计时器与最近工具步骤，点击右上角 **`运行详情`** 可展开完整时间线日志；历史回复也可通过 **`运行过程 · N 步`** 按单轮展开查看。
-- **跨 CLI 接力（转交）**：点击会话顶部 **`转交`** 按钮，自动提炼当前对话上下文与改动文件，一键交给另一个 CLI 继续处理。
+### 3. 单会话并行对话与跨 CLI 转交
+- 点击 **`新建对话`** 或直接在任意历史会话底部续聊；输入 `/` 呼出快捷 Prompt 模板，支持多会话并发运行与实时观测；
+- 点击会话顶部 **`转交`** 可将上下文交给另一个 CLI，或直接升级为多 Agent 协同工作流。
 
-### 4. 使用会话内置终端与代码/Git 抽屉
-- **内置真终端**：点击对话顶部 **`终端`** 按钮（或按 `⌃\`` / `⌘J` / `Ctrl+J`），底部弹出与**当前会话绑定**的多标签交互式终端（自动位于当前项目目录）。点击面板右上角向下箭头可**收起终端并保持后台进程运行**（底部会显示紧凑展开条，顶部按钮带绿色运行角标），点标签上的 `×` 才会关闭进程。
-- **查看改动与代码预览**：点击任意 Assistant 回复或顶部的 **`文件`** 按钮，右侧抽屉自动展示本轮文件改动 Diff 与完整项目文件树，支持源码高亮预览和一键在 VS Code / Cursor / Finder（或资源管理器）中打开。
-- **Git 操作**：点击顶部 **`Git`** 按钮可查看工作区变更、逐文件 Diff、切换/新建分支，并直接完成 Commit、Pull 与 Push。
+### 4. 使用统一右侧工作区抽屉（文件 · Git · 终端）
+- 点击顶部右侧抽屉图标（或工作流顶部的 **`Git 变更`** / **`终端`** 按钮），在同一套多标签抽屉中切换浏览文件树、逐行 Diff、Git 分支/提交/推送与持久 PTY 终端（收起或切换会话时后台终端进程持续运行）。
 
 ### 5. Token 统计与个性化设置
-- 切换到左侧 **`Token 统计`** 标签，可按今日 / 7 天 / 30 天 / 90 天 / 全部查看总消耗、估算 API 费用、缓存命中率以及按 CLI / 模型 / 项目的分布图表；macOS 顶部菜单栏 / Windows 系统托盘同步实时展示今日消耗。
-- 点击左侧顶部齿轮打开 **`设置`**，可配置主题（深色 / 浅色 / 跟随系统）、字号与字体、默认权限模式、关闭窗口最小化到托盘、开机自启以及自定义 Prompt 模板。
-- 左侧面板与会话列表支持随时折叠（`⌘B` / `⌘⇧B`，Windows 为 `Ctrl+B` / `Ctrl+Shift+B`）与拖拽调宽，小屏笔记本也能获得宽敞的对话与终端空间。
+- 切换到左侧 **`统计`** 标签，查看 **今日按小时趋势**、近 7/30/90 天/全部用量、缓存命中率与按 CLI / 模型 / 项目成本排行；
+- 在 **`设置`** 中自定义主题、字号、字体、默认权限模式、关闭最小化到托盘、开机自启与快捷 Prompt 模板。
 
 ---
 
@@ -363,8 +393,8 @@ pnpm build
 ## 🔒 本地优先与隐私
 
 - **100% 本地运行**：CliOrbit 不连接任何第三方中转服务器，不收集任何遥测数据。
-- **直接复用本机鉴权**：对话时直接调用你本机已安装、已登录的官方 CLI 可执行文件，不会读取或上传你的 API Key 或登录凭据。
-- **独立索引存储**：检索索引与置顶/归档元数据保存在本地，随时可重建或清理：
+- **直接复用本机鉴权**：对话与工作流直接调用你本机已安装、已登录的官方 CLI 可执行文件，不会读取或上传你的 API Key 或登录凭据。
+- **独立索引存储**：检索索引、工作流记录与置顶/归档元数据均保存在本地，随时可重建或清理：
   - macOS：`~/Library/Application Support/com.local.cli-orbit/index.sqlite`
   - Windows：`%LOCALAPPDATA%\com.local.cli-orbit\index.sqlite`
 
@@ -373,19 +403,22 @@ pnpm build
 ## 🗺 路线图
 
 - [ ] 支持更多 CLI 适配器（Gemini CLI、OpenCode、Aider 等完整会话读写）
+- [ ] 工作流阶段级并行扇出（Fan-out / Fan-in）
+- [ ] 无头工作流会话一键拉入交互式终端接管排障
 - [ ] 支持对话标签分类与自定义分组
-- [ ] 内置终端支持快捷粘贴/发送选中代码块与恢复命令
 - [ ] Windows WSL2 会话索引与执行支持
+- [x] **多 Agent 协同工作流**（确定性状态机、Verdict 三级解析、Shell 门禁、0-Token 预检、预算熔断）
+- [x] **工作流容错与交付**（软中断暂停、任意前置阶段回退、基准 Commit Diff、Worktree 隔离与 AI Commit 交付弹窗）
+- [x] **统一右侧工作区抽屉**（文件预览 · Git 变更 · 持久 PTY 终端跨模式复用）
+- [x] **今日按小时 Token 趋势图**与前端懒加载分包优化
 - [x] 64 位 Windows（Win10/Win11 x64）原生支持、NSIS 安装包与 `scripts/install.ps1`
-- [x] 原生 macOS Liquid Glass 液态玻璃双主题与透明 PTY 终端
-- [x] 跨 Claude Code / Codex CLI / Antigravity 的轮次导航与本轮改动追踪
-- [x] 一键安装脚本（`scripts/install.sh`）与预编译发布 / 应用内检查更新
+- [x] 原生 macOS Liquid Glass 液态玻璃双主题与一键安装/应用内更新
 
 ---
 
 ## 🤝 参与贡献
 
-欢迎提交 Issue 或 Pull Request！无论是新增 CLI 适配器、改进 UI/UX 体验还是修复 Bug，都非常欢迎参与共建：
+欢迎提交 Issue 或 Pull Request！无论是新增 CLI 适配器、完善工作流编排、改进 UI/UX 还是修复 Bug，都非常欢迎参与共建：
 
 1. Fork 本仓库并创建特性分支（`git checkout -b feat/your-feature`）
 2. 确保 `cargo test --workspace` 与 `pnpm build` 均通过

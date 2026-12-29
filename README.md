@@ -7,7 +7,7 @@
 **面向 macOS 与 Windows（64 位）的轻量级多 Agent 协同工作台**  
 *A native desktop hub (macOS Liquid Glass & Windows 10/11 x64) featuring deterministic Multi-Agent Workflows, Git Worktree isolation, unified AI CLI sessions, Token & API cost analytics, and an integrated Workspace Drawer (Files · Git · PTY Terminal).*
 
-[![Version](https://img.shields.io/badge/version-0.2.1-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
+[![Version](https://img.shields.io/badge/version-0.2.2-6366f1?style=flat-square)](https://github.com/Sy724/CliOrbit)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/Sy724/CliOrbit)
 [![Windows](https://img.shields.io/badge/Windows-x64%20(Win10%2F11)-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/Sy724/CliOrbit)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
@@ -276,7 +276,7 @@ curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --no-open
 
 # 指定版本标签安装
-curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --version v0.2.1
+curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --version v0.2.2
 
 # 一键卸载（保留本地索引数据库；追加 --purge 可彻底清理索引）
 curl -fsSL https://raw.githubusercontent.com/Sy724/CliOrbit/main/scripts/install.sh | sh -s -- --uninstall

@@ -154,7 +154,7 @@ function collectAllDirKeys(nodes: TreeNode[]): string[] {
   return keys;
 }
 
-function HighlightMatchText({
+export function HighlightMatchText({
   text,
   query,
 }: {

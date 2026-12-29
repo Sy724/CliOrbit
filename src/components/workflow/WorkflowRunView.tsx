@@ -1097,22 +1097,6 @@ export function WorkflowRunView({
                 </button>
               </Tooltip>
             )}
-            <span className="mx-0.5 h-3.5 w-px shrink-0 bg-zinc-800/80" />
-            <span
-              className={`shrink-0 rounded-md border px-2 py-0.5 text-micro font-medium ${
-                run.status === "running"
-                  ? "border-indigo-500/30 bg-indigo-500/15 text-indigo-300"
-                  : run.status === "waiting_human"
-                    ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
-                    : run.status === "completed"
-                      ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                      : run.status === "failed"
-                        ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
-                        : "border-zinc-700/70 bg-zinc-800/70 text-zinc-400"
-              }`}
-            >
-              {t(`wf.status.${run.status}`)}
-            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1143,81 +1127,6 @@ export function WorkflowRunView({
                 </div>
               </Tooltip>
             )}
-            <Tooltip content={t("wf.openGitDrawer")}>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    effectiveDrawerMode === "tabs" &&
-                    currentActiveDrawerTab?.kind === "changes"
-                  ) {
-                    setDrawerMode("closed");
-                    setDrawerMaximized(false);
-                  } else {
-                    openOrFocusKindTab("changes");
-                  }
-                }}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition ${
-                  effectiveDrawerMode === "tabs" &&
-                  currentActiveDrawerTab?.kind === "changes"
-                    ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                }`}
-              >
-                <GitBranch className="h-3.5 w-3.5" />
-                <span>{t("wf.openGitDrawer")}</span>
-                {uncommittedCount > 0 && (
-                  <span className="rounded bg-emerald-500/20 px-1 text-micro font-semibold text-emerald-300">
-                    {uncommittedCount}
-                  </span>
-                )}
-              </button>
-            </Tooltip>
-            <Tooltip content={t("panel.tabTerminal")}>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    effectiveDrawerMode === "tabs" &&
-                    currentActiveDrawerTab?.kind === "terminal"
-                  ) {
-                    setDrawerMode("closed");
-                    setDrawerMaximized(false);
-                  } else {
-                    openOrFocusKindTab("terminal");
-                  }
-                }}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs transition ${
-                  effectiveDrawerMode === "tabs" &&
-                  currentActiveDrawerTab?.kind === "terminal"
-                    ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
-                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                {activeTerminalStats.total > 0 && (
-                  <span className="text-micro font-semibold">
-                    {activeTerminalStats.total}
-                  </span>
-                )}
-                {activeTerminalStats.running > 0 && (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
-                )}
-              </button>
-            </Tooltip>
-            <Tooltip content={t("panel.tabsTooltip")}>
-              <button
-                type="button"
-                onClick={handleToggleTabs}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
-                  effectiveDrawerMode === "tabs"
-                    ? "border-zinc-700/90 bg-zinc-800/90 text-zinc-100"
-                    : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                }`}
-              >
-                <PanelRight className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
             {run.status === "running" && (
               <Tooltip content={t("wf.interruptTooltip")}>
                 <button
@@ -1255,6 +1164,17 @@ export function WorkflowRunView({
                 <RotateCcw className="h-3 w-3" />
                 {t("wf.rerunBtn")}
               </button>
+            )}
+            {effectiveDrawerMode === "closed" && (
+              <Tooltip content={t("panel.tabsTooltip")}>
+                <button
+                  type="button"
+                  onClick={handleToggleTabs}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <PanelRight className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             )}
           </div>
         </header>
@@ -1965,6 +1885,7 @@ export function WorkflowRunView({
           ) : activeStageRun.status === "running" && displayStreamTurn ? (
             <StreamingTurnCard
               turn={displayStreamTurn}
+              layout="panel"
               onOpenFile={handleOpenFileInWorkflowDrawer}
             />
           ) : (

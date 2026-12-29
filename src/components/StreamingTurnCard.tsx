@@ -25,6 +25,7 @@ import {
 
 interface StreamingTurnCardProps {
   turn: ActiveChatTurn;
+  layout?: "chat" | "panel";
   onRetry?: (turn: ActiveChatTurn) => void;
   onDismiss?: (turnKey: string) => void;
   onOpenFile?: (target: FilePreviewTarget) => void;
@@ -53,6 +54,7 @@ function formatToolDuration(tool: RuntimeToolEntry, now: number): string {
 
 export function StreamingTurnCard({
   turn,
+  layout = "chat",
   onRetry,
   onDismiss,
   onOpenFile,
@@ -139,34 +141,20 @@ export function StreamingTurnCard({
     turn.tools.length > 0 ||
     Boolean(turn.commandPreview);
 
-  return (
-    <div className="space-y-2.5">
-      {/* User's just-sent prompt */}
-      {turn.prompt.trim() && (
-        <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
-          <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">
-            <User className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="font-semibold text-zinc-200">
-              {t("conv.roleUser")}
-            </span>
-            <span className="text-indigo-400">{t("common.justNow")}</span>
-          </div>
-          <MarkdownRenderer
-            content={turn.prompt}
-            workspacePath={turn.workspacePath}
-            onOpenFile={onOpenFile}
-          />
-        </div>
-      )}
+  const isChat = layout === "chat";
 
-      {/* Live assistant stream */}
-      <div
-        className={`rounded-xl border px-4 py-3.5 ${
-          turn.status === "error"
-            ? "border-rose-500/35 bg-zinc-900/80"
-            : "border-emerald-500/30 bg-zinc-900/80"
-        }`}
-      >
+  const assistantCard = (
+    <div
+      className={`${
+        isChat
+          ? "msg-card w-fit max-w-full min-w-0 rounded-2xl rounded-tl-sm border px-4 py-3"
+          : "rounded-xl border bg-zinc-900/80 px-4 py-3.5"
+      } ${
+        turn.status === "error"
+          ? "border-rose-500/35"
+          : "border-emerald-500/30"
+      }`}
+    >
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-caption text-zinc-400">
           <div className="flex min-w-0 items-center gap-2">
             {turn.status === "running" ? (
@@ -510,6 +498,50 @@ export function StreamingTurnCard({
           )}
         </div>
       </div>
+  );
+
+  return (
+    <div className={isChat ? "space-y-5" : "space-y-2.5"}>
+      {/* User's just-sent prompt */}
+      {turn.prompt.trim() &&
+        (isChat ? (
+          <div className="flex w-full justify-end">
+            <div className="group/msg relative w-fit max-w-full min-w-0">
+              <div className="msg-user-card rounded-2xl rounded-tr-sm border border-indigo-500/30 px-4 py-3">
+                <MarkdownRenderer
+                  content={turn.prompt}
+                  workspacePath={turn.workspacePath}
+                  onOpenFile={onOpenFile}
+                />
+              </div>
+              <span className="pointer-events-none absolute top-full right-0.5 z-10 mt-0.5 select-none whitespace-nowrap px-1.5 text-micro tabular-nums text-zinc-500 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100">
+                {t("common.justNow")}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3.5">
+            <div className="mb-2 flex items-center gap-2 text-caption text-zinc-400">
+              <User className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="font-semibold text-zinc-200">
+                {t("conv.roleUser")}
+              </span>
+              <span className="text-indigo-400">{t("common.justNow")}</span>
+            </div>
+            <MarkdownRenderer
+              content={turn.prompt}
+              workspacePath={turn.workspacePath}
+              onOpenFile={onOpenFile}
+            />
+          </div>
+        ))}
+
+      {/* Live assistant stream */}
+      {isChat ? (
+        <div className="flex w-full justify-start">{assistantCard}</div>
+      ) : (
+        assistantCard
+      )}
     </div>
   );
 }

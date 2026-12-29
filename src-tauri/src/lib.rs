@@ -658,6 +658,35 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn pick_files(app: AppHandle) -> Result<Vec<platform::AttachmentItem>, String> {
+    platform::pick_files(&app).await
+}
+
+#[tauri::command]
+async fn inspect_attachment_paths(paths: Vec<String>) -> Result<Vec<platform::AttachmentItem>, String> {
+    tokio::task::spawn_blocking(move || platform::inspect_attachment_paths(&paths))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_pasted_attachment(
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<platform::AttachmentItem, String> {
+    tokio::task::spawn_blocking(move || platform::save_pasted_attachment(&file_name, &bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_temp_attachment(path: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || platform::delete_temp_attachment(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn send_notification(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1532,6 +1561,7 @@ pub fn run() {
             }
 
             let _ = tray::setup_tray(app.handle());
+            std::thread::spawn(|| platform::cleanup_expired_attachments(7));
             let guard = watcher::start_watchers(
                 app.handle().clone(),
                 watcher_index,
@@ -1589,6 +1619,10 @@ pub fn run() {
             cancel_chat,
             get_home_dir,
             pick_directory,
+            pick_files,
+            inspect_attachment_paths,
+            save_pasted_attachment,
+            delete_temp_attachment,
             send_notification,
             open_in_terminal,
             reveal_in_finder,

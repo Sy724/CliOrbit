@@ -1,4 +1,5 @@
 import type { ContentBlock, SessionMessage, TouchedFile } from "./types";
+import { stripAttachedFilesHeader } from "./utils/attachments";
 import {
   isAbsolutePath,
   joinPath,
@@ -324,11 +325,12 @@ export function analyzeConversationTurns(
 
   messages.forEach((msg, idx) => {
     if (msg.role === "user") {
-      const prompt = msg.blocks
+      const rawPrompt = msg.blocks
         .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
         .map((b) => b.text.trim())
         .filter(Boolean)
         .join("\n");
+      const prompt = stripAttachedFilesHeader(rawPrompt);
       if (prompt) {
         flush();
         current = {

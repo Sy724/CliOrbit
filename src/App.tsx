@@ -889,6 +889,7 @@ export default function App() {
       model: string | null;
       executionMode: ExecutionMode;
       reasoningEffort: ReasoningEffort;
+      attachments?: import("./types").FileAttachment[];
       prompt: string;
       migrateFromTerminalKey?: string;
       baseMessageCount?: number | null;
@@ -995,6 +996,7 @@ export default function App() {
           model: params.model,
           executionMode: params.executionMode,
           reasoningEffort: params.reasoningEffort,
+          attachments: params.attachments,
           prompt: params.prompt,
         });
       } catch (e) {
@@ -1020,7 +1022,7 @@ export default function App() {
   );
 
   const handleSendFollowUp = useCallback(
-    (prompt: string) => {
+    (prompt: string, attachments?: import("./types").FileAttachment[]) => {
       if (detail) {
         void startChatTurn({
           source: detail.summary.source,
@@ -1030,6 +1032,7 @@ export default function App() {
           model: selectedModel.trim() || null,
           executionMode,
           reasoningEffort,
+          attachments,
           prompt,
           baseMessageCount: detail.messages.length,
         });
@@ -1048,6 +1051,7 @@ export default function App() {
           model: selectedModel.trim() || null,
           executionMode,
           reasoningEffort,
+          attachments,
           prompt,
         });
       }
@@ -1056,7 +1060,7 @@ export default function App() {
   );
 
   const handleStartComposedChat = useCallback(
-    (prompt: string) => {
+    (prompt: string, attachments?: import("./types").FileAttachment[]) => {
       if (!composeTarget) return;
       const target = composeTarget;
       const composeKey = `compose:${target.source}:${target.workspacePath}`;
@@ -1069,6 +1073,7 @@ export default function App() {
         model: selectedModel.trim() || null,
         executionMode,
         reasoningEffort,
+        attachments,
         prompt,
         migrateFromTerminalKey: composeKey,
       });

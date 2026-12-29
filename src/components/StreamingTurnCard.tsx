@@ -17,7 +17,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { parsePromptAttachments } from "../utils/attachments";
 import type { ActiveChatTurn, RuntimeToolEntry } from "../types";
+import { MessageAttachmentList } from "./AttachmentStrip";
 import {
   MarkdownRenderer,
   type FilePreviewTarget,
@@ -503,16 +505,25 @@ export function StreamingTurnCard({
   return (
     <div className={isChat ? "space-y-5" : "space-y-2.5"}>
       {/* User's just-sent prompt */}
-      {turn.prompt.trim() &&
-        (isChat ? (
+      {turn.prompt.trim() && (() => {
+        const parsedPrompt = parsePromptAttachments(turn.prompt);
+        return isChat ? (
           <div className="flex w-full justify-end">
             <div className="group/msg relative w-fit max-w-full min-w-0">
               <div className="msg-user-card rounded-2xl rounded-tr-sm border border-indigo-500/30 px-4 py-3">
-                <MarkdownRenderer
-                  content={turn.prompt}
-                  workspacePath={turn.workspacePath}
-                  onOpenFile={onOpenFile}
-                />
+                {parsedPrompt.paths.length > 0 && (
+                  <MessageAttachmentList
+                    paths={parsedPrompt.paths}
+                    onOpenFile={onOpenFile}
+                  />
+                )}
+                {parsedPrompt.text && (
+                  <MarkdownRenderer
+                    content={parsedPrompt.text}
+                    workspacePath={turn.workspacePath}
+                    onOpenFile={onOpenFile}
+                  />
+                )}
               </div>
               <span className="pointer-events-none absolute top-full right-0.5 z-10 mt-0.5 select-none whitespace-nowrap px-1.5 text-micro tabular-nums text-zinc-500 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100">
                 {t("common.justNow")}
@@ -528,13 +539,22 @@ export function StreamingTurnCard({
               </span>
               <span className="text-indigo-400">{t("common.justNow")}</span>
             </div>
-            <MarkdownRenderer
-              content={turn.prompt}
-              workspacePath={turn.workspacePath}
-              onOpenFile={onOpenFile}
-            />
+            {parsedPrompt.paths.length > 0 && (
+              <MessageAttachmentList
+                paths={parsedPrompt.paths}
+                onOpenFile={onOpenFile}
+              />
+            )}
+            {parsedPrompt.text && (
+              <MarkdownRenderer
+                content={parsedPrompt.text}
+                workspacePath={turn.workspacePath}
+                onOpenFile={onOpenFile}
+              />
+            )}
           </div>
-        ))}
+        );
+      })()}
 
       {/* Live assistant stream */}
       {isChat ? (

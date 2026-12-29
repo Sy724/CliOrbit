@@ -7,7 +7,8 @@ use session_hub_core::{
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
-    codex_thread_has_active_writer, ChatManager, ChatRequest, ChatStreamEvent,
+    build_attachments_from_paths, codex_thread_has_active_writer, extract_attached_file_paths,
+    ChatManager, ChatRequest, ChatStreamEvent,
 };
 use session_hub_workflow::{
     build_ai_architect_prompt, decide_next_transition, inspect_workspace_profile,
@@ -698,6 +699,7 @@ pub async fn ai_generate_workflow_plan(
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
         max_turns: Some(1),
+        attachments: Vec::new(),
         prompt,
     };
 
@@ -874,6 +876,7 @@ pub async fn ai_generate_commit_message(
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
         max_turns: Some(1),
+        attachments: Vec::new(),
         prompt,
     };
 
@@ -1171,6 +1174,14 @@ async fn execute_workflow_loop(
                     None
                 };
 
+                let mut att_paths = extract_attached_file_paths(&run.goal);
+                for p in extract_attached_file_paths(&rendered_prompt) {
+                    if !att_paths.contains(&p) {
+                        att_paths.push(p);
+                    }
+                }
+                let attachments = build_attachments_from_paths(&att_paths);
+
                 let req = ChatRequest {
                     run_id: chat_run_id.clone(),
                     source: stage.source,
@@ -1181,6 +1192,7 @@ async fn execute_workflow_loop(
                     reasoning_effort: stage.reasoning_effort,
                     fork_session,
                     max_turns,
+                    attachments,
                     prompt: rendered_prompt,
                 };
 

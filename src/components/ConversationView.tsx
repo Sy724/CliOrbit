@@ -47,6 +47,7 @@ import type {
   CliSource,
   ContentBlock,
   ExecutionMode,
+  FileAttachment,
   GitStatusReport,
   PromptTemplate,
   ReasoningEffort,
@@ -55,6 +56,8 @@ import type {
   SessionMessage,
   SessionSummary,
 } from "../types";
+import { parsePromptAttachments } from "../utils/attachments";
+import { MessageAttachmentList } from "./AttachmentStrip";
 import { ChatComposer } from "./ChatComposer";
 import {
   MarkdownRenderer,
@@ -98,8 +101,8 @@ interface ConversationViewProps {
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
-  onSendFollowUp: (prompt: string) => void;
-  onStartComposedChat: (prompt: string) => void;
+  onSendFollowUp: (prompt: string, attachments?: FileAttachment[]) => void;
+  onStartComposedChat: (prompt: string, attachments?: FileAttachment[]) => void;
   onCancelTurn: (runId: string) => void;
   onRetryTurn: (turn: ActiveChatTurn) => void;
   onDismissTurn: (turnKey: string) => void;
@@ -818,6 +821,8 @@ export function ConversationView({
             onChangeEffort={onChangeEffort}
             onSend={onSendFollowUp}
             onCancel={() => onCancelTurn(activeTurn.runId)}
+            onOpenFile={handleOpenFileInDrawer}
+            onNotify={onNotify}
           />
         </main>
       </div>
@@ -881,6 +886,8 @@ export function ConversationView({
             onChangeEffort={onChangeEffort}
             onSend={onStartComposedChat}
             onCancel={() => {}}
+            onOpenFile={handleOpenFileInDrawer}
+            onNotify={onNotify}
           />
         </main>
       </div>
@@ -1222,6 +1229,8 @@ export function ConversationView({
               onChangeEffort={onChangeEffort}
               onSend={onSendFollowUp}
               onCancel={() => activeTurn && onCancelTurn(activeTurn.runId)}
+              onOpenFile={handleOpenFileInDrawer}
+              onNotify={onNotify}
             />
           </div>
         </div>
@@ -1407,14 +1416,36 @@ const MessageCard = memo(function MessageCard({
                   </span>
                 </button>
               )}
-            {visibleBlocks.map((block, idx) => (
-              <BlockView
-                key={idx}
-                block={block}
-                workspacePath={workspacePath}
-                onOpenFile={onOpenFile}
-              />
-            ))}
+            {visibleBlocks.map((block, idx) => {
+              if (isUser && block.type === "text") {
+                const parsed = parsePromptAttachments(block.text);
+                if (parsed.paths.length > 0) {
+                  return (
+                    <div key={idx}>
+                      <MessageAttachmentList
+                        paths={parsed.paths}
+                        onOpenFile={onOpenFile}
+                      />
+                      {parsed.text && (
+                        <MarkdownRenderer
+                          content={parsed.text}
+                          workspacePath={workspacePath}
+                          onOpenFile={onOpenFile}
+                        />
+                      )}
+                    </div>
+                  );
+                }
+              }
+              return (
+                <BlockView
+                  key={idx}
+                  block={block}
+                  workspacePath={workspacePath}
+                  onOpenFile={onOpenFile}
+                />
+              );
+            })}
           </div>
         </div>
         {message.timestamp && (

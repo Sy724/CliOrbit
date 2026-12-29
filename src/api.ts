@@ -8,6 +8,7 @@ import type {
   CliSource,
   DirEntryItem,
   ExecutionMode,
+  FileAttachment,
   FilePreview,
   GeneratedCommitMessage,
   GitScopeFilesReport,
@@ -81,6 +82,13 @@ export const api = {
   cancelChat: (runId: string) => invoke<boolean>("cancel_chat", { runId }),
   getHomeDir: () => invoke<string>("get_home_dir"),
   pickDirectory: () => invoke<string | null>("pick_directory"),
+  pickFiles: () => invoke<FileAttachment[]>("pick_files"),
+  inspectAttachmentPaths: (paths: string[]) =>
+    invoke<FileAttachment[]>("inspect_attachment_paths", { paths }),
+  savePastedAttachment: (fileName: string, bytes: number[]) =>
+    invoke<FileAttachment>("save_pasted_attachment", { fileName, bytes }),
+  deleteTempAttachment: (path: string) =>
+    invoke<boolean>("delete_temp_attachment", { path }),
   sendNotification: (title: string, body: string, sessionId?: string | null) =>
     invoke<void>("send_notification", {
       title,

@@ -25,6 +25,7 @@ import {
 import { formatRelativeTime, SOURCE_META } from "../../api";
 import { useI18n } from "../../i18n";
 import { pathBasename } from "../../utils/path";
+import { stripAttachedFilesHeader } from "../../utils/attachments";
 import { titlebarDragProps } from "../../windowDrag";
 import { Tooltip } from "../Tooltip";
 import type {
@@ -522,7 +523,7 @@ export function WorkflowListPanel({
                     </div>
 
                     <p className="mt-1 line-clamp-2 text-micro text-zinc-400">
-                      {run.goal}
+                      {stripAttachedFilesHeader(run.goal)}
                     </p>
 
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-micro">

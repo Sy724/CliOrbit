@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Loader2, Shield, Slash, Square } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip, Shield, Slash, Square } from "lucide-react";
 import {
   api,
   filterEffortOptions,
   getExecutionModeOptions,
 } from "../api";
 import { useI18n } from "../i18n";
+import { useAttachmentInput } from "../hooks/useAttachmentInput";
+import { buildPromptWithAttachments } from "../utils/attachments";
 import { isImeComposingKeyEvent } from "../utils/ime";
+import { ComposerAttachmentList } from "./AttachmentStrip";
+import type { FilePreviewTarget } from "./MarkdownRenderer";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
 import { Tooltip } from "./Tooltip";
@@ -14,6 +18,7 @@ import type {
   CliModelOption,
   CliSource,
   ExecutionMode,
+  FileAttachment,
   PromptTemplate,
   ReasoningEffort,
 } from "../types";
@@ -31,8 +36,10 @@ interface ChatComposerProps {
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
-  onSend: (prompt: string) => void;
+  onSend: (prompt: string, attachments?: FileAttachment[]) => void;
   onCancel: () => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function ChatComposer({
@@ -50,6 +57,8 @@ export function ChatComposer({
   onChangeEffort,
   onSend,
   onCancel,
+  onOpenFile,
+  onNotify,
 }: ChatComposerProps) {
   const { locale, t } = useI18n();
   const [text, setText] = useState("");
@@ -58,6 +67,21 @@ export function ChatComposer({
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerCardRef = useRef<HTMLDivElement>(null);
+  const {
+    attachments,
+    isDraggingOver,
+    uploading,
+    pickFiles,
+    handlePaste,
+    removeAttachment,
+    clearAttachments,
+    dragHandlers,
+  } = useAttachmentInput({
+    containerRef: composerCardRef,
+    enabled: !isRunning && !disabled,
+    onNotify,
+  });
 
   const DEFAULT_HEIGHT = 64;
   const MIN_HEIGHT = 48;
@@ -167,8 +191,10 @@ export function ChatComposer({
   const submit = () => {
     const trimmed = text.trim();
     if (!trimmed || isRunning || disabled) return;
-    onSend(trimmed);
+    const composed = buildPromptWithAttachments(trimmed, attachments);
+    onSend(composed, attachments.length > 0 ? attachments : undefined);
     setText("");
+    clearAttachments(false);
   };
 
   return (
@@ -212,7 +238,21 @@ export function ChatComposer({
           </div>
         )}
 
-        <div className="composer-card relative rounded-xl border border-zinc-800 bg-zinc-900/85 p-2.5 transition focus-within:border-zinc-700">
+        <div
+          ref={composerCardRef}
+          {...dragHandlers}
+          className={`composer-card relative rounded-xl border bg-zinc-900/85 p-2.5 transition ${
+            isDraggingOver
+              ? "border-indigo-400 ring-2 ring-indigo-500/40"
+              : "border-zinc-800 focus-within:border-zinc-700"
+          }`}
+        >
+          {isDraggingOver && (
+            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl bg-indigo-500/12 text-xs font-medium text-indigo-200 backdrop-blur-[1px]">
+              {t("attachment.dropHint")}
+            </div>
+          )}
+
           {/* Top vertical resize handle */}
           <div
             role="separator"
@@ -239,9 +279,17 @@ export function ChatComposer({
             />
           </div>
 
+          <ComposerAttachmentList
+            attachments={attachments}
+            onRemove={removeAttachment}
+            onOpenFile={onOpenFile}
+            disabled={isRunning || disabled}
+          />
+
           <textarea
             ref={textareaRef}
             value={text}
+            onPaste={handlePaste}
             onChange={(e) => {
               setText(e.target.value);
               setSlashIndex(0);
@@ -336,6 +384,23 @@ export function ChatComposer({
                   ))}
                 </SelectField>
               </div>
+
+              {/* Upload / attach files */}
+              <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                <button
+                  type="button"
+                  disabled={isRunning || disabled || uploading}
+                  onClick={() => void pickFiles()}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 text-caption text-zinc-400 transition hover:text-zinc-200 disabled:opacity-50"
+                >
+                  {uploading ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Paperclip className="h-3 w-3" />
+                  )}
+                  {t("attachment.uploadBtn")}
+                </button>
+              </Tooltip>
 
               {/* Slash Template quick trigger */}
               <Tooltip content={t("composer.templatesBtnTooltip")} side="top">

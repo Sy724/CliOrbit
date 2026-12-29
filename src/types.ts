@@ -124,6 +124,15 @@ export interface TouchedFile {
   exists: boolean;
 }
 
+export interface FileAttachment {
+  path: string;
+  name: string;
+  size: number;
+  isImage: boolean;
+  isTemp?: boolean;
+  previewDataUrl?: string | null;
+}
+
 export interface FilePreview {
   path: string;
   fileName: string;
@@ -132,6 +141,7 @@ export interface FilePreview {
   truncated: boolean;
   totalBytes: number;
   isBinary: boolean;
+  imageDataUrl?: string | null;
 }
 
 export interface DirEntryItem {
@@ -261,6 +271,7 @@ export interface ChatRequest {
   model: string | null;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
+  attachments?: FileAttachment[];
   prompt: string;
 }
 

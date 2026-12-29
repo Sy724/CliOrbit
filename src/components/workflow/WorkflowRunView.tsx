@@ -26,6 +26,7 @@ import {
   Loader2,
   PanelLeftOpen,
   PanelRight,
+  Paperclip,
   PauseCircle,
   Play,
   RotateCcw,
@@ -47,7 +48,16 @@ import {
 } from "../../api";
 import { useI18n } from "../../i18n";
 import { pathBasename } from "../../utils/path";
+import {
+  buildPromptWithAttachments,
+  parsePromptAttachments,
+} from "../../utils/attachments";
+import { useAttachmentInput } from "../../hooks/useAttachmentInput";
 import { titlebarDragProps } from "../../windowDrag";
+import {
+  ComposerAttachmentList,
+  MessageAttachmentList,
+} from "../AttachmentStrip";
 import {
   MarkdownRenderer,
   type FilePreviewTarget,
@@ -305,6 +315,18 @@ export function WorkflowRunView({
   });
   const [quickRec, setQuickRec] = useState<WorkflowRecommendation | null>(null);
   const [quickAiLoading, setQuickAiLoading] = useState(false);
+  const quickCardRef = useRef<HTMLDivElement>(null);
+  const humanCardRef = useRef<HTMLDivElement>(null);
+  const quickAttach = useAttachmentInput({
+    containerRef: quickCardRef,
+    enabled: !detail,
+    onNotify,
+  });
+  const humanAttach = useAttachmentInput({
+    containerRef: humanCardRef,
+    enabled: detail?.run.status === "waiting_human",
+    onNotify,
+  });
 
   useEffect(() => {
     if (!quickWs && (defaultWorkspace || workspaces[0]?.workspacePath)) {
@@ -845,7 +867,20 @@ export function WorkflowRunView({
                 </p>
               </div>
 
-              <div className="composer-card space-y-4 rounded-2xl border p-4">
+              <div
+                ref={quickCardRef}
+                {...quickAttach.dragHandlers}
+                className={`composer-card relative space-y-4 rounded-2xl border p-4 transition ${
+                  quickAttach.isDraggingOver
+                    ? "border-indigo-400 ring-2 ring-indigo-500/40"
+                    : ""
+                }`}
+              >
+                {quickAttach.isDraggingOver && (
+                  <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-indigo-500/12 text-xs font-medium text-indigo-200 backdrop-blur-[1px]">
+                    {t("attachment.dropHint")}
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                   <SelectField
@@ -860,9 +895,15 @@ export function WorkflowRunView({
                 </SelectField>
               </div>
 
+              <ComposerAttachmentList
+                attachments={quickAttach.attachments}
+                onRemove={quickAttach.removeAttachment}
+              />
+
               <textarea
                 rows={3}
                 value={quickGoal}
+                onPaste={quickAttach.handlePaste}
                 onChange={(e) => setQuickGoal(e.target.value)}
                 placeholder={t("wf.smartPlaceholder")}
                 className="composer-textarea w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500"
@@ -997,6 +1038,21 @@ export function WorkflowRunView({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                    <button
+                      type="button"
+                      disabled={quickAttach.uploading}
+                      onClick={() => void quickAttach.pickFiles()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                    >
+                      {quickAttach.uploading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Paperclip className="h-3.5 w-3.5" />
+                      )}
+                      {t("attachment.uploadBtn")}
+                    </button>
+                  </Tooltip>
                   <button
                     type="button"
                     disabled={!quickRec}
@@ -1022,7 +1078,10 @@ export function WorkflowRunView({
                       onLaunchSmartRun({
                         templateId: defaultTemplateId,
                         workspacePath: quickWs.trim(),
-                        goal: quickGoal.trim(),
+                        goal: buildPromptWithAttachments(
+                          quickGoal.trim(),
+                          quickAttach.attachments
+                        ),
                         stagesOverride: quickRec.stages,
                         reuseSameCliSession: true,
                         costTier: quickTier,
@@ -1033,6 +1092,7 @@ export function WorkflowRunView({
                         useWorktree: quickUseWorktree,
                       });
                       setQuickGoal("");
+                      quickAttach.clearAttachments(false);
                     }}
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-4 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400 disabled:opacity-40"
                   >
@@ -1302,14 +1362,25 @@ export function WorkflowRunView({
         <div className="flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-4xl space-y-4">
           {/* Goal card styled like User message card */}
-          <div className="msg-user-card rounded-xl border px-4 py-3">
-            <div className="mb-1 text-caption font-medium text-indigo-300">
-              {t("wf.goalLabel")}
-            </div>
-            <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-100">
-              {run.goal}
-            </p>
-          </div>
+          {(() => {
+            const parsedGoal = parsePromptAttachments(run.goal);
+            return (
+              <div className="msg-user-card rounded-xl border px-4 py-3">
+                <div className="mb-1 text-caption font-medium text-indigo-300">
+                  {t("wf.goalLabel")}
+                </div>
+                {parsedGoal.paths.length > 0 && (
+                  <MessageAttachmentList
+                    paths={parsedGoal.paths}
+                    onOpenFile={handleOpenFileInWorkflowDrawer}
+                  />
+                )}
+                <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-100">
+                  {parsedGoal.text}
+                </p>
+              </div>
+            );
+          })()}
 
           {/* Worktree Isolation Delivery & Merge Card */}
           {run.worktreePath &&
@@ -1612,7 +1683,20 @@ export function WorkflowRunView({
 
           {/* Human intervention bar */}
           {run.status === "waiting_human" && (
-            <div className="composer-card space-y-3 rounded-xl border border-amber-500/40 p-4">
+            <div
+              ref={humanCardRef}
+              {...humanAttach.dragHandlers}
+              className={`composer-card relative space-y-3 rounded-xl border p-4 transition ${
+                humanAttach.isDraggingOver
+                  ? "border-indigo-400 ring-2 ring-indigo-500/40"
+                  : "border-amber-500/40"
+              }`}
+            >
+              {humanAttach.isDraggingOver && (
+                <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-indigo-500/12 text-xs font-medium text-indigo-200 backdrop-blur-[1px]">
+                  {t("attachment.dropHint")}
+                </div>
+              )}
               <div className="flex items-start gap-2.5">
                 <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                 <div className="min-w-0 flex-1">
@@ -1658,9 +1742,16 @@ export function WorkflowRunView({
                 </div>
               )}
 
+              <ComposerAttachmentList
+                attachments={humanAttach.attachments}
+                onRemove={humanAttach.removeAttachment}
+                onOpenFile={handleOpenFileInWorkflowDrawer}
+              />
+
               <textarea
                 rows={2}
                 value={humanNote}
+                onPaste={humanAttach.handlePaste}
                 onChange={(e) => {
                   const nextVal = e.target.value;
                   setHumanNote(nextVal);
@@ -1677,16 +1768,37 @@ export function WorkflowRunView({
               />
 
               <div className="flex flex-wrap items-center gap-2">
+                <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                  <button
+                    type="button"
+                    disabled={isWorktreeCleaned || humanAttach.uploading}
+                    onClick={() => void humanAttach.pickFiles()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                  >
+                    {humanAttach.uploading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </Tooltip>
                 {!isStageIncompletePause ? (
                   <button
                     type="button"
                     disabled={isWorktreeCleaned}
                     onClick={() => {
+                      const composed = humanNote.trim()
+                        ? buildPromptWithAttachments(
+                            humanNote.trim(),
+                            humanAttach.attachments
+                          )
+                        : null;
                       onHumanAction(run.id, {
                         action: "approve",
-                        note: humanNote.trim() || null,
+                        note: composed,
                       });
                       setHumanNote("");
+                      humanAttach.clearAttachments(false);
                       setKeepRollbackSession(false);
                       rollbackSessionManualRef.current = false;
                     }}
@@ -1707,11 +1819,18 @@ export function WorkflowRunView({
                     type="button"
                     disabled={isWorktreeCleaned}
                     onClick={() => {
+                      const composed = humanNote.trim()
+                        ? buildPromptWithAttachments(
+                            humanNote.trim(),
+                            humanAttach.attachments
+                          )
+                        : null;
                       onHumanAction(run.id, {
                         action: "retry",
-                        note: humanNote.trim() || null,
+                        note: composed,
                       });
                       setHumanNote("");
+                      humanAttach.clearAttachments(false);
                       setKeepRollbackSession(false);
                       rollbackSessionManualRef.current = false;
                     }}
@@ -1739,13 +1858,20 @@ export function WorkflowRunView({
                       type="button"
                       disabled={isWorktreeCleaned || !rejectTargetId}
                       onClick={() => {
+                        const composed = humanNote.trim()
+                          ? buildPromptWithAttachments(
+                              humanNote.trim(),
+                              humanAttach.attachments
+                            )
+                          : "";
                         onHumanAction(run.id, {
                           action: "reject",
                           targetStageId: rejectTargetId,
-                          note: humanNote.trim(),
+                          note: composed,
                           resetSession: !keepRollbackSession,
                         });
                         setHumanNote("");
+                        humanAttach.clearAttachments(false);
                         setKeepRollbackSession(false);
                         rollbackSessionManualRef.current = false;
                       }}
@@ -1781,11 +1907,18 @@ export function WorkflowRunView({
                     type="button"
                     disabled={isWorktreeCleaned}
                     onClick={() => {
+                      const composed = humanNote.trim()
+                        ? buildPromptWithAttachments(
+                            humanNote.trim(),
+                            humanAttach.attachments
+                          )
+                        : null;
                       onHumanAction(run.id, {
                         action: "retry",
-                        note: humanNote.trim() || null,
+                        note: composed,
                       });
                       setHumanNote("");
+                      humanAttach.clearAttachments(false);
                       setKeepRollbackSession(false);
                       rollbackSessionManualRef.current = false;
                     }}

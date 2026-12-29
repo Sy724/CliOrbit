@@ -127,6 +127,18 @@ pub struct CliModelOption {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAttachment {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub is_image: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequest {
@@ -143,6 +155,8 @@ pub struct ChatRequest {
     pub fork_session: bool,
     #[serde(default)]
     pub max_turns: Option<u32>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachment>,
     pub prompt: String,
 }
 
@@ -230,6 +244,163 @@ pub struct BuiltCommand {
     pub preview: String,
 }
 
+pub fn is_raster_image_path(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+}
+
+/// Extract deduplicated file paths from all `<attached_files>...</attached_files>` blocks.
+pub fn extract_attached_file_paths(text: &str) -> Vec<String> {
+    const OPEN: &str = "<attached_files>";
+    const CLOSE: &str = "</attached_files>";
+    let mut paths = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cursor = 0;
+
+    while let Some(rel_start) = text[cursor..].find(OPEN) {
+        let content_start = cursor + rel_start + OPEN.len();
+        let Some(rel_end) = text[content_start..].find(CLOSE) else {
+            break;
+        };
+        let block = &text[content_start..content_start + rel_end];
+        for raw_line in block.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let path = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .unwrap_or(trimmed)
+                .trim();
+            if !path.is_empty() && seen.insert(path.to_string()) {
+                paths.push(path.to_string());
+            }
+        }
+        cursor = content_start + rel_end + CLOSE.len();
+    }
+    paths
+}
+
+pub fn build_attachments_from_paths(paths: &[String]) -> Vec<ChatAttachment> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(trimmed)
+            .to_string();
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        out.push(ChatAttachment {
+            path: trimmed.to_string(),
+            name,
+            size,
+            is_image: is_raster_image_path(trimmed),
+        });
+    }
+    out
+}
+
+fn is_path_within(child: &Path, parent: &Path) -> bool {
+    if let (Ok(cc), Ok(cp)) = (std::fs::canonicalize(child), std::fs::canonicalize(parent)) {
+        cc.starts_with(cp)
+    } else {
+        child.starts_with(parent)
+    }
+}
+
+fn collect_effective_attachments(req: &ChatRequest, cwd: &Path) -> (Vec<String>, Vec<String>, String) {
+    let prompt_paths = extract_attached_file_paths(&req.prompt);
+    let prompt_path_set: BTreeSet<String> = prompt_paths.iter().cloned().collect();
+
+    let mut merged = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut missing_from_prompt = Vec::new();
+
+    for att in &req.attachments {
+        let p = att.path.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if seen.insert(p.to_string()) {
+            merged.push(p.to_string());
+        }
+        if !prompt_path_set.contains(p) && !missing_from_prompt.iter().any(|x: &String| x == p) {
+            missing_from_prompt.push(p.to_string());
+        }
+    }
+    for p in prompt_paths {
+        if seen.insert(p.clone()) {
+            merged.push(p);
+        }
+    }
+
+    let effective_prompt = if missing_from_prompt.is_empty() {
+        req.prompt.clone()
+    } else {
+        let missing_block = missing_from_prompt
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let (Some(open_idx), Some(close_rel)) = (
+            req.prompt.find("<attached_files>"),
+            req.prompt.find("</attached_files>"),
+        ) {
+            if open_idx < close_rel {
+                let mut merged_prompt = String::with_capacity(req.prompt.len() + missing_block.len() + 2);
+                merged_prompt.push_str(&req.prompt[..close_rel]);
+                if !merged_prompt.ends_with('\n') {
+                    merged_prompt.push('\n');
+                }
+                merged_prompt.push_str(&missing_block);
+                merged_prompt.push('\n');
+                merged_prompt.push_str(&req.prompt[close_rel..]);
+                merged_prompt
+            } else {
+                format!("<attached_files>\n{missing_block}\n</attached_files>\n\n{}", req.prompt)
+            }
+        } else if req.prompt.trim().is_empty() {
+            format!("<attached_files>\n{missing_block}\n</attached_files>")
+        } else {
+            format!("<attached_files>\n{missing_block}\n</attached_files>\n\n{}", req.prompt)
+        }
+    };
+
+    let mut image_paths = Vec::new();
+    let mut extra_dirs = Vec::new();
+    let mut seen_dirs = BTreeSet::new();
+
+    for p_str in &merged {
+        let p = Path::new(p_str);
+        if is_raster_image_path(p_str) && p.is_file() {
+            image_paths.push(p_str.clone());
+        }
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() && !is_path_within(parent, cwd) {
+                let key = std::fs::canonicalize(parent)
+                    .map(|c| c.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| parent.to_string_lossy().to_string());
+                if seen_dirs.insert(key) {
+                    extra_dirs.push(parent.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    (image_paths, extra_dirs, effective_prompt)
+}
+
 pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
     let cwd = req
         .workspace_path
@@ -239,6 +410,8 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
         .filter(|p| p.is_dir())
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
+
+    let (image_paths, extra_dirs, effective_prompt) = collect_effective_attachments(req, &cwd);
 
     let model = req
         .model
@@ -306,8 +479,12 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
                     env_overrides.push(("MAX_THINKING_TOKENS".into(), "32000".into()));
                 }
             }
+            for dir in &extra_dirs {
+                args.push("--add-dir".to_string());
+                args.push(dir.clone());
+            }
             args.push("--".to_string());
-            args.push(req.prompt.clone());
+            args.push(effective_prompt);
             let preview = format_preview("claude", &args);
             BuiltCommand {
                 binary_name: "claude",
@@ -330,10 +507,18 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
             if let Some(id) = native_id {
                 if req.fork_session {
                     args.push("fork".to_string());
+                    for img in &image_paths {
+                        args.push("-i".to_string());
+                        args.push(img.clone());
+                    }
                     args.push("--json".to_string());
                     args.push("--skip-git-repo-check".to_string());
                 } else {
                     args.push("resume".to_string());
+                    for img in &image_paths {
+                        args.push("-i".to_string());
+                        args.push(img.clone());
+                    }
                     args.push("--json".to_string());
                     args.push("--all".to_string());
                     args.push("--skip-git-repo-check".to_string());
@@ -350,8 +535,12 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
                     args.push(format!("model_reasoning_effort={eff}"));
                 }
                 args.push(id.to_string());
-                args.push(req.prompt.clone());
+                args.push(effective_prompt);
             } else {
+                for img in &image_paths {
+                    args.push("-i".to_string());
+                    args.push(img.clone());
+                }
                 args.push("--json".to_string());
                 args.push("--skip-git-repo-check".to_string());
                 match req.execution_mode {
@@ -368,6 +557,10 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
                         args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
                     }
                 }
+                for dir in &extra_dirs {
+                    args.push("--add-dir".to_string());
+                    args.push(dir.clone());
+                }
                 args.push("-C".to_string());
                 args.push(cwd.to_string_lossy().to_string());
                 if let Some(m) = model {
@@ -378,7 +571,7 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
                     args.push("-c".to_string());
                     args.push(format!("model_reasoning_effort={eff}"));
                 }
-                args.push(req.prompt.clone());
+                args.push(effective_prompt);
             }
             let preview = format_preview("codex", &args);
             BuiltCommand {
@@ -438,7 +631,11 @@ pub fn build_cli_command(req: &ChatRequest) -> BuiltCommand {
                 args.push("--effort".to_string());
                 args.push(eff.to_string());
             }
-            args.push(format!("-p={}", req.prompt));
+            for dir in &extra_dirs {
+                args.push("--add-dir".to_string());
+                args.push(dir.clone());
+            }
+            args.push(format!("-p={effective_prompt}"));
             let preview = format_preview("agy", &args);
             BuiltCommand {
                 binary_name: "agy",
@@ -1388,6 +1585,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::High,
             fork_session: false,
             max_turns: Some(1),
+            attachments: Vec::new(),
             prompt: "hello".into(),
         };
         let c = build_cli_command(&req_claude);
@@ -1409,6 +1607,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Xhigh,
             fork_session: false,
             max_turns: None,
+            attachments: Vec::new(),
             prompt: "hi".into(),
         };
         let cx = build_cli_command(&req_codex);
@@ -1426,6 +1625,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: true,
             max_turns: None,
+            attachments: Vec::new(),
             prompt: "continue".into(),
         };
         let cxf = build_cli_command(&req_codex_fork);
@@ -1448,6 +1648,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Medium,
             fork_session: false,
             max_turns: None,
+            attachments: Vec::new(),
             prompt: "你好".into(),
         };
         let ag = build_cli_command(&req_agy);
@@ -1594,5 +1795,154 @@ mod tests {
             CliSource::Codex,
             "thread 'main' panicked at src/main.rs:12:5"
         ));
+    }
+
+    #[test]
+    fn builds_cli_attachment_flags_and_extracts_blocks() {
+        let base = std::env::temp_dir().join(format!("cli-orbit-att-test-{}", std::process::id()));
+        let ws = base.join("ws");
+        let ext = base.join("ext");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+
+        let img_path = ext.join("shot.png");
+        let doc_path = ext.join("spec.md");
+        let svg_path = ext.join("icon.svg");
+        let inner_path = ws.join("inside.txt");
+        std::fs::write(&img_path, b"png").unwrap();
+        std::fs::write(&doc_path, b"md").unwrap();
+        std::fs::write(&svg_path, b"<svg/>").unwrap();
+        std::fs::write(&inner_path, b"txt").unwrap();
+
+        let img_s = img_path.to_string_lossy().to_string();
+        let doc_s = doc_path.to_string_lossy().to_string();
+        let svg_s = svg_path.to_string_lossy().to_string();
+        let inner_s = inner_path.to_string_lossy().to_string();
+        let ext_s = ext.to_string_lossy().to_string();
+
+        let prompt_with_block = format!(
+            "<attached_files>\n- {img_s}\n- {doc_s}\n- {img_s}\n</attached_files>\n\nAnalyze these"
+        );
+        let parsed = extract_attached_file_paths(&prompt_with_block);
+        assert_eq!(parsed, vec![img_s.clone(), doc_s.clone()]);
+
+        let attachments = build_attachments_from_paths(&[
+            img_s.clone(),
+            doc_s.clone(),
+            svg_s.clone(),
+            inner_s.clone(),
+        ]);
+        assert!(!is_raster_image_path(&svg_s));
+
+        // Claude: --add-dir before "--", no duplicate <attached_files> block
+        let claude_cmd = build_cli_command(&ChatRequest {
+            run_id: "r1".into(),
+            source: CliSource::Claude,
+            native_session_id: None,
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: false,
+            max_turns: None,
+            attachments: attachments.clone(),
+            prompt: prompt_with_block.clone(),
+        });
+        let add_dir_pos = claude_cmd.args.iter().position(|a| a == "--add-dir").unwrap();
+        let sep_pos = claude_cmd.args.iter().position(|a| a == "--").unwrap();
+        assert!(add_dir_pos < sep_pos);
+        assert_eq!(claude_cmd.args[add_dir_pos + 1], ext_s);
+        let claude_add_dir_count = claude_cmd.args.iter().filter(|a| *a == "--add-dir").count();
+        assert_eq!(claude_add_dir_count, 1);
+        let claude_prompt = claude_cmd.args.last().unwrap();
+        assert_eq!(claude_prompt.matches("<attached_files>").count(), 1);
+        assert!(claude_prompt.contains(&svg_s));
+        assert!(claude_prompt.contains(&inner_s));
+
+        // Codex fresh: -i for raster image only before --json, --add-dir before -C
+        let codex_fresh = build_cli_command(&ChatRequest {
+            run_id: "r2".into(),
+            source: CliSource::Codex,
+            native_session_id: None,
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: false,
+            max_turns: None,
+            attachments: attachments.clone(),
+            prompt: "Review".into(),
+        });
+        let i_pos = codex_fresh.args.iter().position(|a| a == "-i").unwrap();
+        let json_pos = codex_fresh.args.iter().position(|a| a == "--json").unwrap();
+        let ad_pos = codex_fresh.args.iter().position(|a| a == "--add-dir").unwrap();
+        let c_pos = codex_fresh.args.iter().position(|a| a == "-C").unwrap();
+        assert!(i_pos < json_pos);
+        assert_eq!(codex_fresh.args[i_pos + 1], img_s);
+        assert_eq!(codex_fresh.args.iter().filter(|a| *a == "-i").count(), 1);
+        assert!(ad_pos < c_pos);
+        assert_eq!(codex_fresh.args[ad_pos + 1], ext_s);
+        assert!(codex_fresh.args.last().unwrap().contains("<attached_files>"));
+
+        // Codex resume: -i before --json, NO --add-dir
+        let codex_resume = build_cli_command(&ChatRequest {
+            run_id: "r3".into(),
+            source: CliSource::Codex,
+            native_session_id: Some("thread-1".into()),
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: false,
+            max_turns: None,
+            attachments: attachments.clone(),
+            prompt: "Follow up".into(),
+        });
+        let resume_pos = codex_resume.args.iter().position(|a| a == "resume").unwrap();
+        let ri_pos = codex_resume.args.iter().position(|a| a == "-i").unwrap();
+        let rjson_pos = codex_resume.args.iter().position(|a| a == "--json").unwrap();
+        assert!(resume_pos < ri_pos && ri_pos < rjson_pos);
+        assert!(!codex_resume.args.iter().any(|a| a == "--add-dir"));
+
+        // Codex fork: -i before --json, NO --add-dir
+        let codex_fork = build_cli_command(&ChatRequest {
+            run_id: "r4".into(),
+            source: CliSource::Codex,
+            native_session_id: Some("thread-1".into()),
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: true,
+            max_turns: None,
+            attachments: attachments.clone(),
+            prompt: "Fork".into(),
+        });
+        let fork_pos = codex_fork.args.iter().position(|a| a == "fork").unwrap();
+        let fi_pos = codex_fork.args.iter().position(|a| a == "-i").unwrap();
+        let fjson_pos = codex_fork.args.iter().position(|a| a == "--json").unwrap();
+        assert!(fork_pos < fi_pos && fi_pos < fjson_pos);
+        assert!(!codex_fork.args.iter().any(|a| a == "--add-dir"));
+
+        // Agy: --add-dir before -p=
+        let agy_cmd = build_cli_command(&ChatRequest {
+            run_id: "r5".into(),
+            source: CliSource::Agy,
+            native_session_id: None,
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            model: None,
+            execution_mode: ExecutionMode::Default,
+            reasoning_effort: ReasoningEffort::Default,
+            fork_session: false,
+            max_turns: None,
+            attachments,
+            prompt: "Check".into(),
+        });
+        let agy_ad_pos = agy_cmd.args.iter().position(|a| a == "--add-dir").unwrap();
+        let agy_p_pos = agy_cmd.args.iter().position(|a| a.starts_with("-p=")).unwrap();
+        assert!(agy_ad_pos < agy_p_pos);
+        assert_eq!(agy_cmd.args[agy_ad_pos + 1], ext_s);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

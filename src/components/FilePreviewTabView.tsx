@@ -5,6 +5,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ChevronUp,
   Code2,
   Copy,
   FileDiff,
@@ -17,6 +20,7 @@ import {
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { isAbsolutePath, joinPath } from "../utils/path";
+import { formatFileSize } from "../utils/attachments";
 import {
   computeFoldRanges,
   computeHiddenLineSet,
@@ -148,9 +152,12 @@ export function FilePreviewTabView({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showTree, setShowTree] = useState(true);
+  const [imageZoomActual, setImageZoomActual] = useState(false);
   const [foldedLines, setFoldedLines] = useState<Set<number>>(() => new Set());
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [breadcrumbRefreshTick, setBreadcrumbRefreshTick] = useState(0);
 
@@ -171,6 +178,7 @@ export function FilePreviewTabView({
     setError(null);
     setFoldedLines(new Set());
     setActiveMatchIdx(0);
+    setImageZoomActual(false);
 
     if (!filePath) {
       setPreview(null);
@@ -206,7 +214,8 @@ export function FilePreviewTabView({
           cached &&
           res.content === cached.preview.content &&
           res.totalBytes === cached.preview.totalBytes &&
-          res.isBinary === cached.preview.isBinary
+          res.isBinary === cached.preview.isBinary &&
+          res.imageDataUrl === cached.preview.imageDataUrl
         ) {
           return;
         }
@@ -293,24 +302,30 @@ export function FilePreviewTabView({
     };
   }, [filePath, breadcrumbRefreshTick]);
 
+  const isTextPreview = Boolean(filePath && preview && !preview.isBinary);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+
   useEffect(() => {
-    if (!filePath) {
+    if (!isTextPreview) {
       setFindOpen(false);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        setFindOpen(true);
-        requestAnimationFrame(() => {
-          findInputRef.current?.focus();
-          findInputRef.current?.select();
-        });
+        openFind();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filePath]);
+  }, [isTextPreview, openFind]);
 
   const hiddenLines = useMemo(
     () => computeHiddenLineSet(foldedLines, foldRanges),
@@ -388,18 +403,51 @@ export function FilePreviewTabView({
     return () => cancelAnimationFrame(raf);
   }, [lineStart, preview, filePath, scrollToSourceLine]);
 
-  const { matches, matchesByLine } = useMemo(() => {
+  const { matches, matchesByLine, regexError } = useMemo(() => {
     if (!findOpen || !findQuery.trim()) {
       return {
         matches: [],
         matchesByLine: new Map(),
+        regexError: false,
       };
     }
     return findMatchesInLines(sourceLines, findQuery, {
-      caseSensitive: false,
-      useRegex: false,
+      caseSensitive,
+      useRegex,
     });
-  }, [findOpen, findQuery, sourceLines]);
+  }, [findOpen, findQuery, caseSensitive, useRegex, sourceLines]);
+
+  const handleFoldAll = useCallback(() => {
+    if (foldRanges.size === 0) return;
+    setFoldedLines(new Set(foldRanges.keys()));
+  }, [foldRanges]);
+
+  const handleUnfoldAll = useCallback(() => {
+    setFoldedLines(new Set());
+  }, []);
+
+  const jumpToMatch = useCallback(
+    (nextIdx: number) => {
+      if (matches.length === 0) return;
+      const wrapped = ((nextIdx % matches.length) + matches.length) % matches.length;
+      setActiveMatchIdx(wrapped);
+      scrollToSourceLine(matches[wrapped].lineIndex);
+    },
+    [matches, scrollToSourceLine]
+  );
+
+  // Auto-jump to the first match whenever query/options/file changes while find bar is open
+  const matchesRef = useRef(matches);
+  matchesRef.current = matches;
+  useEffect(() => {
+    if (!findOpen || !findQuery.trim()) return;
+    setActiveMatchIdx(0);
+    if (matchesRef.current.length > 0) {
+      scrollToSourceLine(matchesRef.current[0].lineIndex);
+    }
+    // Intentionally omit scrollToSourceLine/matches so folding toggles don't jump cursor
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, findQuery, caseSensitive, useRegex, filePath]);
 
   const toggleFoldLine = useCallback((idx: number) => {
     setFoldedLines((prev) => {
@@ -462,6 +510,47 @@ export function FilePreviewTabView({
           {loading && preview && (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" />
           )}
+          {isTextPreview && (
+            <>
+              <Tooltip content={t("filePreview.findTooltip")} shortcut="⌘F">
+                <button
+                  type="button"
+                  onClick={() => (findOpen ? setFindOpen(false) : openFind())}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                    findOpen
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+              {foldRanges.size > 0 && (
+                <>
+                  <Tooltip content={t("filePreview.foldAll")}>
+                    <button
+                      type="button"
+                      disabled={foldedLines.size >= foldRanges.size}
+                      onClick={handleFoldAll}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                    >
+                      <ChevronsDownUp className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={t("filePreview.unfoldAll")}>
+                    <button
+                      type="button"
+                      disabled={foldedLines.size === 0}
+                      onClick={handleUnfoldAll}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                    >
+                      <ChevronsUpDown className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </>
+          )}
           <button
             type="button"
             onClick={onOpenChangesTab}
@@ -515,8 +604,8 @@ export function FilePreviewTabView({
       {/* Main code body + optional right collapsible file sidebar */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {findOpen && filePath && (
-            <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/70 bg-zinc-900/60 px-3 py-1.5">
+          {findOpen && isTextPreview && (
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-zinc-800/70 bg-zinc-900/60 px-3 py-1.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
               <input
                 ref={findInputRef}
@@ -530,27 +619,80 @@ export function FilePreviewTabView({
                   if (e.key === "Escape") {
                     setFindOpen(false);
                   } else if (e.key === "Enter" && matches.length > 0) {
-                    const nextIdx =
-                      (activeMatchIdx + (e.shiftKey ? -1 : 1) + matches.length) %
-                      matches.length;
-                    setActiveMatchIdx(nextIdx);
-                    scrollToSourceLine(matches[nextIdx].lineIndex);
+                    e.preventDefault();
+                    jumpToMatch(activeMatchIdx + (e.shiftKey ? -1 : 1));
                   }
                 }}
-                placeholder={t("conv.findPlaceholder")}
-                className="h-6 min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 text-caption text-zinc-100 outline-none focus:border-indigo-500/60"
+                placeholder={t("filePreview.findPlaceholder")}
+                className={`h-6 min-w-0 flex-1 rounded border bg-zinc-950 px-2 text-caption text-zinc-100 outline-none ${
+                  regexError
+                    ? "border-rose-500/70 focus:border-rose-500"
+                    : "border-zinc-800 focus:border-indigo-500/60"
+                }`}
               />
+              <Tooltip content={t("filePreview.caseSensitive")}>
+                <button
+                  type="button"
+                  onClick={() => setCaseSensitive((v) => !v)}
+                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded font-mono text-micro font-semibold transition ${
+                    caseSensitive
+                      ? "bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-500/40"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                >
+                  Aa
+                </button>
+              </Tooltip>
+              <Tooltip content={t("filePreview.useRegex")}>
+                <button
+                  type="button"
+                  onClick={() => setUseRegex((v) => !v)}
+                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded font-mono text-micro font-semibold transition ${
+                    useRegex
+                      ? "bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-500/40"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                >
+                  .*
+                </button>
+              </Tooltip>
               {findQuery && (
-                <span className="font-mono text-micro text-zinc-500">
-                  {matches.length > 0
+                <span
+                  className={`shrink-0 font-mono text-micro ${
+                    regexError ? "text-rose-400" : "text-zinc-500"
+                  }`}
+                >
+                  {regexError
+                    ? t("filePreview.regexInvalid")
+                    : matches.length > 0
                     ? `${activeMatchIdx + 1}/${matches.length}`
-                    : "0"}
+                    : t("conv.findNoMatch")}
                 </span>
               )}
+              <Tooltip content={t("conv.findPrev")}>
+                <button
+                  type="button"
+                  disabled={matches.length === 0}
+                  onClick={() => jumpToMatch(activeMatchIdx - 1)}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("conv.findNext")}>
+                <button
+                  type="button"
+                  disabled={matches.length === 0}
+                  onClick={() => jumpToMatch(activeMatchIdx + 1)}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
               <button
                 type="button"
                 onClick={() => setFindOpen(false)}
-                className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -581,9 +723,48 @@ export function FilePreviewTabView({
               </div>
             ) : error && !preview ? (
               <div className="p-4 text-xs text-rose-400">{error}</div>
+            ) : preview?.imageDataUrl ? (
+              <div className="flex h-full flex-col overflow-hidden">
+                <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5 font-sans text-caption text-zinc-400">
+                  <span className="truncate font-mono">
+                    {preview.fileName}
+                    {preview.totalBytes > 0
+                      ? ` · ${formatFileSize(preview.totalBytes)}`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImageZoomActual((v) => !v)}
+                    className="rounded-md border border-zinc-700/80 bg-zinc-800/70 px-2 py-0.5 text-micro font-medium text-zinc-200 transition hover:bg-zinc-700"
+                  >
+                    {imageZoomActual
+                      ? t("filePreview.imageFit")
+                      : t("filePreview.imageActual")}
+                  </button>
+                </div>
+                <div
+                  className={`flex flex-1 overflow-auto p-4 ${
+                    imageZoomActual
+                      ? "items-start justify-start"
+                      : "items-center justify-center"
+                  }`}
+                >
+                  <img
+                    src={preview.imageDataUrl}
+                    alt={preview.fileName}
+                    className={
+                      imageZoomActual
+                        ? "max-w-none rounded-lg border border-zinc-800/80 shadow-lg"
+                        : "max-h-full max-w-full rounded-lg border border-zinc-800/80 object-contain shadow-lg"
+                    }
+                  />
+                </div>
+              </div>
             ) : preview?.isBinary ? (
               <div className="p-4 text-xs text-zinc-500">
-                {locale === "en"
+                {preview.truncated
+                  ? t("filePreview.imageTooLarge")
+                  : locale === "en"
                   ? "Binary file preview is not supported."
                   : "暂不支持预览二进制文件。"}
               </div>
@@ -660,8 +841,8 @@ export function FilePreviewTabView({
                                   key={si}
                                   className={
                                     seg.isActive
-                                      ? "bg-amber-400/50 text-zinc-950"
-                                      : "bg-amber-400/25 text-inherit"
+                                      ? "preview-find-match-active"
+                                      : "preview-find-match"
                                   }
                                 >
                                   {seg.text}

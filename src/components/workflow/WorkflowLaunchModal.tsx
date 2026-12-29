@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Cpu,
@@ -6,6 +6,7 @@ import {
   FolderSearch,
   GitFork,
   Loader2,
+  Paperclip,
   PauseCircle,
   Play,
   Sparkles,
@@ -16,7 +17,11 @@ import {
 } from "lucide-react";
 import { api, SOURCE_META } from "../../api";
 import { useI18n } from "../../i18n";
+import { useAttachmentInput } from "../../hooks/useAttachmentInput";
+import { buildPromptWithAttachments } from "../../utils/attachments";
+import { ComposerAttachmentList } from "../AttachmentStrip";
 import { SelectField } from "../SelectField";
+import { Tooltip } from "../Tooltip";
 import type {
   CliSource,
   DetectedCli,
@@ -80,6 +85,17 @@ export function WorkflowLaunchModal({
   const [adaptNotes, setAdaptNotes] = useState<string[]>([]);
   const [rationale, setRationale] = useState<string | null>(null);
   const [designingAi, setDesigningAi] = useState(false);
+  const goalCardRef = useRef<HTMLDivElement>(null);
+  const {
+    attachments,
+    isDraggingOver,
+    uploading,
+    pickFiles,
+    handlePaste,
+    removeAttachment,
+    clearAttachments,
+    dragHandlers,
+  } = useAttachmentInput({ containerRef: goalCardRef });
 
   const installedSources = CLI_SOURCES.filter((src) =>
     clis.some((c) => c.source === src && c.installed)
@@ -387,14 +403,51 @@ export function WorkflowLaunchModal({
                 </button>
               </div>
             </div>
-            <textarea
-              rows={4}
-              autoFocus
-              value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-              placeholder={t("wf.smartPlaceholder")}
-              className="w-full resize-y rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-indigo-500/60"
-            />
+            <div
+              ref={goalCardRef}
+              {...dragHandlers}
+              className={`relative rounded-xl border bg-zinc-950 p-2.5 transition ${
+                isDraggingOver
+                  ? "border-indigo-400 ring-2 ring-indigo-500/40"
+                  : "border-zinc-800 focus-within:border-indigo-500/60"
+              }`}
+            >
+              {isDraggingOver && (
+                <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-indigo-500/12 text-xs font-medium text-indigo-200 backdrop-blur-[1px]">
+                  {t("attachment.dropHint")}
+                </div>
+              )}
+              <ComposerAttachmentList
+                attachments={attachments}
+                onRemove={removeAttachment}
+              />
+              <textarea
+                rows={4}
+                autoFocus
+                value={goal}
+                onPaste={handlePaste}
+                onChange={(e) => setGoal(e.target.value)}
+                placeholder={t("wf.smartPlaceholder")}
+                className="composer-textarea w-full resize-y border-none bg-transparent text-xs leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
+              />
+              <div className="mt-1.5 flex items-center justify-start">
+                <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => void pickFiles()}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 text-caption text-zinc-400 transition hover:text-zinc-200 disabled:opacity-50"
+                  >
+                    {uploading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Paperclip className="h-3 w-3" />
+                    )}
+                    {t("attachment.uploadBtn")}
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
           </div>
 
           {/* Smart rationale / adaptation note */}
@@ -597,7 +650,7 @@ export function WorkflowLaunchModal({
               onLaunch({
                 templateId: template.id,
                 workspacePath: workspacePath.trim(),
-                goal: goal.trim(),
+                goal: buildPromptWithAttachments(goal.trim(), attachments),
                 stagesOverride: overridden ? stages : null,
                 reuseSameCliSession: reuseSameCli,
                 costTier,
@@ -607,6 +660,7 @@ export function WorkflowLaunchModal({
                     : null,
                 useWorktree,
               });
+              clearAttachments(false);
             }}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-4 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40"
           >

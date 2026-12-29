@@ -1,13 +1,58 @@
-use serde::Serialize;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MAX_IMAGE_PREVIEW_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PASTED_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn image_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "svg" => Some("image/svg+xml"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,9 +64,11 @@ pub struct FilePreview {
     pub truncated: bool,
     pub total_bytes: u64,
     pub is_binary: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
 }
 
-/// Read a local file safely for in-drawer code/text preview (capped at 200 KB).
+/// Read a local file safely for in-drawer code/text/image preview.
 pub fn read_file_preview(path: &str) -> Result<FilePreview, String> {
     let p = Path::new(path);
     if !p.exists() {
@@ -43,6 +90,33 @@ pub fn read_file_preview(path: &str) -> Result<FilePreview, String> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
+
+    if let Some(mime) = image_mime_for_ext(&extension) {
+        if total_bytes <= MAX_IMAGE_PREVIEW_BYTES {
+            let bytes = std::fs::read(p).map_err(|e| format!("读取图片失败: {e}"))?;
+            let b64 = encode_base64(&bytes);
+            return Ok(FilePreview {
+                path: path.to_string(),
+                file_name,
+                extension,
+                content: String::new(),
+                truncated: false,
+                total_bytes,
+                is_binary: true,
+                image_data_url: Some(format!("data:{mime};base64,{b64}")),
+            });
+        }
+        return Ok(FilePreview {
+            path: path.to_string(),
+            file_name,
+            extension,
+            content: String::new(),
+            truncated: true,
+            total_bytes,
+            is_binary: true,
+            image_data_url: None,
+        });
+    }
 
     use std::io::Read;
     let max_bytes: usize = 200 * 1024;
@@ -72,7 +146,201 @@ pub fn read_file_preview(path: &str) -> Result<FilePreview, String> {
         truncated,
         total_bytes,
         is_binary,
+        image_data_url: None,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentItem {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub is_image: bool,
+    pub is_temp: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_data_url: Option<String>,
+}
+
+fn attachments_dir() -> PathBuf {
+    dirs::home_dir()
+        .map(|h| h.join(".cli-orbit").join("attachments"))
+        .unwrap_or_else(|| std::env::temp_dir().join("cli-orbit-attachments"))
+}
+
+fn is_inside_attachments_dir(path: &Path) -> bool {
+    let dir = attachments_dir();
+    if let (Ok(cp), Ok(cd)) = (std::fs::canonicalize(path), std::fs::canonicalize(&dir)) {
+        cp.starts_with(cd)
+    } else {
+        path.starts_with(&dir)
+    }
+}
+
+fn sanitize_attachment_name(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "attachment".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn build_attachment_item(path: &Path, is_temp: bool) -> Result<AttachmentItem, String> {
+    if !path.is_file() {
+        return Err(format!("文件不存在或不是普通文件: {}", path.display()));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取文件信息: {e}"))?;
+    let size = meta.len();
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = image_mime_for_ext(&ext);
+    let is_image = mime.is_some();
+    let preview_data_url = match mime {
+        Some(m) if size <= MAX_THUMBNAIL_BYTES => std::fs::read(path)
+            .ok()
+            .map(|bytes| format!("data:{m};base64,{}", encode_base64(&bytes))),
+        _ => None,
+    };
+
+    Ok(AttachmentItem {
+        path: path.to_string_lossy().to_string(),
+        name,
+        size,
+        is_image,
+        is_temp,
+        preview_data_url,
+    })
+}
+
+/// Remove temporary pasted attachments older than `max_age_days` days.
+pub fn cleanup_expired_attachments(max_age_days: u64) {
+    let dir = attachments_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let max_age = Duration::from_secs(max_age_days.saturating_mul(24 * 60 * 60));
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if let Ok(elapsed) = now.duration_since(modified) {
+            if elapsed > max_age {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Show native OS multi-file selection dialog and return metadata for picked files.
+pub async fn pick_files(app: &AppHandle) -> Result<Vec<AttachmentItem>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("选择附件文件")
+        .pick_files(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let result = rx
+        .await
+        .map_err(|_| "文件选择窗口已关闭".to_string())?;
+    let Some(fps) = result else {
+        return Ok(Vec::new());
+    };
+    let mut items = Vec::new();
+    for fp in fps {
+        if let Ok(p) = fp.into_path() {
+            if let Ok(item) = build_attachment_item(&p, is_inside_attachments_dir(&p)) {
+                items.push(item);
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// Inspect local file paths (e.g. from drag-and-drop or history), skipping directories and duplicates.
+pub fn inspect_attachment_paths(paths: &[String]) -> Vec<AttachmentItem> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        if let Ok(item) = build_attachment_item(p, is_inside_attachments_dir(p)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Save pasted clipboard bytes into the app attachment cache directory.
+pub fn save_pasted_attachment(file_name: &str, bytes: &[u8]) -> Result<AttachmentItem, String> {
+    if bytes.is_empty() {
+        return Err("粘贴的文件为空".to_string());
+    }
+    if bytes.len() > MAX_PASTED_ATTACHMENT_BYTES {
+        return Err("粘贴文件超过 20MB 上限".to_string());
+    }
+    let dir = attachments_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建附件目录: {e}"))?;
+    let safe_name = sanitize_attachment_name(file_name);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dest = dir.join(format!("{ts}-{seq}-{safe_name}"));
+    std::fs::write(&dest, bytes).map_err(|e| format!("保存附件失败: {e}"))?;
+    build_attachment_item(&dest, true)
+}
+
+/// Delete a temporary pasted attachment only if it resides inside the managed attachments directory.
+pub fn delete_temp_attachment(path: &str) -> Result<bool, String> {
+    let dir = attachments_dir();
+    let Ok(canon_dir) = std::fs::canonicalize(&dir) else {
+        return Ok(false);
+    };
+    let Ok(canon_path) = std::fs::canonicalize(Path::new(path)) else {
+        return Ok(false);
+    };
+    if !canon_path.starts_with(&canon_dir) || !canon_path.is_file() {
+        return Ok(false);
+    }
+    std::fs::remove_file(&canon_path).map_err(|e| format!("删除临时附件失败: {e}"))?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, Serialize)]

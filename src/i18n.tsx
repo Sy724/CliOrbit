@@ -57,13 +57,13 @@ const MESSAGES = {
     "sidebar.addProjectEmpty": "添加本地项目目录",
     "sidebar.removeProjectTooltip": "从项目列表移除",
     "sidebar.runningTasks": "{count} 个对话并行运行中",
-    "sidebar.liveWatching": "实时监测 CLI 与会话变动",
+    "sidebar.liveWatching": "实时监测中",
     "sidebar.projectRunningTooltip": "{count} 个会话运行中",
     "sidebar.projectDoneTooltip": "{count} 个会话已完成",
     "sidebar.projectErrorTooltip": "{count} 个会话执行异常",
 
     // SessionList
-    "sessionList.searchPlaceholder": `全文搜索会话… (${MOD_K})`,
+    "sessionList.searchPlaceholder": `搜索… (${MOD_K})`,
     "sessionList.quickNewBoth": "在 {cli} · {workspace} 中新建对话",
     "sessionList.quickNewWorkspace": "在 {workspace} 中新建对话",
     "sessionList.quickNewCli": "在 {cli} 中新建对话",
@@ -803,13 +803,13 @@ const MESSAGES = {
     "sidebar.addProjectEmpty": "Add local project folder",
     "sidebar.removeProjectTooltip": "Remove from project list",
     "sidebar.runningTasks": "{count} chats running in parallel",
-    "sidebar.liveWatching": "Watching CLIs & sessions live",
+    "sidebar.liveWatching": "Live watching",
     "sidebar.projectRunningTooltip": "{count} running",
     "sidebar.projectDoneTooltip": "{count} completed",
     "sidebar.projectErrorTooltip": "{count} failed",
 
     // SessionList
-    "sessionList.searchPlaceholder": `Search sessions… (${MOD_K})`,
+    "sessionList.searchPlaceholder": `Search… (${MOD_K})`,
     "sessionList.quickNewBoth": "New chat in {cli} · {workspace}",
     "sessionList.quickNewWorkspace": "New chat in {workspace}",
     "sessionList.quickNewCli": "New chat with {cli}",

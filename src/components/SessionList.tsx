@@ -1,9 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
-  AlertCircle,
   Archive,
   ArchiveRestore,
-  CheckCircle2,
   GitFork,
   Loader2,
   MessageSquare,
@@ -12,7 +10,6 @@ import {
   Pin,
   Plus,
   Search,
-  Sparkles,
   SquarePen,
   Terminal,
   Trash2,
@@ -40,6 +37,12 @@ import type {
 function shortDirName(path: string): string {
   return pathBasename(path);
 }
+
+const COMPACT_SOURCE_LABEL: Record<CliSource, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  agy: "Agy",
+};
 
 interface SessionListProps {
   width: number;
@@ -179,7 +182,7 @@ export function SessionList({
             e.stopPropagation();
             onOpenSessionTerminal(targetKey);
           }}
-          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-medium transition ${
+          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0 text-micro font-medium transition ${
             hasRunning
               ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
               : "border-zinc-700/70 bg-zinc-800/70 text-zinc-400 hover:bg-zinc-700/70 hover:text-zinc-200"
@@ -230,8 +233,8 @@ export function SessionList({
       {/* Search header + quick new chat + collapse controls */}
       <div
         {...titlebarDragProps}
-        className={`flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 pr-2.5 ${
-          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-3"
+        className={`flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800/60 pr-2 ${
+          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-2.5"
         }`}
       >
         {sidebarCollapsed && (
@@ -239,26 +242,26 @@ export function SessionList({
             <button
               type="button"
               onClick={onExpandSidebar}
-              className="btn-icon shrink-0"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
         )}
         <div className="relative flex min-w-0 flex-1 items-center">
-          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
+          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-zinc-500" />
           <input
             ref={inputRef}
             type="text"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("sessionList.searchPlaceholder")}
-            className="h-7 w-full rounded-lg border border-transparent bg-zinc-800/60 py-0 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
+            className="search-field h-7 w-full rounded-lg py-0 pl-7 pr-6 text-xs outline-none transition focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/40"
           />
           {search && (
             <button
               onClick={() => onSearchChange("")}
-              className="absolute right-2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
+              className="absolute right-1.5 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
             >
               <X className="h-3 w-3" />
             </button>
@@ -269,14 +272,14 @@ export function SessionList({
             <button
               type="button"
               onClick={() => onToggleTerminalsOnly(!terminalsOnly)}
-              className={`flex h-7 shrink-0 items-center gap-1 rounded-lg border px-1.5 transition ${
+              className={`flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 transition ${
                 terminalsOnly
-                  ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-300"
-                  : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
               }`}
             >
-              <Terminal className="h-3 w-3 shrink-0" />
-              <span className="text-micro font-semibold">
+              <Terminal className="h-3.5 w-3.5 shrink-0" />
+              <span className="text-micro font-medium tabular-nums">
                 {totalTerminalSessions}
               </span>
               {totalRunningTerminals > 0 && (
@@ -289,10 +292,10 @@ export function SessionList({
           <button
             type="button"
             onClick={() => onToggleHideWorkflowSessions(!hideWorkflowSessions)}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
               hideWorkflowSessions
-                ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-300"
-                : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                ? "bg-indigo-500/15 text-indigo-300"
+                : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
             }`}
           >
             <Workflow className="h-3.5 w-3.5" />
@@ -302,23 +305,22 @@ export function SessionList({
           <button
             type="button"
             onClick={onQuickNewChat}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
               isComposingNew
-                ? "border-indigo-500/70 bg-indigo-500/25 text-indigo-200"
+                ? "bg-indigo-500/20 text-indigo-200"
                 : selectedWorkspace
-                ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:border-indigo-400/60 hover:bg-indigo-500/25 hover:text-indigo-100"
-                : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                ? "text-indigo-400 hover:bg-indigo-500/15 hover:text-indigo-200"
+                : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
             }`}
           >
             <SquarePen className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        <span className="mx-0.5 h-4 w-px shrink-0 bg-zinc-800/80" />
         <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
           <button
             type="button"
             onClick={onCollapse}
-            className="btn-icon shrink-0"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
@@ -364,7 +366,7 @@ export function SessionList({
       )}
 
       {/* List */}
-      <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
+      <div className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2.5">
         {/* In-flight brand-new conversations */}
         {visibleDrafts.map((turn) => {
           const meta = SOURCE_META[turn.source];
@@ -373,31 +375,65 @@ export function SessionList({
             <div
               key={turn.key}
               onClick={() => onSelect(turn.key)}
-              className={`group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
-                active ? "bg-zinc-800/80" : "bg-indigo-950/15 hover:bg-zinc-900/70"
+              className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
+                active
+                  ? "session-card-active"
+                  : "bg-indigo-950/15 hover:bg-zinc-800/50"
               }`}
             >
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-micro font-semibold ${meta.badgeClass}`}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  {turn.status === "running" && (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
+                  )}
+                  <h3
+                    style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
+                    className="truncate font-medium leading-snug text-zinc-100"
                   >
-                    {meta.short}
+                    {turn.prompt}
+                  </h3>
+                </div>
+                <div className="ml-2.5 flex h-5 shrink-0 items-center">
+                  {turn.status !== "running" ? (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDismissTurn(turn.key);
+                      }}
+                      title={t("sessionList.dismissDraft")}
+                      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  ) : (
+                    <span className="text-micro tabular-nums text-zinc-500">
+                      {t("common.justNow")}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2 text-micro text-zinc-500">
+                <div className="flex min-w-0 items-center gap-1.5 truncate">
+                  <span className="inline-flex shrink-0 items-center gap-1">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`}
+                    />
+                    <span>{COMPACT_SOURCE_LABEL[turn.source]}</span>
                   </span>
+                  <span className="text-zinc-500/60">·</span>
                   {turn.status === "running" ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    <span className="text-emerald-400">
                       {t("sessionList.statusCreating")}
                     </span>
                   ) : turn.status === "error" ? (
-                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-micro text-rose-400">
+                    <span className="text-rose-400">
                       {t("sessionList.statusError")}
                     </span>
                   ) : (
-                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-micro text-zinc-400">
-                      {t("sessionList.statusNew")}
-                    </span>
+                    <span>{t("sessionList.statusNew")}</span>
                   )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
                   {renderTerminalBadge(
                     turn.key,
                     terminalStatsBySession[turn.key] ??
@@ -406,29 +442,7 @@ export function SessionList({
                         : undefined)
                   )}
                 </div>
-                {turn.status !== "running" ? (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDismissTurn(turn.key);
-                    }}
-                    title={t("sessionList.dismissDraft")}
-                    className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                ) : (
-                  <span className="text-caption text-zinc-500">
-                    {t("common.justNow")}
-                  </span>
-                )}
               </div>
-              <h3
-                style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
-                className="line-clamp-1 font-medium text-zinc-100"
-              >
-                {turn.prompt}
-              </h3>
             </div>
           );
         })}
@@ -509,41 +523,161 @@ export function SessionList({
                     : "hover:bg-zinc-800/50"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-micro font-semibold tracking-wide ${meta.badgeClass}`}
-                    >
-                      {meta.short}
-                    </span>
+                {/* Row 1: Title + timestamp / hover actions */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     {isRunning ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
-                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
+                    ) : completedNotice?.unread ? (
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          completedNotice.status === "error"
+                            ? "bg-rose-400"
+                            : "bg-emerald-400"
+                        }`}
+                      />
+                    ) : null}
+                    <h3
+                      style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
+                      className="truncate font-medium leading-snug text-zinc-100"
+                    >
+                      {session.title}
+                    </h3>
+                  </div>
+
+                  <div className="ml-2.5 flex h-5 shrink-0 items-center">
+                    <div className="flex items-center gap-1 group-hover:hidden">
+                      {!session.archived && session.pinned && (
+                        <Pin className="h-2.5 w-2.5 fill-current text-amber-400/80" />
+                      )}
+                      <span className="text-micro tabular-nums text-zinc-500">
+                        {formatRelativeTime(session.updatedAt, locale)}
+                      </span>
+                    </div>
+                    <div className="hidden items-center gap-0.5 group-hover:flex">
+                      {!session.archived && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePin(session.id);
+                          }}
+                          title={
+                            session.pinned
+                              ? t("sessionList.unpin")
+                              : t("sessionList.pin")
+                          }
+                          className={`rounded p-1 transition ${
+                            session.pinned
+                              ? "text-amber-400 hover:bg-zinc-800"
+                              : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          }`}
+                        >
+                          <Pin
+                            className={`h-3 w-3 ${session.pinned ? "fill-current" : ""}`}
+                          />
+                        </button>
+                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleArchive(session.id);
+                        }}
+                        title={
+                          session.archived
+                            ? t("sessionList.unarchive")
+                            : t("sessionList.archive")
+                        }
+                        className={`rounded p-1 transition ${
+                          session.archived
+                            ? "text-indigo-400 hover:bg-zinc-800 hover:text-indigo-300"
+                            : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                        }`}
+                      >
+                        {session.archived ? (
+                          <ArchiveRestore className="h-3 w-3" />
+                        ) : (
+                          <Archive className="h-3 w-3" />
+                        )}
+                      </button>
+                      {session.archived && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRequestDelete(session);
+                          }}
+                          title={t("sessionList.delete")}
+                          className="rounded p-1 text-zinc-400 transition hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Row 2: 1-line preview */}
+                {session.preview && session.preview !== session.title && (
+                  <p
+                    style={{ fontSize: "calc(var(--hub-font-size) - 2px)" }}
+                    className="mt-1 line-clamp-1 leading-relaxed text-zinc-400"
+                  >
+                    {session.preview}
+                  </p>
+                )}
+
+                {/* Row 3: Quiet unified metadata line */}
+                <div className="mt-2 flex items-center justify-between gap-2 text-micro text-zinc-500">
+                  <div className="flex min-w-0 items-center gap-1.5 truncate">
+                    <span className="inline-flex shrink-0 items-center gap-1">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`}
+                      />
+                      <span>{COMPACT_SOURCE_LABEL[session.source]}</span>
+                    </span>
+                    {wsName && !selectedWorkspace && (
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="truncate text-zinc-400">{wsName}</span>
+                      </>
+                    )}
+                    <span className="text-zinc-500/60">·</span>
+                    <span className="shrink-0 tabular-nums">
+                      {t("sessionList.messageCount", {
+                        count: session.messageCount,
+                      })}
+                    </span>
+                    {tok > 0 && (
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="shrink-0 tabular-nums">
+                          {formatTokens(tok)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isRunning ? (
+                      <span className="text-emerald-400">
                         {t("sessionList.statusRunning")}
                       </span>
-                    ) : completedNotice?.status === "done" ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-400">
-                        <CheckCircle2 className="h-2.5 w-2.5" />
-                        {t("sessionList.statusCompleted")}
-                      </span>
                     ) : completedNotice?.status === "error" ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-micro font-medium text-rose-400">
-                        <AlertCircle className="h-2.5 w-2.5" />
+                      <span className="text-rose-400">
                         {t("sessionList.statusError")}
                       </span>
                     ) : null}
                     {session.isWorktreeSession ? (
                       <span
                         title={session.gitBranch || t("sessionList.worktreeBadge")}
-                        className="inline-flex items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 text-micro font-medium text-cyan-300"
+                        className="inline-flex items-center text-cyan-400"
                       >
-                        <GitFork className="h-2.5 w-2.5" />
-                        {t("sessionList.worktreeBadge")}
+                        <GitFork className="h-3 w-3" />
                       </span>
                     ) : session.workflowRunId ? (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-micro font-medium text-indigo-300">
-                        <Workflow className="h-2.5 w-2.5" />
-                        {t("sessionList.workflowBadge")}
+                      <span
+                        title={t("sessionList.workflowBadge")}
+                        className="inline-flex items-center text-indigo-400"
+                      >
+                        <Workflow className="h-3 w-3" />
                       </span>
                     ) : null}
                     {renderTerminalBadge(
@@ -551,102 +685,6 @@ export function SessionList({
                       terminalStatsBySession[session.id]
                     )}
                   </div>
-                  <div className="flex items-center gap-1">
-                    {!session.archived && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTogglePin(session.id);
-                        }}
-                        title={
-                          session.pinned
-                            ? t("sessionList.unpin")
-                            : t("sessionList.pin")
-                        }
-                        className={`rounded p-0.5 transition ${
-                          session.pinned
-                            ? "text-amber-400"
-                            : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
-                        }`}
-                      >
-                        <Pin
-                          className={`h-3 w-3 ${session.pinned ? "fill-current" : ""}`}
-                        />
-                      </button>
-                    )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleArchive(session.id);
-                      }}
-                      title={
-                        session.archived
-                          ? t("sessionList.unarchive")
-                          : t("sessionList.archive")
-                      }
-                      className={`rounded p-0.5 transition ${
-                        session.archived
-                          ? "text-indigo-400 opacity-80 hover:text-indigo-300 hover:opacity-100"
-                          : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
-                      }`}
-                    >
-                      {session.archived ? (
-                        <ArchiveRestore className="h-3 w-3" />
-                      ) : (
-                        <Archive className="h-3 w-3" />
-                      )}
-                    </button>
-                    {session.archived && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRequestDelete(session);
-                        }}
-                        title={t("sessionList.delete")}
-                        className="rounded p-0.5 text-zinc-500 opacity-75 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    )}
-                    <span className="text-caption text-zinc-500">
-                      {formatRelativeTime(session.updatedAt, locale)}
-                    </span>
-                  </div>
-                </div>
-
-                <h3
-                  style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
-                  className="line-clamp-1 font-medium text-zinc-100"
-                >
-                  {session.title}
-                </h3>
-
-                {session.preview && session.preview !== session.title && (
-                  <p
-                    style={{ fontSize: "calc(var(--hub-font-size) - 2px)" }}
-                    className="mt-1 line-clamp-2 leading-relaxed text-zinc-400"
-                  >
-                    {session.preview}
-                  </p>
-                )}
-
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-micro text-zinc-500">
-                  {wsName && (
-                    <span className="max-w-[110px] truncate rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
-                      {wsName}
-                    </span>
-                  )}
-                  <span>
-                    {t("sessionList.messageCount", {
-                      count: session.messageCount,
-                    })}
-                  </span>
-                  {tok > 0 && (
-                    <span className="inline-flex items-center gap-0.5 text-zinc-400">
-                      <Sparkles className="h-2.5 w-2.5 text-zinc-500" />
-                      {formatTokens(tok)}
-                    </span>
-                  )}
                 </div>
               </div>
             );

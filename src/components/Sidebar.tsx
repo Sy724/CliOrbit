@@ -1,22 +1,18 @@
 import {
   Archive,
-  BarChart3,
   Cpu,
   FolderGit2,
   FolderPlus,
   Layers,
   Loader2,
-  MessageSquareText,
   Orbit,
   PanelLeftClose,
   Pin,
   Plus,
-  Radio,
   RotateCw,
   Settings,
   Sparkles,
   Terminal,
-  Workflow,
   X,
 } from "lucide-react";
 import { SOURCE_META } from "../api";
@@ -107,7 +103,6 @@ export function Sidebar({
 }: SidebarProps) {
   const { t } = useI18n();
   const trackedClis = clis.filter((c) => c.sessionSupported && c.source !== null);
-  const extraInstalledClis = clis.filter((c) => !c.sessionSupported && c.installed);
   const installedCount = clis.filter((c) => c.installed).length;
   const isUpdateBuilding =
     updateStage === "syncing" ||
@@ -131,15 +126,6 @@ export function Sidebar({
           CliOrbit
         </span>
         <div className="flex items-center gap-0.5">
-          <Tooltip content={t("sidebar.settingsTooltip")}>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="btn-icon-ghost"
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
           <Tooltip content={t("layout.collapseSidebar")} shortcut="⌘B">
             <button
               type="button"
@@ -153,36 +139,34 @@ export function Sidebar({
       </div>
 
       {/* Primary Action & View Switcher */}
-      <div className="space-y-2.5 border-b border-zinc-800/60 px-3 pt-2 pb-3">
+      <div className="space-y-2 px-3 pt-1 pb-2">
         <button
           onClick={onOpenNewChat}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-500 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400"
+          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-500 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400"
         >
           <Plus className="h-3.5 w-3.5" />
           {t("sidebar.newChat")}
         </button>
 
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-900/90 p-1">
+        <div className="segmented-track grid grid-cols-3 gap-0.5 rounded-lg p-0.5">
           <button
             onClick={() => onChangeTab("sessions")}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
+            className={`flex items-center justify-center rounded-md py-1 text-caption font-medium transition ${
               activeTab === "sessions"
-                ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                ? "segmented-pill-active"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{t("sidebar.tabSessions")}</span>
           </button>
           <button
             onClick={() => onChangeTab("workflows")}
-            className={`relative flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
+            className={`relative flex items-center justify-center rounded-md py-1 text-caption font-medium transition ${
               activeTab === "workflows"
-                ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                ? "segmented-pill-active"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <Workflow className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{t("sidebar.tabWorkflows")}</span>
             {(activeWorkflowCount > 0 || waitingWorkflowCount > 0) && (
               <span
@@ -196,19 +180,18 @@ export function Sidebar({
           </button>
           <button
             onClick={() => onChangeTab("analytics")}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-caption font-medium transition ${
+            className={`flex items-center justify-center rounded-md py-1 text-caption font-medium transition ${
               activeTab === "analytics"
-                ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                ? "segmented-pill-active"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{t("sidebar.tabAnalytics")}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2.5 pt-2 pb-3 space-y-4">
         {/* Global Session Views */}
         <div className="space-y-0.5">
           <button
@@ -220,22 +203,33 @@ export function Sidebar({
               onToggleArchivedOnly(false);
               onToggleTerminalsOnly(false);
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
               activeTab === "sessions" &&
               !pinnedOnly &&
               !archivedOnly &&
               !terminalsOnly &&
               selectedSource === null &&
               selectedWorkspace === null
-                ? "bg-zinc-800 text-zinc-50"
+                ? "sidebar-item-active font-medium"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
             <span className="flex items-center gap-2">
-              <Layers className="h-3.5 w-3.5 text-zinc-400" />
+              <Layers
+                className={`h-3.5 w-3.5 ${
+                  activeTab === "sessions" &&
+                  !pinnedOnly &&
+                  !archivedOnly &&
+                  !terminalsOnly &&
+                  selectedSource === null &&
+                  selectedWorkspace === null
+                    ? "text-zinc-200"
+                    : "text-zinc-500"
+                }`}
+              />
               {t("sidebar.allSessions")}
             </span>
-            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-micro text-zinc-400">
+            <span className="text-micro tabular-nums text-zinc-500">
               {totalSessions}
             </span>
           </button>
@@ -245,14 +239,20 @@ export function Sidebar({
               onChangeTab("sessions");
               onTogglePinnedOnly(!pinnedOnly);
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
               activeTab === "sessions" && pinnedOnly
-                ? "bg-amber-500/15 text-amber-300"
+                ? "sidebar-item-active font-medium"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
             <span className="flex items-center gap-2">
-              <Pin className="h-3.5 w-3.5 text-amber-400" />
+              <Pin
+                className={`h-3.5 w-3.5 ${
+                  activeTab === "sessions" && pinnedOnly
+                    ? "text-amber-400"
+                    : "text-zinc-500"
+                }`}
+              />
               {t("sidebar.pinnedSessions")}
             </span>
           </button>
@@ -262,9 +262,9 @@ export function Sidebar({
               onChangeTab("sessions");
               onToggleArchivedOnly(!archivedOnly);
             }}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
               activeTab === "sessions" && archivedOnly
-                ? "bg-indigo-500/15 text-indigo-300"
+                ? "sidebar-item-active font-medium"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
@@ -273,13 +273,13 @@ export function Sidebar({
                 className={`h-3.5 w-3.5 ${
                   activeTab === "sessions" && archivedOnly
                     ? "text-indigo-400"
-                    : "text-zinc-400"
+                    : "text-zinc-500"
                 }`}
               />
               {t("sidebar.archivedSessions")}
             </span>
             {archivedCount > 0 && (
-              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-micro text-zinc-400">
+              <span className="text-micro tabular-nums text-zinc-500">
                 {archivedCount}
               </span>
             )}
@@ -291,9 +291,9 @@ export function Sidebar({
                 onChangeTab("sessions");
                 onToggleTerminalsOnly(!terminalsOnly);
               }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
                 activeTab === "sessions" && terminalsOnly
-                  ? "bg-emerald-500/15 text-emerald-300"
+                  ? "sidebar-item-active font-medium"
                   : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
               }`}
             >
@@ -303,17 +303,17 @@ export function Sidebar({
                     (activeTab === "sessions" && terminalsOnly) ||
                     runningTerminalCount > 0
                       ? "text-emerald-400"
-                      : "text-zinc-400"
+                      : "text-zinc-500"
                   }`}
                 />
                 {t("sidebar.terminalSessions")}
               </span>
               {terminalSessionCount > 0 && (
                 <span
-                  className={`rounded px-1.5 py-0.5 text-micro ${
+                  className={`text-micro tabular-nums ${
                     runningTerminalCount > 0
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-zinc-800/80 text-zinc-400"
+                      ? "text-emerald-400"
+                      : "text-zinc-500"
                   }`}
                 >
                   {terminalSessionCount}
@@ -325,17 +325,17 @@ export function Sidebar({
 
         {/* Tracked CLI Sources */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
+          <div className="mb-1 flex items-center justify-between px-2">
+            <span className="text-[11px] font-medium text-zinc-500">
               {t("sidebar.cliSources")}
             </span>
             <Tooltip content={t("sidebar.envTooltip")}>
               <button
                 onClick={onOpenCliModal}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-caption text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro tabular-nums text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200"
               >
                 <Cpu className="h-3 w-3" />
-                {t("sidebar.envCount", { count: installedCount })}
+                <span>{installedCount}</span>
               </button>
             </Tooltip>
           </div>
@@ -353,61 +353,36 @@ export function Sidebar({
                     onSelectSource(active ? null : source);
                     onSelectWorkspace(null);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
                     active
-                      ? "bg-zinc-800 text-zinc-50"
+                      ? "sidebar-item-active font-medium"
                       : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span
-                      className={`h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15 ${
+                      className={`h-2 w-2 shrink-0 rounded-full ${
                         cli.installed ? meta.dotClass : "bg-zinc-500/60"
                       }`}
                     />
                     <span className="truncate font-medium">{cli.displayName}</span>
                   </span>
-                  <span className="ml-2 shrink-0 text-micro text-zinc-500">
+                  <span className="ml-2 shrink-0 text-micro tabular-nums text-zinc-500">
                     {cli.sessionCount}
                   </span>
                 </button>
               );
             })}
           </div>
-
-          {extraInstalledClis.length > 0 && (
-            <div className="mt-3">
-              <div className="mb-1 px-2 text-micro font-medium uppercase tracking-wider text-zinc-600">
-                {t("sidebar.otherDetectedClis")}
-              </div>
-              <div className="space-y-0.5">
-                {extraInstalledClis.map((cli) => (
-                  <button
-                    key={cli.id}
-                    onClick={onOpenCliModal}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-200"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-violet-400" />
-                      <span className="truncate">{cli.displayName}</span>
-                    </span>
-                    <span className="ml-2 shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-micro text-zinc-500">
-                      {t("sidebar.installedTag")}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Workspaces */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
+          <div className="mb-1 flex items-center justify-between px-2">
+            <span className="text-[11px] font-medium text-zinc-500">
               {t("sidebar.projects")}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               {selectedWorkspace && (
                 <button
                   onClick={() => onSelectWorkspace(null)}
@@ -427,10 +402,9 @@ export function Sidebar({
               >
                 <button
                   onClick={onAddWorkspace}
-                  className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-caption text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  className="rounded-md p-1 text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200"
                 >
                   <FolderPlus className="h-3 w-3" />
-                  {t("sidebar.addProject")}
                 </button>
               </Tooltip>
             </div>
@@ -463,17 +437,21 @@ export function Sidebar({
                       onSelectWorkspace(active ? null : ws.workspacePath);
                     }}
                     title={ws.workspacePath}
-                    className={`group flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                    className={`group flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
                       active
-                        ? "bg-indigo-500/20 text-indigo-200"
+                        ? "sidebar-item-active font-medium"
                         : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                      <FolderGit2
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          active ? "text-indigo-400" : "text-zinc-500"
+                        }`}
+                      />
                       <span className="truncate">{ws.displayName}</span>
                     </span>
-                    <span className="ml-2 flex shrink-0 items-center gap-1.5 text-micro text-zinc-500">
+                    <span className="ml-2 flex shrink-0 items-center gap-1.5 text-micro tabular-nums text-zinc-500">
                       {activity && activity.running > 0 ? (
                         <Tooltip
                           content={t("sidebar.projectRunningTooltip", {
@@ -558,29 +536,39 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Live monitor footer */}
-      <button
-        onClick={onOpenCliModal}
-        className="flex items-center justify-between border-t border-zinc-800/70 px-3 py-2 text-caption text-zinc-400 transition hover:bg-zinc-900/80 hover:text-zinc-200"
-      >
-        <span className="flex items-center gap-1.5">
+      {/* Live monitor & settings footer */}
+      <div className="flex items-center justify-between gap-1 border-t border-zinc-800/50 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={onOpenCliModal}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-micro text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200"
+        >
           {runningCount > 0 ? (
             <>
-              <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
-              <span className="text-emerald-400">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
+              <span className="truncate text-emerald-400">
                 {t("sidebar.runningTasks", { count: runningCount })}
               </span>
             </>
           ) : (
             <>
-              <Radio className="h-3 w-3 animate-pulse text-emerald-400" />
-              <span>
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
+              <span className="truncate">
                 {t("sidebar.liveWatching")} · {installedCount} CLI
               </span>
             </>
           )}
-        </span>
-      </button>
+        </button>
+        <Tooltip content={t("sidebar.settingsTooltip")} side="top">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-icon-ghost shrink-0"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      </div>
     </aside>
   );
 }

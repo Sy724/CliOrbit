@@ -588,6 +588,7 @@ input, textarea { caret-color: var(--apple-blue); }
    specificity; explicit rules above still win where they differ. */
 :root[data-theme="light"] :is([class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]) { background-color: #f5f5f7 !important; }
 :root[data-theme="light"] :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) { background-color: #ffffff !important; }
+:root[data-theme="light"] :is([class^="bg-zinc-800/"], [class*=" bg-zinc-800/"]) { background-color: rgba(118, 118, 128, 0.12) !important; }
 :root[data-theme="light"] :is([class^="border-zinc-800/"], [class*=" border-zinc-800/"]),
 :root[data-theme="light"] :is([class^="border-zinc-700/"], [class*=" border-zinc-700/"]) { border-color: rgba(60,60,67,.14) !important; }
 :root[data-theme="light"] [class*="text-amber-300/"],
@@ -787,8 +788,10 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 :root[data-theme="light"] .bg-zinc-800.shadow-xs {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 }
-:root[data-native-glass="true"][data-theme="light"] .bg-zinc-800\/60,
-:root[data-native-glass="true"][data-theme="light"] .bg-zinc-800\/70,
+:root[data-native-glass="true"][data-theme="light"] :is([class^="bg-zinc-800/3"], [class*=" bg-zinc-800/3"], [class^="bg-zinc-800/4"], [class*=" bg-zinc-800/4"], [class^="bg-zinc-800/5"], [class*=" bg-zinc-800/5"], [class^="bg-zinc-800/6"], [class*=" bg-zinc-800/6"], [class^="bg-zinc-800/7"], [class*=" bg-zinc-800/7"]) {
+  background-color: rgba(60, 60, 67, 0.08) !important;
+}
+:root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800\/50,
 :root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800\/60,
 :root[data-native-glass="true"]:not([data-theme="light"]) .bg-zinc-800\/70 {
   background-color: var(--glass-fill) !important;
@@ -836,7 +839,83 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 .session-card-active {
   background-color: var(--glass-selected-bg) !important;
   border-color: var(--glass-selected-border) !important;
-  box-shadow: var(--glass-sheen), 0 1px 4px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--glass-sheen);
+}
+
+/* Theme- & Liquid-Glass-safe segmented controls and calm sidebar active rows */
+.segmented-track {
+  background-color: rgba(255, 255, 255, 0.055);
+}
+.segmented-pill-active {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.sidebar-item-active {
+  background-color: rgba(255, 255, 255, 0.09);
+  color: #f5f5f7;
+}
+.search-field {
+  background-color: rgba(255, 255, 255, 0.065);
+  border: 1px solid transparent;
+  color: #f5f5f7;
+}
+.search-field::placeholder {
+  color: #9a9aa2;
+}
+:root[data-theme="light"] .segmented-track {
+  background-color: rgba(60, 60, 67, 0.08);
+}
+:root[data-theme="light"] .segmented-pill-active {
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #1d1d1f;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+}
+:root[data-theme="light"] .sidebar-item-active {
+  background-color: rgba(60, 60, 67, 0.09);
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .search-field {
+  background-color: rgba(60, 60, 67, 0.08);
+  border-color: transparent;
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .search-field::placeholder {
+  color: #6e6e73;
+}
+:root[data-native-glass="true"][data-theme="light"] .segmented-track {
+  background-color: rgba(60, 60, 67, 0.075);
+}
+:root[data-native-glass="true"][data-theme="light"] .segmented-pill-active {
+  background-color: rgba(255, 255, 255, 0.72);
+  color: #1d1d1f;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+:root[data-native-glass="true"][data-theme="light"] .sidebar-item-active {
+  background-color: rgba(255, 255, 255, 0.58);
+  color: #1d1d1f;
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.05);
+}
+:root[data-native-glass="true"][data-theme="light"] .search-field {
+  background-color: rgba(255, 255, 255, 0.48);
+  border-color: rgba(60, 60, 67, 0.10);
+  color: #1d1d1f;
+}
+/* Windows non-Retina (1x DPI) & opaque-HWND surface tuning */
+:root[data-platform="windows"]:not([data-theme="light"]) .search-field {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+:root[data-platform="windows"][data-theme="light"] .search-field {
+  background-color: #ffffff;
+  border-color: rgba(60, 60, 67, 0.14);
+}
+:root[data-platform="windows"][data-theme="light"] .segmented-pill-active {
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+:root[data-platform="windows"][data-theme="light"] .sidebar-item-active {
+  background-color: rgba(60, 60, 67, 0.11);
 }
 
 /* Unified Liquid Glass Conversation Message Cards */
@@ -999,12 +1078,39 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
   background-color: rgba(255, 255, 255, 0.98) !important;
 }
 
-/* Modal panels keep a high-readability frosted sheet surface */
-:root[data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
-:root[data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
-  background-color: rgba(255, 255, 255, 0.92) !important;
+:root[data-theme="light"] .fixed.inset-0.bg-black\/60 {
+  background-color: rgba(0, 0, 0, 0.24) !important;
 }
-:root:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
-:root:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
-  background-color: rgba(26, 27, 32, 0.94) !important;
+
+/* Modal panels keep a high-readability frosted sheet surface (must beat 0,6,0 glass layer) */
+html:root[data-native-glass="true"][data-theme="light"] .fixed.inset-0 :is(.bg-zinc-950, [class^="bg-zinc-950/"], [class*=" bg-zinc-950/"]) {
+  background-color: #f5f5f7 !important;
+}
+html:root[data-native-glass="true"][data-theme="light"] .fixed.inset-0 :is(.bg-zinc-900, [class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: #ffffff !important;
+}
+html:root[data-native-glass="true"][data-theme="light"] .fixed.inset-0 :is([class^="bg-zinc-800/"], [class*=" bg-zinc-800/"]) {
+  background-color: rgba(118, 118, 128, 0.12) !important;
+}
+html:root[data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
+html:root[data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
+html:root[data-native-glass="true"][data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
+html:root[data-native-glass="true"][data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-color: rgba(60, 60, 67, 0.15) !important;
+}
+html:root:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
+html:root:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]),
+html:root[data-native-glass="true"]:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
+html:root[data-native-glass="true"]:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(26, 27, 32, 0.95) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+html:root[data-platform="windows"][data-theme="light"] .fixed.inset-0 > .bg-zinc-900,
+html:root[data-platform="windows"][data-theme="light"] .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(255, 255, 255, 0.99) !important;
+}
+html:root[data-platform="windows"]:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
+html:root[data-platform="windows"]:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
+  background-color: rgba(28, 29, 34, 0.99) !important;
 }

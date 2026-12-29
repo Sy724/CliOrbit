@@ -203,8 +203,8 @@ export function WorkflowListPanel({
       {/* Unified h-12 Liquid Glass titlebar header matching SessionList */}
       <div
         {...titlebarDragProps}
-        className={`flex h-12 shrink-0 items-center gap-1.5 border-b border-zinc-800/60 pr-2.5 ${
-          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-3"
+        className={`flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800/60 pr-2 ${
+          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-2.5"
         }`}
       >
         {sidebarCollapsed && (
@@ -212,26 +212,26 @@ export function WorkflowListPanel({
             <button
               type="button"
               onClick={onExpandSidebar}
-              className="btn-icon shrink-0"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
         )}
         <div className="relative flex min-w-0 flex-1 items-center">
-          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
+          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-zinc-500" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("wf.searchPlaceholder")}
-            className="h-7 w-full rounded-lg border border-transparent bg-zinc-800/60 py-0 pl-8 pr-7 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-500/60"
+            className="search-field h-7 w-full rounded-lg py-0 pl-7 pr-6 text-xs outline-none transition focus:border-indigo-500/60"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="absolute right-2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
+              className="absolute right-1.5 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
             >
               <X className="h-3 w-3" />
             </button>
@@ -249,10 +249,10 @@ export function WorkflowListPanel({
             <button
               type="button"
               onClick={onQuickStart}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
                 selectedRunId === null
-                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
-                  : "border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                  ? "bg-indigo-500/20 text-indigo-200"
+                  : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -263,7 +263,7 @@ export function WorkflowListPanel({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="btn-icon shrink-0"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
           >
             <Upload className="h-3.5 w-3.5" />
           </button>
@@ -272,17 +272,16 @@ export function WorkflowListPanel({
           <button
             type="button"
             onClick={onNewTemplate}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 transition hover:bg-indigo-500/25"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-indigo-400 transition hover:bg-indigo-500/15 hover:text-indigo-300"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        <span className="mx-0.5 h-4 w-px shrink-0 bg-zinc-800/80" />
         <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
           <button
             type="button"
             onClick={onCollapse}
-            className="btn-icon shrink-0"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
@@ -290,7 +289,7 @@ export function WorkflowListPanel({
       </div>
 
       {/* Scrollable body */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
         {/* Collapsible Templates section */}
         <section className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
@@ -302,7 +301,7 @@ export function WorkflowListPanel({
                   ? t("wf.expandTemplates")
                   : t("wf.collapseTemplates")
               }
-              className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-caption font-medium uppercase tracking-wider text-zinc-500 transition hover:bg-zinc-800/40 hover:text-zinc-300"
+              className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-800/40 hover:text-zinc-300"
             >
               {!templatesCollapsed || (normalizedQuery && filteredTemplates.length > 0) ? (
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -445,12 +444,12 @@ export function WorkflowListPanel({
         {/* Runs section */}
         <section className="space-y-2">
           <div className="flex items-center justify-between px-1.5">
-            <span className="text-caption font-medium uppercase tracking-wider text-zinc-500">
+            <span className="text-[11px] font-medium text-zinc-500">
               {t("wf.runs")} ({filteredRuns.length})
             </span>
           </div>
 
-          <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-zinc-900/90 p-0.5">
+          <div className="segmented-track grid grid-cols-4 gap-0.5 rounded-lg p-0.5">
             {(
               [
                 ["all", "wf.filterAll"],
@@ -465,7 +464,7 @@ export function WorkflowListPanel({
                 onClick={() => setFilter(key)}
                 className={`rounded-md py-1 text-micro font-medium transition ${
                   filter === key
-                    ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                    ? "segmented-pill-active"
                     : "text-zinc-500 hover:text-zinc-300"
                 }`}
               >

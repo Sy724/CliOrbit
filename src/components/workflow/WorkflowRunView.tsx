@@ -9,14 +9,12 @@ import {
 } from "react";
 import {
   AlertCircle,
-  ArrowRight,
   BookmarkPlus,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
   CornerUpLeft,
-  Cpu,
   ExternalLink,
   FolderGit2,
   FolderOpen,
@@ -31,13 +29,13 @@ import {
   Play,
   RotateCcw,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
   Trash2,
   Wand2,
   XCircle,
-  Zap,
 } from "lucide-react";
 import {
   api,
@@ -168,6 +166,12 @@ interface WorkflowRunViewProps {
   onNotify: (msg: string) => void;
 }
 
+const COMPACT_SOURCE_LABEL: Record<"claude" | "codex" | "agy", string> = {
+  claude: "Claude",
+  codex: "Codex",
+  agy: "Agy",
+};
+
 function formatDuration(startMs: number, endMs: number): string {
   const sec = Math.max(0, Math.floor((endMs - startMs) / 1000));
   if (sec < 60) return `${sec}s`;
@@ -243,6 +247,8 @@ export function WorkflowRunView({
     null
   );
   const [showPrompt, setShowPrompt] = useState(false);
+  const [showQuickOptions, setShowQuickOptions] = useState(false);
+  const [goalExpanded, setGoalExpanded] = useState(false);
   const [humanNote, setHumanNote] = useState("");
   const [rejectTargetId, setRejectTargetId] = useState<string>("");
   const [showCompletedRollback, setShowCompletedRollback] = useState(false);
@@ -707,6 +713,10 @@ export function WorkflowRunView({
     setCompletedRollbackTargetId(completedDefault);
   }, [run?.id, run?.currentStageIndex, run?.status]);
 
+  useEffect(() => {
+    setGoalExpanded(false);
+  }, [run?.id]);
+
   const stageRunsForSelected = useMemo(() => {
     if (!selectedStageId) return [];
     return stageRuns.filter((sr) => sr.stageId === selectedStageId);
@@ -778,7 +788,7 @@ export function WorkflowRunView({
           <button
             type="button"
             onClick={onExpandSidebar}
-            className="btn-icon shrink-0"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
           >
             <PanelLeftOpen className="h-3.5 w-3.5" />
           </button>
@@ -789,7 +799,7 @@ export function WorkflowRunView({
           <button
             type="button"
             onClick={onExpandSessionList}
-            className="btn-icon shrink-0"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
           >
             <PanelLeftOpen className="h-3.5 w-3.5" />
           </button>
@@ -924,7 +934,7 @@ export function WorkflowRunView({
               <div
                 ref={quickCardRef}
                 {...quickAttach.dragHandlers}
-                className={`composer-card relative space-y-4 rounded-2xl border p-4 transition ${
+                className={`composer-card relative space-y-3.5 rounded-2xl border p-4 transition ${
                   quickAttach.isDraggingOver
                     ? "border-indigo-400 ring-2 ring-indigo-500/40"
                     : ""
@@ -938,132 +948,154 @@ export function WorkflowRunView({
                 <div className="flex items-center gap-2">
                   <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                   <SelectField
-                  value={quickWs}
-                  onChange={(e) => setQuickWs(e.target.value)}
-                >
-                  {workspaces.map((w) => (
-                    <option key={w.workspacePath} value={w.workspacePath}>
-                      {w.displayName} — {w.workspacePath}
-                    </option>
-                  ))}
-                </SelectField>
-              </div>
+                    value={quickWs}
+                    onChange={(e) => setQuickWs(e.target.value)}
+                  >
+                    {workspaces.map((w) => (
+                      <option key={w.workspacePath} value={w.workspacePath}>
+                        {w.displayName} — {w.workspacePath}
+                      </option>
+                    ))}
+                  </SelectField>
+                </div>
 
-              <ComposerAttachmentList
-                attachments={quickAttach.attachments}
-                onRemove={quickAttach.removeAttachment}
-              />
+                <ComposerAttachmentList
+                  attachments={quickAttach.attachments}
+                  onRemove={quickAttach.removeAttachment}
+                />
 
-              <textarea
-                rows={3}
-                value={quickGoal}
-                onPaste={quickAttach.handlePaste}
-                onChange={(e) => setQuickGoal(e.target.value)}
-                placeholder={t("wf.smartPlaceholder")}
-                className="composer-textarea w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500"
-              />
+                <textarea
+                  rows={3}
+                  value={quickGoal}
+                  onPaste={quickAttach.handlePaste}
+                  onChange={(e) => setQuickGoal(e.target.value)}
+                  placeholder={t("wf.smartPlaceholder")}
+                  className="composer-textarea w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500"
+                />
 
-              {quickRec && (
-                <div className="space-y-2.5 border-t border-zinc-800/70 pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5 text-micro">
-                      <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 font-medium text-indigo-300">
-                        <Zap className="h-3 w-3" />
-                        {t(
-                          `wf.intent.${quickRec.intent}` as Parameters<
-                            typeof t
-                          >[0]
-                        )}
-                      </span>
-                      {quickRec.profile.languages
-                        .concat(quickRec.profile.frameworks)
-                        .slice(0, 4)
-                        .map((tag) => (
-                          <span
-                            key={tag}
-                            className="inline-flex items-center gap-1 rounded-md border border-zinc-700/70 bg-zinc-800/70 px-1.5 py-0.5 text-zinc-300"
-                          >
-                            <Cpu className="h-2.5 w-2.5 text-zinc-400" />
-                            {tag}
-                          </span>
+                {quickRec && (
+                  <div className="space-y-2 border-t border-zinc-800/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                        {quickRec.stages.map((st, idx) => (
+                          <div key={st.id} className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800/50 px-2 py-1 text-zinc-200">
+                              {st.kind === "command" ? (
+                                <Terminal className="h-3 w-3 text-cyan-400" />
+                              ) : (
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${SOURCE_META[st.source].dotClass}`}
+                                />
+                              )}
+                              <span className="font-medium">{st.name}</span>
+                              {st.pauseAfter && (
+                                <PauseCircle className="h-3 w-3 text-amber-400" />
+                              )}
+                            </span>
+                            {idx < quickRec.stages.length - 1 && (
+                              <ChevronRight className="h-3 w-3 text-zinc-600" />
+                            )}
+                          </div>
                         ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!quickGoal.trim() || quickAiLoading}
+                        onClick={() => void handleQuickAiDesign()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-purple-500/15 px-2.5 py-1 text-micro font-medium text-purple-300 transition hover:bg-purple-500/25 disabled:opacity-40"
+                      >
+                        {quickAiLoading ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Wand2 className="h-3 w-3" />
+                        )}
+                        {quickAiLoading
+                          ? t("wf.smartAiGenerating")
+                          : t("wf.smartAiGenerateBtn")}
+                      </button>
                     </div>
 
+                    <p className="text-micro leading-relaxed text-zinc-500">
+                      {(() => {
+                        const stack = quickRec.profile.languages
+                          .concat(quickRec.profile.frameworks)
+                          .slice(0, 3);
+                        return stack.length > 0
+                          ? `${stack.join(" · ")} · ${quickRec.rationale}`
+                          : quickRec.rationale;
+                      })()}
+                    </p>
+                  </div>
+                )}
+
+                {showQuickOptions && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-800/40 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="segmented-track grid grid-cols-3 gap-0.5 rounded-lg p-0.5">
+                        {(["eco", "standard", "strict"] as const).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => setQuickTier(tier)}
+                            className={`rounded-md px-2 py-1 text-micro font-medium transition ${
+                              quickTier === tier
+                                ? "segmented-pill-active"
+                                : "text-zinc-500 hover:text-zinc-300"
+                            }`}
+                          >
+                            {t(`wf.tier.${tier}`)}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-micro text-zinc-500">
+                        <span>{t("wf.budgetLabel")}</span>
+                        <input
+                          type="number"
+                          min={0.01}
+                          step={0.1}
+                          value={quickBudget}
+                          onChange={(e) => setQuickBudget(e.target.value)}
+                          placeholder={t("wf.budgetPlaceholder")}
+                          className="search-field h-7 w-24 rounded-md px-2 font-mono text-micro outline-none focus:border-indigo-500/60"
+                        />
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      disabled={!quickGoal.trim() || quickAiLoading}
-                      onClick={() => void handleQuickAiDesign()}
-                      className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-1 text-micro font-medium text-purple-300 transition hover:bg-purple-500/25 disabled:opacity-40"
+                      disabled={!quickRec}
+                      onClick={() =>
+                        quickRec && onSaveRecommendationAsTemplate(quickRec)
+                      }
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-micro font-medium text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-40"
                     >
-                      {quickAiLoading ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Wand2 className="h-3 w-3" />
-                      )}
-                      {quickAiLoading
-                        ? t("wf.smartAiGenerating")
-                        : t("wf.smartAiGenerateBtn")}
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      {t("wf.quickStartCustom")}
                     </button>
                   </div>
+                )}
 
-                  {/* Mini horizontal stage preview */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-caption">
-                    {quickRec.stages.map((st, idx) => (
-                      <div key={st.id} className="flex items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-1 text-zinc-200">
-                          {st.kind === "command" ? (
-                            <Terminal className="h-3 w-3 text-cyan-400" />
-                          ) : (
-                            <span
-                              className={`h-2 w-2 rounded-full ${SOURCE_META[st.source].dotClass}`}
-                            />
-                          )}
-                          <span className="font-medium">{st.name}</span>
-                          {st.pauseAfter && (
-                            <PauseCircle className="h-3 w-3 text-amber-400" />
-                          )}
-                        </span>
-                        {idx < quickRec.stages.length - 1 && (
-                          <ArrowRight className="h-3 w-3 text-zinc-600" />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-
-                  <p className="text-micro leading-relaxed text-zinc-400">
-                    {quickRec.rationale}
-                  </p>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/70 pt-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-zinc-900/90 p-0.5">
-                    {(["eco", "standard", "strict"] as const).map((tier) => (
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/60 pt-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Tooltip content={t("attachment.uploadTooltip")} side="top">
                       <button
-                        key={tier}
                         type="button"
-                        onClick={() => setQuickTier(tier)}
-                        className={`rounded-md px-2 py-1 text-micro font-medium transition ${
-                          quickTier === tier
-                            ? "bg-zinc-800 text-zinc-100 shadow-xs"
-                            : "text-zinc-500 hover:text-zinc-300"
-                        }`}
+                        disabled={quickAttach.uploading}
+                        onClick={() => void quickAttach.pickFiles()}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-40"
                       >
-                        {t(`wf.tier.${tier}`)}
+                        {quickAttach.uploading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Paperclip className="h-3.5 w-3.5" />
+                        )}
                       </button>
-                    ))}
-                  </div>
-                  <label
-                    className="flex cursor-pointer items-center gap-1.5 text-micro text-zinc-300"
-                    title={t("wf.useWorktreeHint")}
-                  >
-                    <input
-                      type="checkbox"
-                      className="accent-cyan-500"
-                      checked={quickUseWorktree}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
+                    </Tooltip>
+                    <button
+                      type="button"
+                      title={t("wf.useWorktreeHint")}
+                      onClick={() => {
+                        const checked = !quickUseWorktree;
                         setQuickUseWorktree(checked);
                         try {
                           localStorage.setItem(
@@ -1074,50 +1106,44 @@ export function WorkflowRunView({
                           // ignore
                         }
                       }}
-                    />
-                    <GitFork className="h-3 w-3 text-cyan-400" />
-                    <span>{t("wf.useWorktree")}</span>
-                  </label>
-                  <div className="flex items-center gap-1 text-micro text-zinc-500">
-                    <span>{t("wf.budgetLabel")}</span>
-                    <input
-                      type="number"
-                      min={0.01}
-                      step={0.1}
-                      value={quickBudget}
-                      onChange={(e) => setQuickBudget(e.target.value)}
-                      placeholder={t("wf.budgetPlaceholder")}
-                      className="h-7 w-20 rounded-md border border-zinc-800 bg-zinc-950/70 px-2 font-mono text-micro text-zinc-100 outline-none focus:border-indigo-500/60"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-caption font-medium transition ${
+                        quickUseWorktree
+                          ? "bg-cyan-500/15 text-cyan-300"
+                          : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
+                      }`}
+                    >
+                      <GitFork className="h-3.5 w-3.5" />
+                      <span>Worktree</span>
+                    </button>
                     <button
                       type="button"
-                      disabled={quickAttach.uploading}
-                      onClick={() => void quickAttach.pickFiles()}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                      onClick={() => setShowQuickOptions((v) => !v)}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-caption font-medium transition ${
+                        showQuickOptions ||
+                        quickTier !== "standard" ||
+                        quickBudget.trim()
+                          ? "bg-zinc-800/60 text-zinc-100"
+                          : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
+                      }`}
                     >
-                      {quickAttach.uploading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Paperclip className="h-3.5 w-3.5" />
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <span>{t("wf.optionsBtn")}</span>
+                      {(quickTier !== "standard" || quickBudget.trim()) && (
+                        <span className="font-mono text-micro text-zinc-500">
+                          {[
+                            quickTier !== "standard"
+                              ? quickTier === "eco"
+                                ? "Eco"
+                                : "Strict"
+                              : null,
+                            quickBudget.trim() ? `$${quickBudget.trim()}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
                       )}
-                      {t("attachment.uploadBtn")}
                     </button>
-                  </Tooltip>
-                  <button
-                    type="button"
-                    disabled={!quickRec}
-                    onClick={() =>
-                      quickRec && onSaveRecommendationAsTemplate(quickRec)
-                    }
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-                  >
-                    <BookmarkPlus className="h-3.5 w-3.5" />
-                    {t("wf.quickStartCustom")}
-                  </button>
+                  </div>
                   <button
                     type="button"
                     disabled={
@@ -1148,7 +1174,7 @@ export function WorkflowRunView({
                       setQuickGoal("");
                       quickAttach.clearAttachments(false);
                     }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-4 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400 disabled:opacity-40"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-500 px-4 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-400 disabled:opacity-40"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
                     {t("wf.quickStartLaunch")}
@@ -1157,24 +1183,23 @@ export function WorkflowRunView({
               </div>
             </div>
           </div>
-        </div>
       </main>
       ) : !(effectiveDrawerMode === "tabs" && drawerMaximized) ? (
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-zinc-950">
         {/* Top Liquid Glass header matching ConversationView */}
         <header
           {...titlebarDragProps}
-          className={`glass-chrome flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/70 pr-3 ${
+          className={`glass-chrome flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/60 pr-3 ${
             needsTrafficLightInset ? "pl-[max(var(--inset-traffic),16px)]" : "pl-4"
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
             {expandButtons}
-            <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" />
             <span className="truncate text-xs font-semibold text-zinc-100">
               {run.templateName}
             </span>
-            <span className="shrink-0 rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-micro text-zinc-400">
+            <span className="text-zinc-500/60">·</span>
+            <span className="shrink-0 text-caption text-zinc-400">
               {pathBasename(run.originWorkspacePath ?? run.workspacePath)}
             </span>
             {run.worktreeBranch && (
@@ -1193,27 +1218,22 @@ export function WorkflowRunView({
                       void api.revealInFinder(run.worktreePath);
                     }
                   }}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-micro transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-micro transition ${
                     run.worktreeCleaned
-                      ? "border-zinc-800 bg-zinc-900/60 text-zinc-500"
-                      : "border-cyan-500/35 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25"
+                      ? "text-zinc-500"
+                      : "bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25"
                   }`}
                 >
                   <GitFork className="h-3 w-3" />
                   <span className="max-w-[140px] truncate">
                     {run.worktreeBranch}
                   </span>
-                  {run.worktreeCleaned && (
-                    <span className="font-sans text-[10px]">
-                      · {t("wf.worktreeCleaned")}
-                    </span>
-                  )}
                 </button>
               </Tooltip>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {detail?.costSummary && (
               <Tooltip
                 content={t("wf.costSummaryTooltip", {
@@ -1223,22 +1243,16 @@ export function WorkflowRunView({
                   cost: formatUsd(detail.costSummary.estimatedCostUsd),
                 })}
               >
-                <div className="hidden h-7 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 font-mono text-micro text-zinc-300 sm:inline-flex">
+                <span className="hidden items-center gap-1.5 px-2 font-mono text-micro tabular-nums text-zinc-400 sm:inline-flex">
                   <span>{formatTokens(detail.costSummary.totalTokens)}</span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="text-emerald-300">
-                    {t("wf.cacheHit", {
-                      rate: Math.round(detail.costSummary.cacheHitRate * 100),
-                    })}
-                  </span>
-                  <span className="text-zinc-600">·</span>
+                  <span className="text-zinc-500/60">·</span>
                   <span className="text-amber-300">
                     {formatUsd(detail.costSummary.estimatedCostUsd)}
                     {run.maxBudgetUsd
                       ? ` / ${formatUsd(run.maxBudgetUsd)}`
                       : ""}
                   </span>
-                </div>
+                </span>
               </Tooltip>
             )}
             {run.status === "running" && (
@@ -1246,7 +1260,7 @@ export function WorkflowRunView({
                 <button
                   type="button"
                   onClick={() => onCancelRun(run.id)}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   {t("wf.cancelRun")}
@@ -1259,10 +1273,10 @@ export function WorkflowRunView({
               <button
                 type="button"
                 onClick={() => setShowCompletedRollback((v) => !v)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                   showCompletedRollback
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
-                    : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                    ? "bg-amber-500/15 text-amber-200"
+                    : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
                 }`}
               >
                 <CornerUpLeft className="h-3 w-3" />
@@ -1273,7 +1287,7 @@ export function WorkflowRunView({
               <button
                 type="button"
                 onClick={() => onRerun(run)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t("wf.rerunBtn")}
@@ -1284,7 +1298,7 @@ export function WorkflowRunView({
                 <button
                   type="button"
                   onClick={handleToggleTabs}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
                 >
                   <PanelRight className="h-3.5 w-3.5" />
                 </button>
@@ -1293,9 +1307,9 @@ export function WorkflowRunView({
           </div>
         </header>
 
-        {/* Pipeline stepper */}
-        <div className="glass-chrome shrink-0 overflow-x-auto border-b border-zinc-800/60 px-4 py-3">
-          <div className="flex min-w-max items-stretch gap-2">
+        {/* Sleek compact pipeline stepper */}
+        <div className="glass-chrome shrink-0 overflow-x-auto border-b border-zinc-800/60 px-4 py-2.5">
+          <div className="flex min-w-max items-center gap-1.5">
             {run.stages.map((st, idx) => {
               const latest = latestByStageId.get(st.id);
               const attempts = countByStageId.get(st.id) ?? 0;
@@ -1346,14 +1360,14 @@ export function WorkflowRunView({
               })();
 
               return (
-                <div key={st.id} className="flex items-center gap-2">
+                <div key={st.id} className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedStageId(st.id);
                       setSelectedAttemptId(null);
                     }}
-                    className={`flex min-w-[162px] flex-col rounded-xl border px-3 py-2 text-left transition ${
+                    className={`flex min-w-[138px] flex-col rounded-lg border px-2.5 py-1.5 text-left transition ${
                       isSelected
                         ? "msg-card-selected"
                         : isCurrent
@@ -1369,23 +1383,24 @@ export function WorkflowRunView({
                         </span>
                       </div>
                       {attempts > 1 && (
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-micro font-medium text-amber-300">
-                          {t("wf.attempt", { n: attempts })}
+                        <span className="shrink-0 font-mono text-micro tabular-nums text-amber-400">
+                          ×{attempts}
                         </span>
                       )}
                     </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-1.5 text-micro">
+                    <div className="mt-1 flex items-center justify-between gap-2 text-micro text-zinc-500">
                       <div className="flex items-center gap-1.5">
                         {st.kind === "agent" ? (
-                          <span
-                            className={`rounded border px-1.5 py-0.5 font-medium ${SOURCE_META[st.source].badgeClass}`}
-                          >
-                            {SOURCE_META[st.source].label}
+                          <span className="inline-flex items-center gap-1">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${SOURCE_META[st.source].dotClass}`}
+                            />
+                            <span>{COMPACT_SOURCE_LABEL[st.source]}</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-0.5 rounded border border-cyan-500/30 bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300">
+                          <span className="inline-flex items-center gap-1 text-cyan-400">
                             <Terminal className="h-2.5 w-2.5" />
-                            {t("wf.kindCommand")}
+                            <span>{t("wf.kindCommand")}</span>
                           </span>
                         )}
                         {st.pauseAfter && (
@@ -1393,7 +1408,7 @@ export function WorkflowRunView({
                         )}
                       </div>
                       {latest && (
-                        <span className="font-mono text-micro text-zinc-500">
+                        <span className="font-mono text-micro tabular-nums text-zinc-500">
                           {formatDuration(
                             latest.startedAt,
                             latest.finishedAt ??
@@ -1404,7 +1419,7 @@ export function WorkflowRunView({
                     </div>
                   </button>
                   {idx < run.stages.length - 1 && (
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
+                    <ChevronRight className="h-3 w-3 shrink-0 text-zinc-600" />
                   )}
                 </div>
               );
@@ -1413,155 +1428,187 @@ export function WorkflowRunView({
         </div>
 
         {/* Scrollable main content */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          <div className="mx-auto max-w-4xl space-y-4">
-          {/* Goal card styled like User message card */}
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          <div className="mx-auto max-w-4xl space-y-3.5">
+          {/* Collapsible compact Goal bar */}
           {(() => {
             const parsedGoal = parsePromptAttachments(run.goal);
             return (
-              <div className="msg-user-card rounded-xl border px-4 py-3">
-                <div className="mb-1 text-caption font-medium text-indigo-300">
-                  {t("wf.goalLabel")}
-                </div>
-                {parsedGoal.paths.length > 0 && (
-                  <MessageAttachmentList
-                    paths={parsedGoal.paths}
-                    onOpenFile={handleOpenFileInWorkflowDrawer}
-                  />
+              <div className="msg-user-card rounded-xl border px-3.5 py-2">
+                <button
+                  type="button"
+                  onClick={() => setGoalExpanded((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-micro font-medium text-indigo-400">
+                      {t("wf.goalLabel")}
+                    </span>
+                    {!goalExpanded && (
+                      <span className="truncate text-xs text-zinc-100">
+                        {parsedGoal.text}
+                      </span>
+                    )}
+                    {parsedGoal.paths.length > 0 && !goalExpanded && (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 text-micro tabular-nums text-zinc-400">
+                        <Paperclip className="h-3 w-3" />
+                        {parsedGoal.paths.length}
+                      </span>
+                    )}
+                  </div>
+                  {goalExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  )}
+                </button>
+                {goalExpanded && (
+                  <div className="mt-2 space-y-2">
+                    {parsedGoal.paths.length > 0 && (
+                      <MessageAttachmentList
+                        paths={parsedGoal.paths}
+                        onOpenFile={handleOpenFileInWorkflowDrawer}
+                      />
+                    )}
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-100">
+                      {parsedGoal.text}
+                    </p>
+                  </div>
                 )}
-                <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-100">
-                  {parsedGoal.text}
-                </p>
               </div>
             );
           })()}
 
-          {/* Worktree Isolation Delivery & Merge Card */}
+          {/* Worktree Isolation Delivery & Merge Bar */}
           {run.worktreePath &&
             !run.worktreeCleaned &&
             run.status !== "running" &&
             wtStatus && (
-              <div className="msg-card space-y-3 rounded-xl border border-cyan-500/35 p-4">
+              <div className="msg-card space-y-2 rounded-xl border border-cyan-500/30 px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <GitFork className="h-4 w-4 text-cyan-400" />
-                    <span className="text-xs font-semibold text-zinc-100">
-                      {t("wf.worktreeCardTitle")}
-                    </span>
-                    <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-micro text-cyan-300">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-micro">
+                    <GitFork className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                    <span className="font-mono text-caption text-cyan-300">
                       {wtStatus.branch} → {wtStatus.mainCurrentBranch}
                     </span>
                     {wtStatus.uncommittedFiles > 0 && (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-micro text-amber-300">
-                        {t("wf.worktreeUncommitted", {
-                          count: wtStatus.uncommittedFiles,
-                        })}
-                      </span>
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="text-amber-300">
+                          {t("wf.worktreeUncommitted", {
+                            count: wtStatus.uncommittedFiles,
+                          })}
+                        </span>
+                      </>
                     )}
                     {wtStatus.aheadCommits > 0 && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro text-emerald-300">
-                        {t("wf.worktreeAhead", {
-                          count: wtStatus.aheadCommits,
-                        })}
-                      </span>
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="text-emerald-300">
+                          {t("wf.worktreeAhead", {
+                            count: wtStatus.aheadCommits,
+                          })}
+                        </span>
+                      </>
                     )}
                     {(wtStatus.totalAdditions > 0 ||
                       wtStatus.totalDeletions > 0) && (
-                      <span className="font-mono text-micro text-zinc-400">
-                        +{wtStatus.totalAdditions} / -{wtStatus.totalDeletions}
-                      </span>
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="font-mono tabular-nums text-zinc-400">
+                          +{wtStatus.totalAdditions} / -{wtStatus.totalDeletions}
+                        </span>
+                      </>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
                       onClick={() => openOrFocusKindTab("changes")}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-micro text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
                     >
                       <GitBranch className="h-3 w-3" />
                       {t("wf.deliveryViewDiff")}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        run.worktreePath && void api.revealInFinder(run.worktreePath)
-                      }
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
-                    >
-                      <FolderOpen className="h-3 w-3" />
-                      {t("wf.worktreeOpenDir")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={wtCleaning}
-                      onClick={() => void handleCleanupWorktree()}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2 text-micro text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-40"
-                    >
-                      {wtCleaning ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3 w-3" />
-                      )}
-                      {wtCleaning
-                        ? t("wf.worktreeCleaning")
-                        : t("wf.worktreeCleanupBtn")}
-                    </button>
+                    <Tooltip content={t("wf.worktreeOpenDir")}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          run.worktreePath && void api.revealInFinder(run.worktreePath)
+                        }
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("wf.worktreeCleanupBtn")}>
+                      <button
+                        type="button"
+                        disabled={wtCleaning}
+                        onClick={() => void handleCleanupWorktree()}
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40"
+                      >
+                        {wtCleaning ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </Tooltip>
+                    {(wtStatus.uncommittedFiles > 0 || wtStatus.aheadCommits > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryModalOpen(true)}
+                        className="ml-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-medium text-white transition hover:bg-cyan-500"
+                      >
+                        <GitFork className="h-3 w-3" />
+                        {t("wf.deliveryOpenBtn")}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {wtStatus.mainDirty && (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-micro text-amber-200">
+                  <div className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-micro text-amber-200">
                     {t("wf.worktreeMainDirty")}
                   </div>
                 )}
 
-                {wtStatus.uncommittedFiles === 0 && wtStatus.aheadCommits === 0 ? (
+                {wtStatus.uncommittedFiles === 0 && wtStatus.aheadCommits === 0 && (
                   <p className="text-micro text-zinc-400">
                     {t("wf.worktreeNoChanges")}
                   </p>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-micro text-zinc-400">
-                      {t("wf.deliveryActionMergeDesc")}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryModalOpen(true)}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 text-xs font-medium text-white transition hover:bg-cyan-500"
-                    >
-                      <GitFork className="h-3.5 w-3.5" />
-                      {t("wf.deliveryOpenBtn")}
-                    </button>
-                  </div>
                 )}
               </div>
             )}
 
-          {/* Post-completion smart delivery & commit card (non-worktree runs) */}
+          {/* Post-completion smart delivery & commit bar (non-worktree runs) */}
           {!run.worktreePath &&
             run.status === "completed" &&
             gitInfo?.isRepo &&
             gitInfo.files.length > 0 && (
-              <div className="msg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/35 p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              <div className="msg-card flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-micro">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                   <span className="text-xs font-semibold text-zinc-100">
                     {t("wf.deliveryTitle")}
                   </span>
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-300">
+                  <span className="text-zinc-500/60">·</span>
+                  <span className="text-emerald-300">
                     {t("wf.deliveryFilesChanged", {
                       count: gitInfo.files.length,
                     })}
                   </span>
-                  <span className="font-mono text-micro text-zinc-400">
+                  <span className="text-zinc-500/60">·</span>
+                  <span className="font-mono tabular-nums text-zinc-400">
                     +{gitInfo.totalAdditions} / -{gitInfo.totalDeletions}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => openOrFocusKindTab("changes")}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
                   >
                     <GitBranch className="h-3.5 w-3.5" />
                     {t("wf.deliveryViewDiff")}
@@ -1569,7 +1616,7 @@ export function WorkflowRunView({
                   <button
                     type="button"
                     onClick={() => setDeliveryModalOpen(true)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-medium text-white transition hover:bg-emerald-500"
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white transition hover:bg-emerald-500"
                   >
                     <GitCommitHorizontal className="h-3.5 w-3.5" />
                     {t("wf.deliveryOpenBtn")}
@@ -1609,7 +1656,7 @@ export function WorkflowRunView({
                     }
                   }}
                   placeholder={t("wf.humanNotePlaceholderInterrupt")}
-                  className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-amber-400/70"
+                  className="search-field w-full resize-none rounded-lg px-3 py-2 text-xs outline-none focus:border-amber-400/70"
                 />
                 <div className="flex flex-wrap items-center gap-3">
                   <SelectField
@@ -1740,7 +1787,7 @@ export function WorkflowRunView({
             <div
               ref={humanCardRef}
               {...humanAttach.dragHandlers}
-              className={`composer-card relative space-y-3 rounded-xl border p-4 transition ${
+              className={`composer-card relative space-y-2.5 rounded-xl border p-3.5 transition ${
                 humanAttach.isDraggingOver
                   ? "border-indigo-400 ring-2 ring-indigo-500/40"
                   : "border-amber-500/40"
@@ -1751,14 +1798,15 @@ export function WorkflowRunView({
                   {t("attachment.dropHint")}
                 </div>
               )}
-              <div className="flex items-start gap-2.5">
-                <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div className="flex items-start gap-2">
+                <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-amber-300">
-                    {t("wf.status.waiting_human")}
-                  </div>
-                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-300">
-                    {pauseReasonText(t, run.pauseReason)}
+                  <p className="text-xs leading-relaxed text-zinc-300">
+                    <span className="font-semibold text-amber-300">
+                      {t("wf.status.waiting_human")}
+                    </span>
+                    <span className="mx-1.5 text-zinc-500/60">·</span>
+                    <span>{pauseReasonText(t, run.pauseReason)}</span>
                   </p>
                   {run.error && (
                     <pre className="md-code-block mt-2 max-h-28 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-[11px] text-rose-300">
@@ -1769,7 +1817,7 @@ export function WorkflowRunView({
               </div>
 
               {isWorktreeCleaned && (
-                <div className="flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <div className="flex items-center gap-2 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                   <span>{t("wf.worktreeCleanedResumeHint")}</span>
                 </div>
@@ -1778,7 +1826,7 @@ export function WorkflowRunView({
               {!isWorktreeCleaned &&
                 interruptedStageMayHaveEdits &&
                 uncommittedCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   <div className="flex min-w-0 items-center gap-2">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                     <span>
@@ -1788,7 +1836,7 @@ export function WorkflowRunView({
                   <button
                     type="button"
                     onClick={() => openOrFocusKindTab("changes")}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 text-micro font-medium text-amber-100 transition hover:bg-amber-500/25"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-2 text-micro font-medium text-amber-100 transition hover:bg-amber-500/25"
                   >
                     <GitBranch className="h-3 w-3" />
                     {t("wf.openGitDrawer")}
@@ -1818,24 +1866,10 @@ export function WorkflowRunView({
                     ? t("wf.humanNotePlaceholderInterrupt")
                     : t("wf.humanNotePlaceholder")
                 }
-                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-amber-400/70"
+                className="search-field w-full resize-none rounded-lg px-3 py-2 text-xs outline-none focus:border-amber-400/70"
               />
 
-              <div className="flex flex-wrap items-center gap-2">
-                <Tooltip content={t("attachment.uploadTooltip")} side="top">
-                  <button
-                    type="button"
-                    disabled={isWorktreeCleaned || humanAttach.uploading}
-                    onClick={() => void humanAttach.pickFiles()}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-                  >
-                    {humanAttach.uploading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Paperclip className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </Tooltip>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {!isStageIncompletePause ? (
                   <button
                     type="button"
@@ -1904,7 +1938,7 @@ export function WorkflowRunView({
 
                 {waitingRollbackTargets.length > 0 && (
                   <div
-                    className={`flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-zinc-950/40 p-0.5 ${
+                    className={`flex h-8 items-center gap-1 rounded-lg bg-rose-500/10 p-0.5 ${
                       recommendReject ? "ring-2 ring-rose-400/60" : ""
                     }`}
                   >
@@ -1956,6 +1990,21 @@ export function WorkflowRunView({
                   </div>
                 )}
 
+                <Tooltip content={t("attachment.uploadTooltip")} side="top">
+                  <button
+                    type="button"
+                    disabled={isWorktreeCleaned || humanAttach.uploading}
+                    onClick={() => void humanAttach.pickFiles()}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-40"
+                  >
+                    {humanAttach.uploading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </Tooltip>
+
                 {!isStageIncompletePause && (
                   <button
                     type="button"
@@ -1976,7 +2025,7 @@ export function WorkflowRunView({
                       setKeepRollbackSession(false);
                       rollbackSessionManualRef.current = false;
                     }}
-                    className={`inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40 ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-40 ${
                       recommendRetry ? "ring-2 ring-indigo-400/60" : ""
                     }`}
                   >
@@ -2002,7 +2051,7 @@ export function WorkflowRunView({
                     setKeepRollbackSession(false);
                     rollbackSessionManualRef.current = false;
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 text-xs text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-40"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                   {t("wf.actionSkip")}
@@ -2019,7 +2068,7 @@ export function WorkflowRunView({
                     setKeepRollbackSession(false);
                     rollbackSessionManualRef.current = false;
                   }}
-                  className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+                  className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-rose-400 transition hover:bg-rose-500/15"
                 >
                   <XCircle className="h-3.5 w-3.5" />
                   {t("wf.actionAbortRun")}
@@ -2027,7 +2076,7 @@ export function WorkflowRunView({
               </div>
 
               {!isWorktreeCleaned && waitingRollbackTargets.length > 0 && (
-                <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-micro text-zinc-400 hover:text-zinc-200">
+                <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-micro text-zinc-500 hover:text-zinc-300">
                   <input
                     type="checkbox"
                     checked={keepRollbackSession}
@@ -2043,55 +2092,75 @@ export function WorkflowRunView({
             </div>
           )}
 
-          {/* Attempt tabs */}
-          {stageRunsForSelected.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {stageRunsForSelected.map((sr) => (
-                <button
-                  key={sr.id}
-                  type="button"
-                  onClick={() => setSelectedAttemptId(sr.id)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                    activeStageRun?.id === sr.id
-                      ? "msg-card-selected text-indigo-200"
-                      : "msg-card text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {t("wf.attempt", { n: sr.attempt })}
-                  {sr.verdict ? ` · ${sr.verdict.decision}` : ""}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Stage output */}
+          {/* Stage output (unified single card) */}
           {!activeStageRun ? (
             <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-10 text-center text-xs text-zinc-500">
               {t("wf.noStageOutput")}
             </div>
           ) : activeStageRun.status === "running" && displayStreamTurn ? (
-            <StreamingTurnCard
-              turn={displayStreamTurn}
-              layout="panel"
-              onOpenFile={handleOpenFileInWorkflowDrawer}
-            />
+            <div className="space-y-2.5">
+              {stageRunsForSelected.length > 1 && (
+                <div className="segmented-track inline-flex items-center gap-0.5 rounded-lg p-0.5">
+                  {stageRunsForSelected.map((sr) => (
+                    <button
+                      key={sr.id}
+                      type="button"
+                      onClick={() => setSelectedAttemptId(sr.id)}
+                      className={`rounded-md px-2 py-0.5 text-micro font-medium transition ${
+                        activeStageRun?.id === sr.id
+                          ? "segmented-pill-active"
+                          : "text-zinc-500 hover:text-zinc-300"
+                      }`}
+                    >
+                      {t("wf.attempt", { n: sr.attempt })}
+                      {sr.verdict ? ` · ${sr.verdict.decision}` : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <StreamingTurnCard
+                turn={displayStreamTurn}
+                layout="panel"
+                onOpenFile={handleOpenFileInWorkflowDrawer}
+              />
+            </div>
           ) : (
-            <div className="space-y-3">
-              {/* Stage run meta bar */}
-              <div className="msg-card flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-zinc-100">
+            <div className="msg-card overflow-hidden rounded-xl border">
+              {/* Integrated header: title, attempt switcher, timestamp, prompt & session actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/60 px-4 py-2 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate font-medium text-zinc-100">
                     {activeStageRun.stageName}
                   </span>
-                  <span className="rounded bg-zinc-800/70 px-1.5 py-0.5 text-micro text-zinc-400">
-                    {t("wf.attempt", { n: activeStageRun.attempt })}
-                  </span>
-                  <span className="text-micro text-zinc-500">
+                  {stageRunsForSelected.length > 1 ? (
+                    <div className="segmented-track inline-flex items-center gap-0.5 rounded-lg p-0.5">
+                      {stageRunsForSelected.map((sr) => (
+                        <button
+                          key={sr.id}
+                          type="button"
+                          onClick={() => setSelectedAttemptId(sr.id)}
+                          className={`rounded-md px-2 py-0.5 text-micro font-medium transition ${
+                            activeStageRun.id === sr.id
+                              ? "segmented-pill-active"
+                              : "text-zinc-500 hover:text-zinc-300"
+                          }`}
+                        >
+                          {t("wf.attempt", { n: sr.attempt })}
+                          {sr.verdict ? ` · ${sr.verdict.decision}` : ""}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-micro text-zinc-500">
+                      {t("wf.attempt", { n: activeStageRun.attempt })}
+                    </span>
+                  )}
+                  <span className="text-micro tabular-nums text-zinc-500">
                     {formatTimestamp(activeStageRun.startedAt, locale)}
                   </span>
                   {activeStageRun.commandExitCode !== null && (
                     <span
-                      className={`rounded px-1.5 py-0.5 font-mono text-micro ${
+                      className={`rounded px-1.5 py-0.5 font-mono text-micro tabular-nums ${
                         activeStageRun.commandExitCode === 0
                           ? "bg-emerald-500/15 text-emerald-300"
                           : "bg-rose-500/15 text-rose-300"
@@ -2104,38 +2173,75 @@ export function WorkflowRunView({
                   )}
                 </div>
 
-                {activeStageRun.sessionId && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSession(activeStageRun.sessionId!)}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/70 px-2 py-1 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    {t("wf.openSession")}
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-1">
+                  {cleanedRenderedPrompt && (
+                    <Tooltip
+                      content={
+                        activeStageRun.kind === "command"
+                          ? t("wf.commandLabel")
+                          : t("wf.viewPrompt")
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowPrompt((v) => !v)}
+                        className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-micro transition ${
+                          showPrompt
+                            ? "bg-zinc-800/60 text-zinc-100"
+                            : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
+                        }`}
+                      >
+                        {showPrompt ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" />
+                        )}
+                        {activeStageRun.kind === "command"
+                          ? t("wf.commandLabel")
+                          : t("wf.promptShort")}
+                      </button>
+                    </Tooltip>
+                  )}
+                  {activeStageRun.sessionId && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(activeStageRun.sessionId!)}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-micro text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {t("wf.openSession")}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* Structured Verdict Card */}
+              {/* Optional expanded prompt strip */}
+              {showPrompt && cleanedRenderedPrompt && (
+                <pre className="max-h-72 overflow-auto border-b border-zinc-800/60 px-4 py-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-400">
+                  {cleanedRenderedPrompt}
+                </pre>
+              )}
+
+              {/* Integrated verdict strip */}
               {activeStageRun.verdict && (
                 <div
-                  className={`msg-card rounded-xl border p-3.5 ${
+                  className={`border-b border-zinc-800/60 px-4 py-2.5 ${
                     activeStageRun.verdict.decision === "PASS"
-                      ? "border-emerald-500/35"
-                      : "border-rose-500/35"
+                      ? "bg-emerald-500/10"
+                      : "bg-rose-500/10"
                   }`}
                 >
                   <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
                     {activeStageRun.verdict.decision === "PASS" ? (
                       <>
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                         <span className="text-emerald-300">
                           {t("wf.verdictPass")}
                         </span>
                       </>
                     ) : (
                       <>
-                        <AlertCircle className="h-4 w-4 text-rose-400" />
+                        <AlertCircle className="h-3.5 w-3.5 text-rose-400" />
                         <span className="text-rose-300">
                           {t("wf.verdictReject")}
                         </span>
@@ -2148,12 +2254,12 @@ export function WorkflowRunView({
                     )}
                   </div>
                   {activeStageRun.verdict.summary && (
-                    <p className="mt-1.5 text-xs text-zinc-200">
+                    <p className="mt-1 text-xs text-zinc-200">
                       {activeStageRun.verdict.summary}
                     </p>
                   )}
                   {activeStageRun.verdict.issues.length > 0 && (
-                    <div className="mt-2 space-y-1">
+                    <div className="mt-1.5 space-y-1">
                       <div className="text-micro font-medium text-rose-300">
                         {t("wf.verdictIssues")}
                       </div>
@@ -2167,9 +2273,9 @@ export function WorkflowRunView({
                 </div>
               )}
 
-              {/* Human note */}
+              {/* Human note strip */}
               {activeStageRun.humanNote && (
-                <div className="msg-card rounded-xl border border-amber-500/30 px-3.5 py-2.5 text-xs">
+                <div className="border-b border-zinc-800/60 bg-amber-500/10 px-4 py-2 text-xs">
                   <span className="font-medium text-amber-300">
                     {t("wf.humanNote")}：
                   </span>
@@ -2179,21 +2285,21 @@ export function WorkflowRunView({
                 </div>
               )}
 
-              {/* Error box */}
+              {/* Error strip */}
               {activeStageRun.error && (
-                <pre className="md-code-block overflow-auto rounded-xl border border-rose-500/30 px-3.5 py-2.5 font-mono text-xs text-rose-300">
+                <pre className="overflow-auto border-b border-zinc-800/60 bg-rose-500/10 px-4 py-2.5 font-mono text-xs text-rose-300">
                   {activeStageRun.error}
                 </pre>
               )}
 
-              {/* Output */}
+              {/* Output body */}
               {cleanedOutput ? (
                 activeStageRun.kind === "command" ? (
-                  <pre className="md-code-block max-h-[480px] overflow-auto rounded-xl border p-4 font-mono text-xs leading-relaxed text-zinc-200">
+                  <pre className="md-code-block max-h-[480px] overflow-auto px-4 py-3 font-mono text-xs leading-relaxed text-zinc-200">
                     {cleanedOutput}
                   </pre>
                 ) : (
-                  <div className="msg-card rounded-xl border px-5 py-4">
+                  <div className="px-5 py-4">
                     <MarkdownRenderer
                       content={cleanedOutput}
                       workspacePath={effectiveWorkspace ?? run.workspacePath}
@@ -2202,33 +2308,8 @@ export function WorkflowRunView({
                   </div>
                 )
               ) : (
-                <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-6 text-center text-xs text-zinc-500">
+                <div className="px-4 py-8 text-center text-xs text-zinc-500">
                   {t("wf.noStageOutput")}
-                </div>
-              )}
-
-              {/* Collapsible rendered prompt */}
-              {cleanedRenderedPrompt && (
-                <div className="msg-card rounded-xl border">
-                  <button
-                    type="button"
-                    onClick={() => setShowPrompt((v) => !v)}
-                    className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-xs text-zinc-400 hover:text-zinc-200"
-                  >
-                    {showPrompt ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    {activeStageRun.kind === "command"
-                      ? t("wf.commandLabel")
-                      : t("wf.viewPrompt")}
-                  </button>
-                  {showPrompt && (
-                    <pre className="max-h-72 overflow-auto border-t border-zinc-800/70 px-3.5 py-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-400">
-                      {cleanedRenderedPrompt}
-                    </pre>
-                  )}
                 </div>
               )}
             </div>

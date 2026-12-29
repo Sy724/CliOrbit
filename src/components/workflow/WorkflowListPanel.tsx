@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Edit3,
   GitFork,
@@ -72,18 +71,18 @@ function statusIcon(status: WorkflowRunStatus) {
   }
 }
 
-function statusBadgeClass(status: WorkflowRunStatus): string {
+function statusTextClass(status: WorkflowRunStatus): string {
   switch (status) {
     case "running":
-      return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+      return "text-indigo-400";
     case "waiting_human":
-      return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+      return "text-amber-400";
     case "completed":
-      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+      return "text-zinc-500";
     case "failed":
-      return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+      return "text-rose-400";
     case "cancelled":
-      return "bg-zinc-800/70 text-zinc-400 border-zinc-700/70";
+      return "text-zinc-500";
   }
 }
 
@@ -327,7 +326,7 @@ export function WorkflowListPanel({
           </div>
 
           {(!templatesCollapsed || Boolean(normalizedQuery && filteredTemplates.length > 0)) && (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {filteredTemplates.map((tpl) => {
               const cliSources = Array.from(
                 new Set(
@@ -341,98 +340,88 @@ export function WorkflowListPanel({
                   key={tpl.id}
                   onClick={() => onEditTemplate(tpl)}
                   title={t("wf.clickToEditHint")}
-                  className="session-card group cursor-pointer rounded-xl p-2.5 hover:bg-zinc-800/50"
+                  className="session-card group cursor-pointer rounded-xl px-3 py-2 hover:bg-zinc-800/50"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-zinc-100">
-                          {tpl.name}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded px-1 py-0.5 text-micro font-medium ${
-                            tpl.builtin
-                              ? "bg-indigo-500/15 text-indigo-300"
-                              : "bg-zinc-800/70 text-zinc-400"
-                          }`}
-                        >
-                          {tpl.builtin ? t("wf.builtin") : t("wf.custom")}
-                        </span>
-                      </div>
-                      {tpl.description && (
-                        <p className="mt-0.5 line-clamp-2 text-micro leading-relaxed text-zinc-400">
-                          {tpl.description}
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100">
+                      {tpl.name}
+                    </span>
 
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <div className="flex items-center -space-x-0.5">
-                        {cliSources.map((src) => (
-                          <span
-                            key={src}
-                            className={`h-2 w-2 rounded-full ring-1 ring-zinc-950/60 ${SOURCE_META[src].dotClass}`}
-                          />
-                        ))}
-                      </div>
-                      <span className="text-micro text-zinc-500">
-                        {t("wf.stageCount", { count: tpl.stages.length })}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-0.5">
-                      <Tooltip content={t("wf.editBtn")}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEditTemplate(tpl);
-                          }}
-                          className="btn-icon-ghost p-1 opacity-70 group-hover:opacity-100"
-                        >
-                          <Edit3 className="h-3 w-3" />
-                        </button>
-                      </Tooltip>
-                      <Tooltip content={t("wf.duplicateBtn")}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDuplicateTemplate(tpl);
-                          }}
-                          className="btn-icon-ghost p-1 opacity-70 group-hover:opacity-100"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                      </Tooltip>
-                      {!tpl.builtin && (
-                        <Tooltip content={t("wf.deleteBtn")}>
+                    <div className="ml-1 flex h-6 shrink-0 items-center gap-0.5">
+                      <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                        <Tooltip content={t("wf.editBtn")}>
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDeleteTemplate(tpl);
+                              onEditTemplate(tpl);
                             }}
-                            className="rounded-md p-1 text-zinc-500 opacity-70 transition group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-300"
+                            className="btn-icon-ghost p-1"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Edit3 className="h-3 w-3" />
                           </button>
                         </Tooltip>
-                      )}
+                        <Tooltip content={t("wf.duplicateBtn")}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDuplicateTemplate(tpl);
+                            }}
+                            className="btn-icon-ghost p-1"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        </Tooltip>
+                        {!tpl.builtin && (
+                          <Tooltip content={t("wf.deleteBtn")}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteTemplate(tpl);
+                              }}
+                              className="rounded-md p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </Tooltip>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           onLaunchTemplate(tpl);
                         }}
-                        className="ml-1 inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-0.5 text-micro font-medium text-white shadow-xs transition hover:bg-indigo-400"
+                        className="ml-0.5 inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-indigo-500/15 px-2 text-micro font-medium text-indigo-300 transition hover:bg-indigo-500 hover:text-white"
                       >
                         <Play className="h-2.5 w-2.5 fill-current" />
                         {t("wf.runBtn")}
                       </button>
                     </div>
+                  </div>
+
+                  <div className="mt-1 flex min-w-0 items-center gap-1.5 text-micro text-zinc-500">
+                    <div className="flex shrink-0 items-center -space-x-0.5">
+                      {cliSources.map((src) => (
+                        <span
+                          key={src}
+                          className={`h-1.5 w-1.5 rounded-full ${SOURCE_META[src].dotClass}`}
+                        />
+                      ))}
+                    </div>
+                    <span className="shrink-0 tabular-nums">
+                      {t("wf.stageCount", { count: tpl.stages.length })}
+                    </span>
+                    {tpl.description && (
+                      <>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="truncate" title={tpl.description}>
+                          {tpl.description}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -490,69 +479,77 @@ export function WorkflowListPanel({
                   run.totalStages,
                   run.currentStageIndex + 1
                 );
+                const displayGoal =
+                  stripAttachedFilesHeader(run.goal).trim() || run.templateName;
                 return (
                   <div
                     key={run.id}
                     onClick={() => onSelectRun(run.id)}
-                    className={`session-card group cursor-pointer rounded-xl p-2.5 ${
+                    className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 ${
                       selected
                         ? "session-card-active"
                         : "hover:bg-zinc-800/50"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         {statusIcon(run.status)}
                         <span className="truncate text-xs font-medium text-zinc-100">
-                          {run.templateName}
+                          {displayGoal}
                         </span>
                       </div>
-                      <Tooltip content={t("wf.deleteRun")}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteRun(run.id);
-                          }}
-                          className="rounded-md p-0.5 text-zinc-500 opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </Tooltip>
+                      <div className="ml-2 flex h-5 shrink-0 items-center">
+                        <span className="text-micro tabular-nums text-zinc-500 group-hover:hidden">
+                          {formatRelativeTime(run.updatedAt, locale)}
+                        </span>
+                        <div className="hidden items-center group-hover:flex">
+                          <Tooltip content={t("wf.deleteRun")}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteRun(run.id);
+                              }}
+                              className="rounded-md p-1 text-zinc-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </Tooltip>
+                        </div>
+                      </div>
                     </div>
 
-                    <p className="mt-1 line-clamp-2 text-micro text-zinc-400">
-                      {stripAttachedFilesHeader(run.goal)}
-                    </p>
-
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-micro">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`shrink-0 rounded border px-1.5 py-0.5 text-micro font-medium ${statusBadgeClass(run.status)}`}
-                        >
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-micro text-zinc-500">
+                      <div className="flex min-w-0 items-center gap-1.5 truncate">
+                        <span className={`shrink-0 ${statusTextClass(run.status)}`}>
                           {t(`wf.status.${run.status}`)}
                         </span>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="truncate text-zinc-400">
+                          {run.templateName}
+                        </span>
+                        <span className="text-zinc-500/60">·</span>
+                        <span className="truncate">
+                          {pathBasename(run.workspacePath)}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
                         {run.worktreeBranch && (
                           <span
                             title={run.worktreeBranch}
-                            className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.5 text-micro ${
+                            className={`inline-flex items-center ${
                               run.worktreeCleaned
-                                ? "border-zinc-700/60 bg-zinc-800/50 text-zinc-500"
-                                : "border-cyan-500/35 bg-cyan-500/15 text-cyan-300"
+                                ? "text-zinc-500"
+                                : "text-cyan-400"
                             }`}
                           >
-                            <GitFork className="h-2.5 w-2.5" />
+                            <GitFork className="h-3 w-3" />
                           </span>
                         )}
-                        <span className="truncate text-zinc-500">
-                          {pathBasename(run.workspacePath)} · {stepNum}/
-                          {run.totalStages}
+                        <span>
+                          {stepNum}/{run.totalStages}
                         </span>
                       </div>
-                      <span className="flex shrink-0 items-center gap-0.5 text-zinc-500">
-                        <Clock className="h-2.5 w-2.5" />
-                        {formatRelativeTime(run.updatedAt, locale)}
-                      </span>
                     </div>
                   </div>
                 );

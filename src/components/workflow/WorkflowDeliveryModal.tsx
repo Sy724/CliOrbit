@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api";
 import { useI18n } from "../../i18n";
+import { stripAttachedFilesHeader } from "../../utils/attachments";
 import type {
   GitStatusReport,
   WorkflowDeliveryAction,
@@ -40,7 +41,7 @@ function loadSavedStrategy(): WorktreeMergeStrategy {
 }
 
 function buildQuickFallbackMessage(goal: string, locale: "zh" | "en"): string {
-  const firstLine = goal
+  const firstLine = stripAttachedFilesHeader(goal)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find(Boolean);

@@ -104,6 +104,7 @@ mod tests {
             reuse_session_on_retry: true,
             command: None,
             timeout_seconds: 300,
+            idle_timeout_seconds: Some(300),
             context: ContextInjection {
                 include_goal: true,
                 include_previous_output: true,
@@ -120,6 +121,7 @@ mod tests {
             goal: "需求G".to_string(),
             project_profile: "语言：Rust".to_string(),
             prev_output: "实现摘要I".to_string(),
+            prev_output_full_path: None,
             stage_outputs,
             git_diff: "+line".to_string(),
             command_output: "ok".to_string(),
@@ -181,6 +183,7 @@ mod tests {
             reuse_session_on_retry: true,
             command: None,
             timeout_seconds: 300,
+            idle_timeout_seconds: Some(300),
             context: ContextInjection {
                 include_goal: true,
                 include_previous_output: true,
@@ -195,6 +198,7 @@ mod tests {
             goal: "HUGE_GOAL_MARKER".to_string(),
             project_profile: "HUGE_PROFILE_MARKER".to_string(),
             prev_output: "实现总结\n<<<WORKFLOW_VERDICT\n{\"decision\":\"PASS\"}\nWORKFLOW_VERDICT>>>".to_string(),
+            prev_output_full_path: None,
             stage_outputs: HashMap::new(),
             git_diff: "+new_line".to_string(),
             command_output: "✅ passed".to_string(),

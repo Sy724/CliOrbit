@@ -343,6 +343,66 @@ pub fn delete_temp_attachment(path: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+fn handoffs_dir() -> PathBuf {
+    dirs::home_dir()
+        .map(|h| h.join(".cli-orbit").join("handoffs"))
+        .unwrap_or_else(|| std::env::temp_dir().join("cli-orbit-handoffs"))
+}
+
+/// Save a lossless Markdown transcript or full upstream workflow stage artifact under `~/.cli-orbit/handoffs`.
+pub fn save_handoff_file(file_stem: &str, content: &str) -> Result<String, String> {
+    let dir = handoffs_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建交接目录: {e}"))?;
+    let safe_stem: String = file_stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    let stem = safe_stem.trim().trim_matches('.');
+    let final_stem = if stem.is_empty() { "handoff" } else { stem };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dest = dir.join(format!("{final_stem}-{ts}-{seq}.md"));
+    std::fs::write(&dest, content.as_bytes()).map_err(|e| format!("写入交接原文失败: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Remove handoff transcript files older than `max_age_days` days.
+pub fn cleanup_expired_handoffs(max_age_days: u64) {
+    let dir = handoffs_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let max_age = Duration::from_secs(max_age_days.saturating_mul(24 * 60 * 60));
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if let Ok(elapsed) = now.duration_since(modified) {
+            if elapsed > max_age {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntryItem {

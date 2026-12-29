@@ -1352,7 +1352,19 @@ pub fn build_heuristic_commit_message(
         }
     }
 
-    let lower_goal = goal.to_lowercase();
+    let mut clean_goal = goal.to_string();
+    while let (Some(open_idx), Some(close_idx)) = (
+        clean_goal.find("<attached_files>"),
+        clean_goal.find("</attached_files>"),
+    ) {
+        if open_idx < close_idx {
+            let end = close_idx + "</attached_files>".len();
+            clean_goal.replace_range(open_idx..end, "");
+        } else {
+            break;
+        }
+    }
+    let lower_goal = clean_goal.trim().to_lowercase();
     let all_docs = !files.is_empty()
         && files
             .iter()

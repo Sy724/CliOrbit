@@ -83,7 +83,12 @@ fn agent_stage_with_effort(
         prompt_template: prompt_template.to_string(),
         reuse_session_on_retry: true,
         command: None,
-        timeout_seconds: if mode == ExecutionMode::Auto { 600 } else { 300 },
+        timeout_seconds: if matches!(mode, ExecutionMode::Auto | ExecutionMode::AcceptEdits) {
+            1800
+        } else {
+            900
+        },
+        idle_timeout_seconds: Some(300),
         context,
         pause_after,
         reject_target_stage_id: reject_target.map(str::to_string),
@@ -136,6 +141,7 @@ fn command_stage(id: &str, name: &str, command: &str, reject_target: &str) -> Wo
         reuse_session_on_retry: true,
         command: Some(command.to_string()),
         timeout_seconds: 300,
+        idle_timeout_seconds: None,
         context: ContextInjection {
             include_goal: false,
             include_previous_output: false,
@@ -916,10 +922,18 @@ pub fn parse_ai_architect_output(
             prompt_template: st.prompt_template.trim().to_string(),
             reuse_session_on_retry: true,
             command,
-            timeout_seconds: if execution_mode == ExecutionMode::Auto {
-                600
+            timeout_seconds: if matches!(
+                execution_mode,
+                ExecutionMode::Auto | ExecutionMode::AcceptEdits
+            ) {
+                1800
             } else {
-                300
+                900
+            },
+            idle_timeout_seconds: if kind == StageKind::Agent {
+                Some(300)
+            } else {
+                None
             },
             context: ContextInjection {
                 include_goal: st.include_goal,

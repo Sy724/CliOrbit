@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRightLeft, Cpu, FileCode2, Send, Shield, X } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Cpu,
+  FileCode2,
+  FileText,
+  Loader2,
+  RotateCcw,
+  Send,
+  Shield,
+  Wand2,
+  X,
+} from "lucide-react";
 import {
   api,
   filterEffortOptions,
@@ -8,6 +19,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { pathBasename } from "../utils/path";
+import { parsePromptAttachments } from "../utils/attachments";
 import { isImeComposingKeyEvent } from "../utils/ime";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import { SelectField } from "./SelectField";
@@ -16,6 +28,7 @@ import type {
   CliSource,
   DetectedCli,
   ExecutionMode,
+  FileAttachment,
   HandoffDraft,
   ReasoningEffort,
 } from "../types";
@@ -30,6 +43,7 @@ interface HandoffModalProps {
     model: string | null;
     executionMode: ExecutionMode;
     reasoningEffort: ReasoningEffort;
+    attachments?: FileAttachment[];
     prompt: string;
   }) => void;
   onClose: () => void;
@@ -57,6 +71,12 @@ export function HandoffModal({
   const [model, setModel] = useState("");
   const [models, setModels] = useState<CliModelOption[]>([]);
   const [prompt, setPrompt] = useState(draft.prompt);
+  const [includePointer, setIncludePointer] = useState(
+    Boolean(draft.transcriptPath)
+  );
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [isAiSummary, setIsAiSummary] = useState(false);
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
 
@@ -85,16 +105,61 @@ export function HandoffModal({
 
   const srcMeta = SOURCE_META[draft.source];
 
+  const buildFinalPayload = () => {
+    const raw = prompt.trim();
+    const parsed = parsePromptAttachments(raw);
+    const hasPointer = Boolean(draft.transcriptPath);
+    if (hasPointer && !includePointer && parsed.paths.length > 0) {
+      return {
+        finalPrompt: parsed.text || raw,
+        attachments: undefined,
+      };
+    }
+    const attachments: FileAttachment[] | undefined =
+      hasPointer && includePointer && draft.transcriptPath
+        ? [
+            {
+              path: draft.transcriptPath,
+              name: pathBasename(draft.transcriptPath),
+              size: 0,
+              isImage: false,
+            },
+          ]
+        : undefined;
+    return { finalPrompt: raw, attachments };
+  };
+
+  const handleAiSummarize = async () => {
+    if (!draft.sessionId || aiLoading) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const next = await api.aiSummarizeHandoff(
+        draft.sessionId,
+        targetSource,
+        locale === "en" ? "en" : "zh"
+      );
+      setPrompt(next.prompt);
+      setIsAiSummary(true);
+    } catch (err) {
+      setAiError(t("handoff.aiFail", { err: String(err) }));
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim()) return;
+    const { finalPrompt, attachments } = buildFinalPayload();
     onConfirm({
       targetSource,
       workspacePath: draft.workspacePath,
       model: model.trim() || null,
       executionMode,
       reasoningEffort,
-      prompt: prompt.trim(),
+      attachments,
+      prompt: finalPrompt,
     });
   };
 
@@ -220,11 +285,73 @@ export function HandoffModal({
           </div>
         )}
 
+        {draft.transcriptPath && (
+          <label
+            title={draft.transcriptPath}
+            className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3 py-2 text-micro text-zinc-200"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+              <span className="truncate">
+                {t("handoff.transcriptPointer", {
+                  name: pathBasename(draft.transcriptPath),
+                  count: draft.messageCount ?? 0,
+                })}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={includePointer}
+              onChange={(e) => setIncludePointer(e.target.checked)}
+              className="h-3.5 w-3.5 shrink-0 accent-indigo-500"
+            />
+          </label>
+        )}
+
         {/* Editable Handoff Prompt */}
         <div className="flex min-h-0 flex-1 flex-col">
-          <label className="mb-1.5 block text-caption font-medium text-zinc-400">
-            {t("handoff.promptLabel")}
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label className="text-caption font-medium text-zinc-400">
+              {t("handoff.promptLabel")}
+            </label>
+            <div className="flex items-center gap-1.5">
+              {isAiSummary && (
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => {
+                    setPrompt(draft.prompt);
+                    setIsAiSummary(false);
+                    setAiError(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-800/70 px-2 py-0.5 text-micro text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t("handoff.resetStructured")}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={aiLoading}
+                onClick={() => void handleAiSummarize()}
+                className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-micro font-medium text-purple-300 transition hover:bg-purple-500/25 disabled:opacity-40"
+              >
+                {aiLoading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Wand2 className="h-3 w-3" />
+                )}
+                {aiLoading
+                  ? t("handoff.aiSummarizing")
+                  : t("handoff.aiSummarizeBtn")}
+              </button>
+            </div>
+          </div>
+          {aiError && (
+            <div className="mb-1.5 rounded-lg border border-rose-500/30 bg-rose-950/25 px-2.5 py-1.5 text-micro text-rose-300">
+              {aiError}
+            </div>
+          )}
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -247,13 +374,15 @@ export function HandoffModal({
                 prompt.trim()
               ) {
                 e.preventDefault();
+                const { finalPrompt, attachments } = buildFinalPayload();
                 onConfirm({
                   targetSource,
                   workspacePath: draft.workspacePath,
                   model: model.trim() || null,
                   executionMode,
                   reasoningEffort,
-                  prompt: prompt.trim(),
+                  attachments,
+                  prompt: finalPrompt,
                 });
               }
             }}

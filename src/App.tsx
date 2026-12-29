@@ -3599,6 +3599,7 @@ export default function App() {
               model,
               executionMode: mode,
               reasoningEffort: effort,
+              attachments,
               prompt,
             }) => {
               setHandoffDraft(null);
@@ -3610,6 +3611,7 @@ export default function App() {
                 model,
                 executionMode: mode,
                 reasoningEffort: effort,
+                attachments,
                 prompt,
               });
               notify(

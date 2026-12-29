@@ -20,6 +20,7 @@ pub struct PromptRenderContext {
     pub goal: String,
     pub project_profile: String,
     pub prev_output: String,
+    pub prev_output_full_path: Option<String>,
     pub stage_outputs: HashMap<String, String>,
     pub git_diff: String,
     pub command_output: String,
@@ -52,6 +53,16 @@ pub fn truncate_utf8_tail(s: &str, max_bytes: usize) -> String {
 
 /// Strips verdict sentinel blocks and caps verbose upstream outputs while preserving head and tail.
 pub fn compact_stage_output(raw: &str, max_bytes: usize) -> String {
+    compact_stage_output_with_pointer(raw, max_bytes, None)
+}
+
+/// Strips verdict sentinel blocks and caps verbose upstream outputs, optionally attaching
+/// a local file pointer so downstream agents can read the full untruncated artifact on demand.
+pub fn compact_stage_output_with_pointer(
+    raw: &str,
+    max_bytes: usize,
+    full_path: Option<&str>,
+) -> String {
     let cleaned = strip_verdict_block(raw);
     if cleaned.len() <= max_bytes {
         return cleaned;
@@ -60,9 +71,15 @@ pub fn compact_stage_output(raw: &str, max_bytes: usize) -> String {
     let tail_budget = (max_bytes * 30) / 100;
     let head = truncate_utf8(&cleaned, head_budget);
     let tail = truncate_utf8_tail(&cleaned, tail_budget);
-    format!(
-        "{head}\n\n... (已自动精简中间冗长内容以节省 Token) ...\n\n{tail}"
-    )
+    if let Some(path) = full_path.filter(|p| !p.trim().is_empty()) {
+        format!(
+            "{head}\n\n... (已自动精简中间冗长内容以节省 Token；如需完整细节请直接读取上游完整产出文件: {path}) ...\n\n{tail}"
+        )
+    } else {
+        format!(
+            "{head}\n\n... (已自动精简中间冗长内容以节省 Token) ...\n\n{tail}"
+        )
+    }
 }
 
 fn replace_stage_output_placeholders(
@@ -145,7 +162,11 @@ pub fn render_stage_prompt_with_mode(
                 out.push_str(feedback);
             }
             if stage.context.include_previous_output && !ctx.prev_output.trim().is_empty() {
-                let compact = compact_stage_output(&ctx.prev_output, MAX_DELTA_STAGE_OUTPUT_BYTES);
+                let compact = compact_stage_output_with_pointer(
+                    &ctx.prev_output,
+                    MAX_DELTA_STAGE_OUTPUT_BYTES,
+                    ctx.prev_output_full_path.as_deref(),
+                );
                 out.push_str("\n\n### 上游阶段最新产出\n");
                 out.push_str(&compact);
             }
@@ -183,7 +204,11 @@ pub fn render_stage_prompt_with_mode(
     let has_cmd = tpl.contains("{{command_output}}");
     let has_feedback = tpl.contains("{{reject_feedback}}");
 
-    let compact_prev = compact_stage_output(&ctx.prev_output, MAX_INJECTED_STAGE_OUTPUT_BYTES);
+    let compact_prev = compact_stage_output_with_pointer(
+        &ctx.prev_output,
+        MAX_INJECTED_STAGE_OUTPUT_BYTES,
+        ctx.prev_output_full_path.as_deref(),
+    );
 
     let mut rendered = tpl
         .replace("{{goal}}", ctx.goal.trim())

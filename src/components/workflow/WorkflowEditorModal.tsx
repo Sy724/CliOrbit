@@ -55,7 +55,8 @@ function createDefaultAgentStage(idx: number): WorkflowStage {
       "请结合项目环境、需求与上下文完成任务：\n\n### 项目环境\n{{project_profile}}\n\n### 需求\n{{goal}}\n\n{{prev_output}}",
     reuseSessionOnRetry: true,
     command: null,
-    timeoutSeconds: 300,
+    timeoutSeconds: 1800,
+    idleTimeoutSeconds: 300,
     context: {
       includeGoal: true,
       includePreviousOutput: true,
@@ -783,6 +784,51 @@ export function WorkflowEditorModal({
                   />
                   {t("wf.editorPauseAfter")}
                 </label>
+
+                {selectedStage.kind === "agent" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-micro text-zinc-400">
+                        {t("wf.editorIdleTimeout")}
+                      </label>
+                      <input
+                        type="number"
+                        min={30}
+                        max={3600}
+                        value={selectedStage.idleTimeoutSeconds ?? 300}
+                        onChange={(e) =>
+                          updateStage(selectedIdx, {
+                            idleTimeoutSeconds: Math.max(
+                              30,
+                              Number(e.target.value) || 300
+                            ),
+                          })
+                        }
+                        className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-micro text-zinc-400">
+                        {t("wf.editorHardTimeout")}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={14400}
+                        value={selectedStage.timeoutSeconds}
+                        onChange={(e) => {
+                          const raw = Number(e.target.value);
+                          updateStage(selectedIdx, {
+                            timeoutSeconds: Number.isFinite(raw)
+                              ? Math.max(0, raw)
+                              : 1800,
+                          });
+                        }}
+                        className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {(selectedStage.role === "reviewer" ||
                   selectedStage.kind === "command") && (

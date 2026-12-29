@@ -75,6 +75,8 @@ pub struct WorkflowStage {
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u64,
     #[serde(default)]
+    pub idle_timeout_seconds: Option<u64>,
+    #[serde(default)]
     pub context: ContextInjection,
     #[serde(default)]
     pub pause_after: bool,

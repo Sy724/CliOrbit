@@ -21,7 +21,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{oneshot, RwLock};
 
-pub use handoff::{build_handoff_draft, extract_touched_files, HandoffDraft};
+pub use handoff::{
+    build_ai_handoff_synthesis_prompt, build_handoff_draft, build_handoff_draft_with_transcript,
+    extract_touched_files, wrap_ai_handoff_result, HandoffDraft,
+};
 
 /// Returns true if `agy` CLI's own store (`~/.gemini/antigravity-cli`) contains
 /// a resumable trajectory for `native_id`. Conversations created in the
@@ -335,7 +338,10 @@ fn collect_effective_attachments(req: &ChatRequest, cwd: &Path) -> (Vec<String>,
         if seen.insert(p.to_string()) {
             merged.push(p.to_string());
         }
-        if !prompt_path_set.contains(p) && !missing_from_prompt.iter().any(|x: &String| x == p) {
+        if !prompt_path_set.contains(p)
+            && !req.prompt.contains(p)
+            && !missing_from_prompt.iter().any(|x: &String| x == p)
+        {
             missing_from_prompt.push(p.to_string());
         }
     }

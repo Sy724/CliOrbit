@@ -63,6 +63,16 @@ export const api = {
     invoke<SessionDetail>("get_session_detail", { id }),
   buildHandoffPrompt: (id: string) =>
     invoke<HandoffDraft>("build_handoff_prompt", { id }),
+  aiSummarizeHandoff: (
+    id: string,
+    preferredSource?: CliSource | null,
+    locale: "zh" | "en" = "zh"
+  ) =>
+    invoke<HandoffDraft>("ai_summarize_handoff", {
+      id,
+      preferredSource: preferredSource ?? null,
+      locale,
+    }),
   getTokenStats: (days: number | null) =>
     invoke<TokenStatsReport>("get_token_stats", { days }),
   exportSessionMarkdown: (

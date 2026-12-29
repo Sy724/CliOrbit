@@ -32,7 +32,8 @@ use session_hub_core::{
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
-    agy_cli_has_trajectory, build_handoff_draft, codex_thread_has_active_writer,
+    agy_cli_has_trajectory, build_ai_handoff_synthesis_prompt, build_handoff_draft,
+    build_handoff_draft_with_transcript, codex_thread_has_active_writer, wrap_ai_handoff_result,
     discover_models_for_source, extract_touched_files, ChatManager, ChatRequest, ChatStreamEvent,
     CliModelOption, HandoffDraft,
 };
@@ -331,10 +332,134 @@ async fn build_handoff_prompt(
     let index = state.index.clone();
     tokio::task::spawn_blocking(move || {
         let detail = load_detail(&index, &id)?;
-        Ok(build_handoff_draft(&detail))
+        let markdown = export::render_session_markdown(&detail, false, true);
+        let stem = format!("session-{}", detail.summary.native_id);
+        let transcript_path = platform::save_handoff_file(&stem, &markdown).ok();
+        Ok(build_handoff_draft_with_transcript(
+            &detail,
+            transcript_path.as_deref(),
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ai_summarize_handoff(
+    state: State<'_, AppState>,
+    id: String,
+    preferred_source: Option<CliSource>,
+    locale: Option<String>,
+) -> Result<HandoffDraft, String> {
+    let index = state.index.clone();
+    let chat_manager = state.chat_manager.clone();
+    let last_clis = state.last_clis.clone();
+    let locale_val = locale.unwrap_or_else(|| "zh".to_string());
+
+    let (detail, transcript_path) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let detail = load_detail(&index, &id)?;
+        let markdown = export::render_session_markdown(&detail, false, true);
+        let stem = format!("session-{}", detail.summary.native_id);
+        let tp = platform::save_handoff_file(&stem, &markdown).ok();
+        Ok((detail, tp))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let installed: Vec<CliSource> = last_clis
+        .lock()
+        .ok()
+        .map(|list| {
+            list.iter()
+                .filter(|c| c.installed)
+                .filter_map(|c| c.source)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let source = match preferred_source {
+        Some(s) if installed.is_empty() || installed.contains(&s) => s,
+        _ => [CliSource::Codex, CliSource::Claude, CliSource::Agy]
+            .into_iter()
+            .find(|s| installed.contains(s))
+            .unwrap_or(detail.summary.source),
+    };
+
+    let synthesis_prompt = build_ai_handoff_synthesis_prompt(
+        &detail,
+        transcript_path.as_deref(),
+        &locale_val,
+    );
+    let run_id = format!("handoff-ai-{}", chrono::Utc::now().timestamp_millis());
+    let req = ChatRequest {
+        run_id: run_id.clone(),
+        source,
+        native_session_id: None,
+        workspace_path: detail
+            .summary
+            .workspace_path
+            .clone()
+            .filter(|w| std::path::Path::new(w).is_dir()),
+        model: None,
+        execution_mode: session_hub_core::ExecutionMode::Plan,
+        reasoning_effort: session_hub_core::ReasoningEffort::Low,
+        fork_session: false,
+        max_turns: Some(1),
+        attachments: Vec::new(),
+        prompt: synthesis_prompt,
+    };
+
+    let text_buf = Arc::new(Mutex::new(String::new()));
+    let err_buf = Arc::new(Mutex::new(None::<String>));
+    let t_cb = text_buf.clone();
+    let e_cb = err_buf.clone();
+
+    let run_fut = chat_manager.run_turn(req, move |ev| match ev {
+        ChatStreamEvent::TextDelta { text, .. } => {
+            if let Ok(mut g) = t_cb.lock() {
+                g.push_str(&text);
+            }
+        }
+        ChatStreamEvent::TextReplace { text, .. } => {
+            if let Ok(mut g) = t_cb.lock() {
+                *g = text;
+            }
+        }
+        ChatStreamEvent::Completed { error, .. } => {
+            if let Ok(mut g) = e_cb.lock() {
+                *g = error;
+            }
+        }
+        _ => {}
+    });
+
+    match tokio::time::timeout(std::time::Duration::from_secs(75), run_fut).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return Err(e.to_string()),
+        Err(_) => {
+            let _ = chat_manager.cancel(&run_id);
+            return Err("AI 语义提炼超时（75s）".to_string());
+        }
+    }
+
+    let summary = text_buf.lock().map(|g| g.trim().to_string()).unwrap_or_default();
+    if summary.is_empty() {
+        let err = err_buf
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| "AI 未返回有效摘要内容".to_string());
+        return Err(err);
+    }
+
+    let mut draft = build_handoff_draft_with_transcript(&detail, transcript_path.as_deref());
+    draft.prompt = wrap_ai_handoff_result(
+        &detail,
+        &summary,
+        transcript_path.as_deref(),
+        &locale_val,
+    );
+    Ok(draft)
 }
 
 #[tauri::command]
@@ -1063,6 +1188,7 @@ async fn delete_workflow_run(state: State<'_, AppState>, run_id: String) -> Resu
             std::time::Duration::from_secs(2),
         )
         .await;
+    state.workflow_manager.clear_diff_hashes_for_run(&run_id);
     let index = state.index.clone();
     tokio::task::spawn_blocking(move || {
         if let Ok(Some(run)) = index.get_workflow_run(&run_id) {
@@ -1262,6 +1388,7 @@ async fn workflow_cleanup_worktree(
             std::time::Duration::from_secs(2),
         )
         .await;
+    state.workflow_manager.clear_diff_hashes_for_run(&run_id);
     let index = state.index.clone();
     let del_branch = delete_branch.unwrap_or(true);
     tokio::task::spawn_blocking(move || {
@@ -1561,7 +1688,10 @@ pub fn run() {
             }
 
             let _ = tray::setup_tray(app.handle());
-            std::thread::spawn(|| platform::cleanup_expired_attachments(7));
+            std::thread::spawn(|| {
+                platform::cleanup_expired_attachments(7);
+                platform::cleanup_expired_handoffs(14);
+            });
             let guard = watcher::start_watchers(
                 app.handle().clone(),
                 watcher_index,
@@ -1612,6 +1742,7 @@ pub fn run() {
             list_workspaces,
             get_session_detail,
             build_handoff_prompt,
+            ai_summarize_handoff,
             get_token_stats,
             export_session_markdown,
             list_cli_models,

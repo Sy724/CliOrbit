@@ -25,7 +25,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "你是架构师，请针对以下需求输出一份可直接落地的技术实施方案（只规划不改代码）：\n- 明确目标与边界\n- 列出需要新建/修改的文件清单与关键改动\n- 说明风险点、兼容边界与验证方式\n\n### 需求\n{{goal}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: false,
@@ -48,7 +49,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "你是严格的技术评审专家。请只读审查以下实施方案，重点关注架构合理性、遗漏的边界条件、潜在并发/跨平台风险与验证方案是否完备。\n\n### 原始需求\n{{goal}}\n\n### 待审查方案\n{{prev_output}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: true,
@@ -71,7 +73,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "请严格按照已通过审查的实施方案直接修改代码并运行必要的本地校验。\n完成后简要总结修改了哪些文件、运行了什么校验及结果。\n\n### 原始需求\n{{goal}}\n\n### 实施方案\n{{stage.plan.output}}\n\n### 审查备注\n{{stage.review-plan.output}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 600,
+                    timeout_seconds: 1800,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: false,
@@ -94,7 +97,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "你是最终验收负责人。请对照原始需求、实施方案与真实工作区 Git Diff 进行客观验收（只读检查，不要直接改代码）。\n如果发现功能缺失、Bug、未处理的边界情况或多余改动，请判定 REJECT 并列出具体待修问题。\n\n### 原始需求\n{{goal}}\n\n### 实现摘要\n{{prev_output}}\n\n### 真实工作区 Git Diff\n```diff\n{{git_diff}}\n```".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: true,
@@ -127,7 +131,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "请直接实现以下需求，并在完成后说明核心改动：\n\n{{goal}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 600,
+                    timeout_seconds: 1800,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: false,
@@ -151,6 +156,7 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     reuse_session_on_retry: true,
                     command: Some("pnpm test".to_string()),
                     timeout_seconds: 300,
+                    idle_timeout_seconds: None,
                     context: ContextInjection {
                         include_goal: false,
                         include_previous_output: false,
@@ -173,7 +179,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "请只读审查以下变更代码与测试输出，判断是否存在缺陷、安全风险或不符合需求之处。\n\n### 原始需求\n{{goal}}\n\n### 测试输出\n```\n{{command_output}}\n```\n\n### Git Diff\n```diff\n{{git_diff}}\n```".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: true,
@@ -206,7 +213,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "请为以下问题起草一份清晰的架构/设计方案，列出核心权衡与备选方案：\n\n{{goal}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: false,
@@ -229,7 +237,8 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
                     prompt_template: "请从反方视角严格审计以下方案，找出潜在隐患、过度设计、遗漏场景与更好的替代思路。\n\n### 原始需求\n{{goal}}\n\n### 待审计方案\n{{prev_output}}".to_string(),
                     reuse_session_on_retry: true,
                     command: None,
-                    timeout_seconds: 300,
+                    timeout_seconds: 900,
+                    idle_timeout_seconds: Some(300),
                     context: ContextInjection {
                         include_goal: true,
                         include_previous_output: true,

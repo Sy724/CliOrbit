@@ -2,7 +2,7 @@ mod workflow_store;
 
 use anyhow::{Context, Result};
 use chrono::{Local, TimeZone, Timelike};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use session_hub_core::adapter::file_stat;
 use session_hub_core::{
     estimate_cost_usd, CliAdapter, CliSource, DailyTokenStat, HourlyTokenStat, ModelTokenStat,
@@ -282,7 +282,8 @@ impl SessionIndex {
             params![backfill_now],
         );
 
-        // Seed built-in workflow templates without overwriting user customizations
+        // Seed built-in workflow templates without overwriting user customizations,
+        // and smoothly migrate legacy untouched timeout defaults (300s/600s without idle timeout).
         let builtin_list = session_hub_workflow::builtin_templates();
         for tpl in &builtin_list {
             let stages_json = serde_json::to_string(&tpl.stages)?;
@@ -299,6 +300,58 @@ impl SessionIndex {
                     tpl.updated_at,
                 ],
             );
+
+            if let Ok(Some(existing_json)) = conn
+                .query_row(
+                    "SELECT stages_json FROM workflow_templates WHERE id = ?1 AND builtin = 1",
+                    params![tpl.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+            {
+                if let Ok(mut stored_stages) =
+                    serde_json::from_str::<Vec<session_hub_workflow::WorkflowStage>>(&existing_json)
+                {
+                    let mut migrated = false;
+                    for st in &mut stored_stages {
+                        if st.kind == session_hub_workflow::StageKind::Agent
+                            && st.idle_timeout_seconds.is_none()
+                        {
+                            st.idle_timeout_seconds = Some(300);
+                            if st.timeout_seconds <= 600 {
+                                let default_cap = tpl
+                                    .stages
+                                    .iter()
+                                    .find(|b| b.id == st.id)
+                                    .map(|b| b.timeout_seconds)
+                                    .unwrap_or_else(|| {
+                                        if matches!(
+                                            st.execution_mode,
+                                            session_hub_core::ExecutionMode::Auto
+                                                | session_hub_core::ExecutionMode::AcceptEdits
+                                        ) {
+                                            1800
+                                        } else {
+                                            900
+                                        }
+                                    });
+                                if default_cap > st.timeout_seconds {
+                                    st.timeout_seconds = default_cap;
+                                }
+                            }
+                            migrated = true;
+                        }
+                    }
+                    if migrated {
+                        if let Ok(updated_json) = serde_json::to_string(&stored_stages) {
+                            let _ = conn.execute(
+                                "UPDATE workflow_templates SET stages_json = ?2 WHERE id = ?1 AND builtin = 1",
+                                params![tpl.id, updated_json],
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         // Recover any orphaned running workflows after an unexpected exit or restart

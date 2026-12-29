@@ -165,10 +165,13 @@ export interface SessionDetail {
 }
 
 export interface HandoffDraft {
+  sessionId: string;
   source: CliSource;
   title: string;
   workspacePath: string | null;
   touchedFiles: string[];
+  transcriptPath?: string | null;
+  messageCount?: number;
   prompt: string;
 }
 
@@ -516,6 +519,7 @@ export interface WorkflowStage {
   reuseSessionOnRetry: boolean;
   command: string | null;
   timeoutSeconds: number;
+  idleTimeoutSeconds?: number | null;
   context: ContextInjection;
   pauseAfter: boolean;
   rejectTargetStageId: string | null;

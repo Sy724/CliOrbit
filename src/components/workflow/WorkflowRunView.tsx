@@ -53,6 +53,7 @@ import {
   parsePromptAttachments,
 } from "../../utils/attachments";
 import { useAttachmentInput } from "../../hooks/useAttachmentInput";
+import { analyzeConversationTurns } from "../../turnChanges";
 import { titlebarDragProps } from "../../windowDrag";
 import {
   ComposerAttachmentList,
@@ -76,6 +77,8 @@ import type {
   GitStatusReport,
   HumanAction,
   RightPanelMode,
+  SessionDetail,
+  TouchedFile,
   WorkflowCostTier,
   WorkflowRecommendation,
   WorkflowRun,
@@ -271,6 +274,8 @@ export function WorkflowRunView({
   } | null>(null);
   const [gitInfo, setGitInfo] = useState<GitStatusReport | null>(null);
   const [loadingGit, setLoadingGit] = useState(false);
+  const [drawerSessionDetail, setDrawerSessionDetail] =
+    useState<SessionDetail | null>(null);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const [wtStatus, setWtStatus] = useState<WorktreeStatusReport | null>(null);
   const [wtCleaning, setWtCleaning] = useState(false);
@@ -715,6 +720,55 @@ export function WorkflowRunView({
     }
     return stageRunsForSelected[stageRunsForSelected.length - 1];
   }, [stageRunsForSelected, selectedAttemptId]);
+
+  const drawerSessionId = useMemo(() => {
+    if (activeStageRun?.sessionId) return activeStageRun.sessionId;
+    for (let i = stageRuns.length - 1; i >= 0; i--) {
+      if (stageRuns[i].sessionId) return stageRuns[i].sessionId;
+    }
+    return null;
+  }, [activeStageRun?.sessionId, stageRuns]);
+
+  useEffect(() => {
+    if (!run || !drawerSessionId || effectiveDrawerMode === "closed") {
+      if (!run || !drawerSessionId) setDrawerSessionDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSessionDetail(drawerSessionId)
+      .then((res) => {
+        if (!cancelled) setDrawerSessionDetail(res);
+      })
+      .catch(() => {
+        if (!cancelled) setDrawerSessionDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    run?.id,
+    run?.updatedAt,
+    drawerSessionId,
+    effectiveDrawerMode,
+    activeStageRun?.status,
+  ]);
+
+  const drawerTurns = useMemo(
+    () =>
+      drawerSessionDetail
+        ? analyzeConversationTurns(
+            drawerSessionDetail.messages,
+            effectiveWorkspace
+          )
+        : [],
+    [drawerSessionDetail, effectiveWorkspace]
+  );
+
+  const drawerTouchedFiles: TouchedFile[] = useMemo(
+    () => drawerSessionDetail?.touchedFiles ?? [],
+    [drawerSessionDetail]
+  );
 
   const needsTrafficLightInset = sidebarCollapsed && sessionListCollapsed;
   const expandButtons = (
@@ -2196,8 +2250,8 @@ export function WorkflowRunView({
             inferredProjectRoot={effectiveWorkspace}
             gitInfo={gitInfo}
             loadingGit={loadingGit}
-            touchedFiles={[]}
-            turns={[]}
+            touchedFiles={drawerTouchedFiles}
+            turns={drawerTurns}
             terminalStats={activeTerminalStats}
             maxWidth={drawerMaxWidth}
             drawerWidth={drawerWidth}

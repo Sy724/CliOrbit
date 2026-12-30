@@ -596,13 +596,19 @@ input, textarea { caret-color: var(--apple-blue); }
     @apply rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100;
   }
 }
+:root:not([data-theme="light"]) .btn-icon[aria-expanded="true"] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #f5f5f7;
+}
 :root[data-theme="light"] .btn-icon {
   background-color: #ffffff;
   border-color: rgba(60, 60, 67, 0.14);
   color: #515154;
   box-shadow: var(--shadow-sm);
 }
-:root[data-theme="light"] .btn-icon:hover {
+:root[data-theme="light"] .btn-icon:hover,
+:root[data-theme="light"] .btn-icon[aria-expanded="true"] {
   background-color: var(--glass-fill-hover);
   border-color: rgba(60, 60, 67, 0.22);
   color: #1d1d1f;
@@ -1109,6 +1115,13 @@ html:root[data-native-glass="true"][data-theme] aside.drawer-pane .preview-pane 
 :root[data-platform="windows"][data-theme="light"] .popover-surface {
   background-color: rgba(255, 255, 255, 0.98) !important;
 }
+:root[data-native-glass="true"][data-theme="light"] .popover-surface .search-field {
+  background-color: rgba(60, 60, 67, 0.07);
+  border-color: rgba(60, 60, 67, 0.12);
+}
+:root[data-platform="windows"] .session-list-popover-scroll {
+  scrollbar-gutter: stable;
+}
 
 :root[data-theme="light"] .fixed.inset-0.bg-black\/60 {
   background-color: rgba(0, 0, 0, 0.24) !important;
@@ -1145,4 +1158,233 @@ html:root[data-platform="windows"][data-theme="light"] .fixed.inset-0 > :is([cla
 html:root[data-platform="windows"]:not([data-theme="light"]) .fixed.inset-0 > .bg-zinc-900,
 html:root[data-platform="windows"]:not([data-theme="light"]) .fixed.inset-0 > :is([class^="bg-zinc-900/"], [class*=" bg-zinc-900/"]) {
   background-color: rgba(28, 29, 34, 0.99) !important;
+}
+
+/* Interaction sheet (tool permission / ask-user prompts): unified with .popover-surface
+   across all 4 theme/material states + Windows 1x DPI solid surfaces.
+   "attached" variant docks to the composer's top edge and rises from behind it. */
+.interaction-sheet {
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+  animation: interaction-sheet-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root:not([data-theme="light"]) .interaction-sheet {
+  background-color: rgba(28, 29, 34, 0.96);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+:root[data-theme="light"] .interaction-sheet {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(60, 60, 67, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 14px 34px rgba(0, 0, 0, 0.14);
+}
+:root:not([data-theme="light"]) .interaction-sheet.interaction-sheet-attached {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 -10px 28px rgba(0, 0, 0, 0.30);
+}
+:root[data-theme="light"] .interaction-sheet.interaction-sheet-attached {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 -8px 24px rgba(0, 0, 0, 0.08);
+}
+
+/* Windows: near-opaque surface, no behind-window blur (WebView2 perf + DirectWrite clarity),
+   1px edges, and stable scrollbar gutter for classic 7px scrollbars */
+:root[data-platform="windows"] .interaction-sheet {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-platform="windows"]:not([data-theme="light"]) .interaction-sheet {
+  background-color: rgba(28, 29, 34, 0.99);
+}
+:root[data-platform="windows"][data-theme="light"] .interaction-sheet {
+  background-color: rgba(255, 255, 255, 0.99);
+}
+:root[data-platform="windows"] .interaction-body,
+:root[data-platform="windows"] .interaction-code {
+  scrollbar-gutter: stable;
+}
+
+/* Collapsed bar hover & prevent full-width bars/rows from shrinking on press */
+:root:not([data-theme="light"]) .interaction-sheet.interaction-collapsed:hover {
+  background-color: rgba(36, 37, 44, 0.98);
+}
+:root[data-theme="light"] .interaction-sheet.interaction-collapsed:hover {
+  background-color: rgba(248, 248, 250, 0.98);
+}
+:root[data-platform="windows"]:not([data-theme="light"]) .interaction-sheet.interaction-collapsed:hover {
+  background-color: rgba(36, 37, 44, 0.99);
+}
+:root[data-platform="windows"][data-theme="light"] .interaction-sheet.interaction-collapsed:hover {
+  background-color: rgba(248, 248, 250, 0.99);
+}
+button.interaction-collapsed:active:not(:disabled),
+button.interaction-option:active:not(:disabled) {
+  transform: none;
+}
+
+/* Semantic sub-elements (isolated from global bg-zinc / border-zinc !important remaps) */
+.interaction-divider {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+:root[data-theme="light"] .interaction-divider {
+  border-color: rgba(60, 60, 67, 0.09);
+}
+
+.interaction-icon-ask {
+  color: #409cff;
+}
+:root[data-theme="light"] .interaction-icon-ask {
+  color: #007aff;
+}
+
+.interaction-icon-perm {
+  color: #fbbf24;
+}
+:root[data-theme="light"] .interaction-icon-perm {
+  color: #d97706;
+}
+
+.interaction-error {
+  color: #fb7185;
+}
+:root[data-theme="light"] .interaction-error {
+  color: #be123c;
+}
+
+.interaction-tool-badge {
+  background-color: rgba(255, 255, 255, 0.07);
+  color: #f5f5f7;
+}
+:root[data-theme="light"] .interaction-tool-badge {
+  background-color: rgba(60, 60, 67, 0.08);
+  color: #1d1d1f;
+}
+
+.interaction-option:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.interaction-option-selected {
+  background-color: rgba(10, 132, 255, 0.14);
+}
+.interaction-option-selected:hover:not(:disabled) {
+  background-color: rgba(10, 132, 255, 0.18);
+}
+:root[data-theme="light"] .interaction-option:hover:not(:disabled) {
+  background-color: rgba(60, 60, 67, 0.06);
+}
+:root[data-theme="light"] .interaction-option-selected {
+  background-color: rgba(0, 122, 255, 0.10);
+}
+:root[data-theme="light"] .interaction-option-selected:hover:not(:disabled) {
+  background-color: rgba(0, 122, 255, 0.14);
+}
+
+.interaction-indicator {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background-color: transparent;
+}
+.interaction-indicator-checked {
+  border-color: #0a84ff;
+  background-color: #0a84ff;
+  color: #ffffff;
+}
+:root[data-theme="light"] .interaction-indicator {
+  border-color: rgba(60, 60, 67, 0.30);
+}
+:root[data-theme="light"] .interaction-indicator-checked {
+  border-color: #007aff;
+  background-color: #007aff;
+  color: #ffffff;
+}
+
+.interaction-code {
+  background-color: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+:root[data-theme="light"] .interaction-code {
+  background-color: rgba(60, 60, 67, 0.055);
+  border: 1px solid rgba(60, 60, 67, 0.10);
+}
+
+.interaction-input {
+  background-color: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f5f5f7;
+}
+.interaction-input::placeholder {
+  color: #8e8e93;
+}
+.interaction-input:focus {
+  border-color: #0a84ff;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.24);
+}
+:root[data-theme="light"] .interaction-input {
+  background-color: rgba(60, 60, 67, 0.04);
+  border: 1px solid rgba(60, 60, 67, 0.18);
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .interaction-input::placeholder {
+  color: #6e6e73;
+}
+:root[data-theme="light"] .interaction-input:focus {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.20);
+}
+
+.interaction-btn-ghost {
+  color: #b2b2ba;
+}
+.interaction-btn-ghost:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #f5f5f7;
+}
+:root[data-theme="light"] .interaction-btn-ghost {
+  color: #515154;
+}
+:root[data-theme="light"] .interaction-btn-ghost:hover:not(:disabled) {
+  background-color: rgba(60, 60, 67, 0.08);
+  color: #1d1d1f;
+}
+
+.interaction-btn-secondary {
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f2f2f7;
+}
+.interaction-btn-secondary:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+:root[data-theme="light"] .interaction-btn-secondary {
+  background-color: rgba(60, 60, 67, 0.05);
+  border: 1px solid rgba(60, 60, 67, 0.16);
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .interaction-btn-secondary:hover:not(:disabled) {
+  background-color: rgba(60, 60, 67, 0.10);
+  border-color: rgba(60, 60, 67, 0.24);
+}
+
+.interaction-btn-primary {
+  background-color: #0a84ff;
+  color: #ffffff;
+}
+.interaction-btn-primary:hover:not(:disabled) {
+  background-color: #2997ff;
+}
+:root[data-theme="light"] .interaction-btn-primary {
+  background-color: #007aff;
+  color: #ffffff;
+}
+:root[data-theme="light"] .interaction-btn-primary:hover:not(:disabled) {
+  background-color: #0066d6;
+}
+
+@keyframes interaction-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }

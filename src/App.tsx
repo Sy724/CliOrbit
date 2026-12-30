@@ -3431,6 +3431,53 @@ export default function App() {
 
   const totalSessions = clis.reduce((acc, c) => acc + c.sessionCount, 0);
 
+  const sharedSessionListProps = {
+    width: settings.sessionListWidth,
+    sidebarCollapsed: settings.sidebarCollapsed,
+    sessions: displayedSessions,
+    draftTurns: displayedDraftTurns,
+    runningSessionIds,
+    waitingInteractionSessionIds,
+    selectedKey,
+    activeTurnResolvedId: currentTurn?.resolvedSessionId ?? null,
+    selectedSource,
+    selectedWorkspace,
+    archivedOnly,
+    terminalsOnly,
+    hideWorkflowSessions,
+    terminalStatsBySession,
+    completedNoticesById,
+    totalTerminalSessions,
+    totalRunningTerminals,
+    isComposingNew: composeTarget !== null,
+    search,
+    loading: loadingList,
+    onSearchChange: setSearch,
+    onTogglePin: (id: string) => void handleTogglePin(id),
+    onToggleArchive: (id: string) => void handleToggleArchive(id),
+    onExitArchived: () => setArchivedOnly(false),
+    onToggleTerminalsOnly: handleToggleTerminalsOnly,
+    onToggleHideWorkflowSessions: (val: boolean) => {
+      setHideWorkflowSessions(val);
+      try {
+        localStorage.setItem(
+          "cliorbit.hideWorkflowSessions",
+          val ? "1" : "0"
+        );
+      } catch {
+        // ignore
+      }
+    },
+    onDismissTurn: handleDismissTurn,
+    onExpandSidebar: () =>
+      setSettings((prev) => ({ ...prev, sidebarCollapsed: false })),
+    onCollapse: () =>
+      setSettings((prev) => ({
+        ...prev,
+        sessionListCollapsed: true,
+      })),
+  };
+
   return (
     <I18nProvider
       locale={settings.locale}
@@ -3523,60 +3570,15 @@ export default function App() {
           animating={layoutAnimating}
         >
           <SessionList
-            width={settings.sessionListWidth}
-            sidebarCollapsed={settings.sidebarCollapsed}
-            sessions={displayedSessions}
-            draftTurns={displayedDraftTurns}
-            runningSessionIds={runningSessionIds}
-            waitingInteractionSessionIds={waitingInteractionSessionIds}
-            selectedKey={selectedKey}
-            activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
-            selectedSource={selectedSource}
-            selectedWorkspace={selectedWorkspace}
-            archivedOnly={archivedOnly}
-            terminalsOnly={terminalsOnly}
-            hideWorkflowSessions={hideWorkflowSessions}
-            terminalStatsBySession={terminalStatsBySession}
-            completedNoticesById={completedNoticesById}
-            totalTerminalSessions={totalTerminalSessions}
-            totalRunningTerminals={totalRunningTerminals}
-            isComposingNew={composeTarget !== null}
-            search={search}
-            loading={loadingList}
-            onSearchChange={setSearch}
+            {...sharedSessionListProps}
             onSelect={(key) => {
               setComposeTarget(null);
               setSelectedKey(key);
               clearCompletedNotice(key);
             }}
             onQuickNewChat={handleQuickNewChat}
-            onTogglePin={(id) => void handleTogglePin(id)}
-            onToggleArchive={(id) => void handleToggleArchive(id)}
             onRequestDelete={(session) => setDeleteTarget(session)}
-            onExitArchived={() => setArchivedOnly(false)}
-            onToggleTerminalsOnly={handleToggleTerminalsOnly}
-            onToggleHideWorkflowSessions={(val) => {
-              setHideWorkflowSessions(val);
-              try {
-                localStorage.setItem(
-                  "cliorbit.hideWorkflowSessions",
-                  val ? "1" : "0"
-                );
-              } catch {
-                // ignore
-              }
-            }}
             onOpenSessionTerminal={handleOpenSessionTerminal}
-            onDismissTurn={handleDismissTurn}
-            onExpandSidebar={() =>
-              setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))
-            }
-            onCollapse={() =>
-              setSettings((prev) => ({
-                ...prev,
-                sessionListCollapsed: true,
-              }))
-            }
           />
         </CollapsiblePanel>
         {!settings.sessionListCollapsed && (
@@ -3622,6 +3624,37 @@ export default function App() {
                   sessionListCollapsed: false,
                 }))
               }
+              renderSessionListPopover={(closePopover) => (
+                <SessionList
+                  mode="popover"
+                  {...sharedSessionListProps}
+                  onSelect={(key) => {
+                    setComposeTarget(null);
+                    setSelectedKey(key);
+                    clearCompletedNotice(key);
+                    closePopover();
+                  }}
+                  onQuickNewChat={() => {
+                    closePopover();
+                    handleQuickNewChat();
+                  }}
+                  onRequestDelete={(session) => {
+                    closePopover();
+                    setDeleteTarget(session);
+                  }}
+                  onOpenSessionTerminal={(key) => {
+                    closePopover();
+                    handleOpenSessionTerminal(key);
+                  }}
+                  onExpandPanel={() => {
+                    closePopover();
+                    setSettings((prev) => ({
+                      ...prev,
+                      sessionListCollapsed: false,
+                    }));
+                  }}
+                />
+              )}
               selectedModel={selectedModel}
               executionMode={executionMode}
               reasoningEffort={reasoningEffort}

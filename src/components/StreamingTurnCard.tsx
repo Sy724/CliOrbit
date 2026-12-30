@@ -181,7 +181,7 @@ export function StreamingTurnCard({
     <div
       className={`${
         isChat
-          ? "msg-card w-fit max-w-full min-w-0 rounded-2xl rounded-tl-sm border px-4 py-3"
+          ? "msg-card w-full min-w-0 rounded-2xl rounded-tl-sm border px-4 py-3"
           : "rounded-xl border bg-zinc-900/80 px-4 py-3.5"
       } ${
         turn.status === "error"

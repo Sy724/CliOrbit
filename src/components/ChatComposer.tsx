@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Loader2, Paperclip, Shield, Slash, Square } from "lucide-react";
 import {
   api,
@@ -34,6 +34,8 @@ interface ChatComposerProps {
   placeholder?: string;
   hasMinimap?: boolean;
   suppressAutoClamp?: boolean;
+  /** Sheet docked to the top edge of the composer card (e.g. permission / question prompts). */
+  topSlot?: ReactNode;
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
@@ -54,6 +56,7 @@ export function ChatComposer({
   placeholder,
   hasMinimap = false,
   suppressAutoClamp = false,
+  topSlot,
   onChangeModel,
   onChangeMode,
   onChangeEffort,
@@ -231,8 +234,13 @@ export function ChatComposer({
       }`}
     >
       <div className="relative mx-auto max-w-4xl">
+        {/* Docked interaction sheet: rises from behind the composer card */}
+        {topSlot && (
+          <div className="absolute inset-x-4 bottom-full z-30">{topSlot}</div>
+        )}
+
         {/* Slash Prompt Palette */}
-        {showSlashMenu && (
+        {showSlashMenu && !topSlot && (
           <div className="popover-surface absolute right-0 bottom-full left-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
             <div className="px-2.5 py-1 text-micro font-medium uppercase tracking-wider text-zinc-500">
               {t("composer.templatesTitle")} ({t("composer.templatesHint")})
@@ -280,31 +288,33 @@ export function ChatComposer({
             </div>
           )}
 
-          {/* Top vertical resize handle */}
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            title={
-              locale === "en"
-                ? "Drag to resize input height (double-click to reset)"
-                : "拖拽调整输入框高度（双击恢复默认）"
-            }
-            onMouseDown={(e) => {
-              e.preventDefault();
-              dragStartRef.current = { y: e.clientY, h: composerHeight };
-              setDraggingHeight(true);
-            }}
-            onDoubleClick={() => setComposerHeight(DEFAULT_HEIGHT)}
-            className="group absolute -top-1.5 right-3 left-3 z-20 flex h-3 cursor-row-resize items-center justify-center"
-          >
+          {/* Top vertical resize handle (hidden while an interaction sheet is docked above) */}
+          {!topSlot && (
             <div
-              className={`h-[3px] w-10 rounded-full transition-colors ${
-                draggingHeight
-                  ? "bg-indigo-500"
-                  : "bg-transparent group-hover:bg-indigo-500/60"
-              }`}
-            />
-          </div>
+              role="separator"
+              aria-orientation="horizontal"
+              title={
+                locale === "en"
+                  ? "Drag to resize input height (double-click to reset)"
+                  : "拖拽调整输入框高度（双击恢复默认）"
+              }
+              onMouseDown={(e) => {
+                e.preventDefault();
+                dragStartRef.current = { y: e.clientY, h: composerHeight };
+                setDraggingHeight(true);
+              }}
+              onDoubleClick={() => setComposerHeight(DEFAULT_HEIGHT)}
+              className="group absolute -top-1.5 right-3 left-3 z-20 flex h-3 cursor-row-resize items-center justify-center"
+            >
+              <div
+                className={`h-[3px] w-10 rounded-full transition-colors ${
+                  draggingHeight
+                    ? "bg-indigo-500"
+                    : "bg-transparent group-hover:bg-indigo-500/60"
+                }`}
+              />
+            </div>
+          )}
 
           <ComposerAttachmentList
             attachments={attachments}

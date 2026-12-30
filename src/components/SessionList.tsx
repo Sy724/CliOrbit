@@ -45,6 +45,7 @@ const COMPACT_SOURCE_LABEL: Record<CliSource, string> = {
 };
 
 interface SessionListProps {
+  mode?: "panel" | "popover";
   width: number;
   sidebarCollapsed: boolean;
   sessions: SessionSummary[];
@@ -78,9 +79,11 @@ interface SessionListProps {
   onDismissTurn: (turnKey: string) => void;
   onExpandSidebar: () => void;
   onCollapse: () => void;
+  onExpandPanel?: () => void;
 }
 
 export function SessionList({
+  mode = "panel",
   width,
   sidebarCollapsed,
   sessions,
@@ -114,8 +117,10 @@ export function SessionList({
   onDismissTurn,
   onExpandSidebar,
   onCollapse,
+  onExpandPanel,
 }: SessionListProps) {
   const { locale, t } = useI18n();
+  const isPopover = mode === "popover";
   const inputRef = useRef<HTMLInputElement>(null);
   const visibleDrafts = archivedOnly ? [] : draftTurns;
 
@@ -217,6 +222,7 @@ export function SessionList({
       : t("sessionList.quickNewDefault");
 
   useEffect(() => {
+    if (isPopover) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -225,21 +231,31 @@ export function SessionList({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isPopover]);
 
   return (
     <section
-      style={{ width }}
-      className="session-list-pane flex h-full shrink-0 flex-col border-r border-zinc-800/80"
+      style={isPopover ? undefined : { width }}
+      className={
+        isPopover
+          ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+          : "session-list-pane flex h-full shrink-0 flex-col border-r border-zinc-800/80"
+      }
     >
-      {/* Search header + quick new chat + collapse controls */}
+      {/* Search header + quick new chat + collapse/expand controls */}
       <div
-        {...titlebarDragProps}
-        className={`flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800/60 pr-2 ${
-          sidebarCollapsed ? "pl-[max(var(--inset-traffic),12px)]" : "pl-2.5"
-        }`}
+        {...(isPopover ? {} : titlebarDragProps)}
+        className={
+          isPopover
+            ? "flex h-11 shrink-0 items-center gap-1 border-b border-zinc-800/60 px-2.5"
+            : `flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800/60 pr-2 ${
+                sidebarCollapsed
+                  ? "pl-[max(var(--inset-traffic),12px)]"
+                  : "pl-2.5"
+              }`
+        }
       >
-        {sidebarCollapsed && (
+        {!isPopover && sidebarCollapsed && (
           <Tooltip content={t("layout.expandSidebar")} shortcut="⌘B">
             <button
               type="button"
@@ -318,15 +334,29 @@ export function SessionList({
             <SquarePen className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
-          <button
-            type="button"
-            onClick={onCollapse}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
-          >
-            <PanelLeftClose className="h-3.5 w-3.5" />
-          </button>
-        </Tooltip>
+        {isPopover ? (
+          onExpandPanel && (
+            <Tooltip content={t("layout.expandSessionList")} shortcut="⌘⇧B">
+              <button
+                type="button"
+                onClick={onExpandPanel}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          )
+        ) : (
+          <Tooltip content={t("layout.collapseSessionList")} shortcut="⌘⇧B">
+            <button
+              type="button"
+              onClick={onCollapse}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       {/* Archived view indicator banner */}
@@ -368,7 +398,11 @@ export function SessionList({
       )}
 
       {/* List */}
-      <div className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2.5">
+      <div
+        className={`flex-1 min-w-0 space-y-1.5 overflow-y-auto px-2.5 py-2.5 ${
+          isPopover ? "session-list-popover-scroll" : ""
+        }`}
+      >
         {/* In-flight brand-new conversations */}
         {visibleDrafts.map((turn) => {
           const meta = SOURCE_META[turn.source];

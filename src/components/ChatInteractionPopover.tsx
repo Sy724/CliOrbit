@@ -7,7 +7,6 @@ import {
   Loader2,
   ShieldAlert,
   ShieldCheck,
-  X,
 } from "lucide-react";
 import { SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
@@ -52,6 +51,8 @@ interface ChatInteractionPopoverProps {
   error?: string | null;
   onToggleCollapsed: () => void;
   onSubmit: (response: ChatInteractionResponse) => void;
+  /** "attached": docked to the top edge of the composer; "floating": standalone card. */
+  variant?: "attached" | "floating";
 }
 
 export function ChatInteractionPopover({
@@ -63,11 +64,13 @@ export function ChatInteractionPopover({
   error,
   onToggleCollapsed,
   onSubmit,
+  variant = "floating",
 }: ChatInteractionPopoverProps) {
   const { t } = useI18n();
   const isAsk = interaction.kind === "ask_user_question";
   const questions = interaction.questions ?? [];
-  const sourceLabel = SOURCE_META[source]?.label ?? source;
+  const sourceMeta = SOURCE_META[source];
+  const sourceLabel = sourceMeta?.label ?? source;
 
   const [draft, setDraft] = useState<InteractionDraft>(() =>
     readDraft(interaction.requestId)
@@ -280,122 +283,128 @@ export function ChatInteractionPopover({
       interaction.blockedPath ||
       interaction.toolName;
 
+  const isAttached = variant === "attached";
+  const shellClass = isAttached
+    ? "interaction-sheet interaction-sheet-attached rounded-t-xl border border-b-0"
+    : "interaction-sheet rounded-xl border";
+
+  const iconClass = isAsk ? "interaction-icon-ask" : "interaction-icon-perm";
+  const headerIcon = isAsk ? (
+    <HelpCircle className="h-3.5 w-3.5" />
+  ) : (
+    <ShieldAlert className="h-3.5 w-3.5" />
+  );
+
+  const btnBase =
+    "inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs transition disabled:cursor-not-allowed disabled:opacity-50";
+  const btnGhost = `${btnBase} interaction-btn-ghost font-medium`;
+  const btnOutline = `${btnBase} interaction-btn-secondary font-medium`;
+  const btnPrimary = `${btnBase} interaction-btn-primary font-semibold`;
+
   if (collapsed) {
     return (
-      <div
-        className={`popover-surface flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 shadow-2xl ring-1 ${
-          isAsk
-            ? "border-amber-500/45 ring-amber-500/20"
-            : "border-indigo-500/45 ring-indigo-500/20"
-        }`}
+      <button
+        type="button"
+        onClick={onToggleCollapsed}
+        className={`${shellClass} interaction-collapsed flex w-full items-center gap-2 px-4 py-2.5 text-left transition`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <div
-            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${
-              isAsk
-                ? "border-amber-500/35 bg-amber-500/15 text-amber-300"
-                : "border-indigo-500/35 bg-indigo-500/15 text-indigo-300"
-            }`}
-          >
-            {isAsk ? (
-              <HelpCircle className="h-3.5 w-3.5" />
-            ) : (
-              <ShieldAlert className="h-3.5 w-3.5" />
-            )}
-          </div>
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="shrink-0 text-xs font-semibold text-zinc-100">
-              {isAsk
-                ? t("interaction.bannerAskTitle")
-                : t("interaction.bannerPermTitle", {
-                    tool: interaction.toolName,
-                  })}
-            </span>
-            {contextLabel && (
-              <span className="hidden shrink-0 rounded border border-zinc-700/80 bg-zinc-800/70 px-1.5 py-0.5 text-micro text-zinc-400 sm:inline">
-                {contextLabel}
-              </span>
-            )}
-            <span className="min-w-0 truncate text-caption text-zinc-400">
+        <span className={`flex h-5 shrink-0 items-center ${iconClass}`}>
+          {headerIcon}
+        </span>
+        <span className="shrink-0 text-xs font-semibold text-zinc-100">
+          {isAsk
+            ? t("interaction.bannerAskTitle")
+            : t("interaction.bannerPermTitle", { tool: interaction.toolName })}
+        </span>
+        {summaryPreview ? (
+          <>
+            <span className="shrink-0 text-zinc-500/50">·</span>
+            <span className="min-w-0 flex-1 truncate text-caption text-zinc-500">
               {summaryPreview}
             </span>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleCollapsed}
-          className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-caption font-semibold transition ${
-            isAsk
-              ? "bg-amber-500 text-zinc-950 hover:bg-amber-400"
-              : "bg-indigo-500 text-white hover:bg-indigo-400"
-          }`}
-        >
+          </>
+        ) : (
+          <span className="flex-1" />
+        )}
+        {error && (
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+        )}
+        <span className="interaction-icon-ask inline-flex shrink-0 items-center gap-0.5 text-caption font-medium">
+          {t("interaction.expand")}
           <ChevronUp className="h-3.5 w-3.5" />
-          <span>{t("interaction.expand")}</span>
-        </button>
-      </div>
+        </span>
+      </button>
     );
   }
 
+  const renderIndicator = (checked: boolean, multi: boolean) => (
+    <span
+      className={`interaction-indicator mt-[0.22em] flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
+        multi ? "rounded" : "rounded-full"
+      } ${checked ? "interaction-indicator-checked" : ""}`}
+    >
+      {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+    </span>
+  );
+
+  const optionRowClass = (checked: boolean) =>
+    `interaction-option flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
+      checked ? "interaction-option-selected" : ""
+    }`;
+
   return (
     <div
-      className={`popover-surface flex max-h-[55vh] flex-col overflow-hidden rounded-2xl border bg-zinc-900 shadow-2xl ring-1 ${
-        isAsk
-          ? "border-amber-500/40 ring-amber-500/20"
-          : "border-indigo-500/40 ring-indigo-500/20"
+      className={`${shellClass} flex flex-col overflow-hidden ${
+        isAttached ? "max-h-[min(55vh,520px)]" : "max-h-[55vh]"
       }`}
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
-              isAsk
-                ? "border-amber-500/35 bg-amber-500/15 text-amber-300"
-                : "border-indigo-500/35 bg-indigo-500/15 text-indigo-300"
-            }`}
+      <div className="interaction-divider flex shrink-0 items-center gap-2 border-b px-4 py-3">
+        <span className={`flex h-5 shrink-0 items-center ${iconClass}`}>
+          {headerIcon}
+        </span>
+        <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <h3
+            style={{ fontSize: "calc(var(--hub-font-size) - 1px)" }}
+            className="shrink-0 font-semibold text-zinc-100"
           >
-            {isAsk ? (
-              <HelpCircle className="h-4 w-4" />
-            ) : (
-              <ShieldAlert className="h-4 w-4" />
+            {isAsk ? t("interaction.askTitle") : t("interaction.permTitle")}
+          </h3>
+          <span className="shrink-0 text-zinc-500/50">·</span>
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-caption text-zinc-500">
+            {sourceMeta?.dotClass && (
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${sourceMeta.dotClass}`}
+              />
             )}
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-xs font-semibold text-zinc-100">
-                {isAsk ? t("interaction.askTitle") : t("interaction.permTitle")}
-              </h3>
-              <span className="shrink-0 rounded border border-zinc-700/80 bg-zinc-800/70 px-1.5 py-0.5 text-micro text-zinc-400">
-                {sourceLabel}
-              </span>
-              {contextLabel && (
-                <span className="max-w-[200px] truncate rounded border border-zinc-700/80 bg-zinc-800/50 px-1.5 py-0.5 text-micro text-zinc-400">
-                  {contextLabel}
-                </span>
-              )}
-            </div>
-          </div>
+            <span className="shrink-0">{sourceLabel}</span>
+            {contextLabel && (
+              <>
+                <span className="shrink-0 text-zinc-500/60">·</span>
+                <span className="min-w-0 truncate">{contextLabel}</span>
+              </>
+            )}
+          </span>
         </div>
-
         <button
           type="button"
           onClick={onToggleCollapsed}
           disabled={submitting}
           title={t("interaction.minimizeViewContext")}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-800/70 px-2 py-1 text-caption text-zinc-300 transition hover:bg-zinc-700 hover:text-zinc-100 disabled:opacity-50"
+          aria-label={t("interaction.collapse")}
+          className="btn-icon-ghost -my-1 -mr-1.5 shrink-0 disabled:opacity-50"
         >
           <ChevronDown className="h-3.5 w-3.5" />
-          <span>{t("interaction.collapse")}</span>
         </button>
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+      <div className="interaction-body min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
         {isAsk ? (
           questions.length === 0 ? (
             <textarea
               rows={2}
+              disabled={submitting}
               value={draft.fallbackText}
               onChange={(e) => {
                 const val = e.target.value;
@@ -424,72 +433,84 @@ export function ChatInteractionPopover({
                 }
               }}
               placeholder={t("interaction.freeTextPlaceholder")}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950/80 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+              style={{ fontSize: "calc(var(--hub-font-size) - 1px)" }}
+              className="interaction-input w-full resize-none rounded-lg px-3 py-2 leading-relaxed outline-none transition disabled:opacity-50"
             />
           ) : (
             questions.map((q, qIdx) => {
               const selected = draft.selectedByIdx[qIdx] ?? [];
               const otherChecked = Boolean(draft.otherCheckedByIdx[qIdx]);
+              const tag = [
+                q.header,
+                q.multiSelect
+                  ? t("interaction.multiSelect")
+                  : t("interaction.singleSelect"),
+              ]
+                .filter(Boolean)
+                .join(" · ");
               return (
-                <div
-                  key={`${q.header}-${qIdx}`}
-                  className="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-950/50 p-3"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {q.header && (
-                      <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-micro font-medium text-amber-300">
-                        {q.header}
-                      </span>
-                    )}
-                    <span className="rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 py-0.5 text-micro text-zinc-400">
-                      {q.multiSelect
-                        ? t("interaction.multiSelect")
-                        : t("interaction.singleSelect")}
+                <div key={`${q.header}-${qIdx}`} className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <p
+                      style={{ fontSize: "calc(var(--hub-font-size) - 1px)" }}
+                      className="min-w-0 font-medium leading-snug text-zinc-100"
+                    >
+                      {questions.length > 1 && (
+                        <span className="mr-1.5 tabular-nums text-zinc-500">
+                          {qIdx + 1}.
+                        </span>
+                      )}
+                      {q.question}
+                    </p>
+                    <span className="shrink-0 pt-0.5 text-micro text-zinc-500">
+                      {tag}
                     </span>
                   </div>
-                  <p className="text-xs font-medium leading-relaxed text-zinc-100">
-                    {q.question}
-                  </p>
-                  <div className="space-y-1.5">
+                  <div className="-mx-2 space-y-0.5">
                     {q.options.map((opt) => {
                       const isSelected = selected.includes(opt.label);
                       return (
                         <button
                           key={opt.label}
                           type="button"
+                          disabled={submitting}
                           onClick={() =>
                             handleToggleOption(qIdx, opt.label, q.multiSelect)
                           }
-                          className={`flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition ${
-                            isSelected
-                              ? "border-amber-500/60 bg-amber-500/10 text-zinc-100"
-                              : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800/70"
-                          }`}
+                          className={optionRowClass(isSelected)}
                         >
-                          <span
-                            className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${
-                              q.multiSelect ? "rounded" : "rounded-full"
-                            } ${
-                              isSelected
-                                ? "border-amber-400 bg-amber-500 text-zinc-950"
-                                : "border-zinc-600 bg-zinc-950"
-                            }`}
-                          >
-                            {isSelected && (
-                              <Check className="h-2.5 w-2.5 stroke-[3]" />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="text-xs font-medium text-zinc-100">
+                          {renderIndicator(isSelected, q.multiSelect)}
+                          <div className="min-w-0 flex-1">
+                            <div
+                              style={{
+                                fontSize: "calc(var(--hub-font-size) - 1px)",
+                              }}
+                              className={`leading-snug ${
+                                isSelected
+                                  ? "font-medium text-zinc-100"
+                                  : "text-zinc-200"
+                              }`}
+                            >
                               {opt.label}
                             </div>
                             {opt.description && (
-                              <div className="text-caption leading-relaxed text-zinc-400">
+                              <div
+                                style={{
+                                  fontSize: "calc(var(--hub-font-size) - 2px)",
+                                }}
+                                className="mt-0.5 leading-relaxed text-zinc-500"
+                              >
                                 {opt.description}
                               </div>
                             )}
                             {opt.preview && (
-                              <pre className="mt-1 max-h-24 overflow-auto rounded border border-zinc-800 bg-zinc-950/90 px-2 py-1 font-mono text-micro text-zinc-300">
+                              <pre
+                                style={{
+                                  fontSize:
+                                    "calc(var(--hub-font-size) - 2.5px)",
+                                }}
+                                className="interaction-code mt-1.5 max-h-24 overflow-auto rounded-md px-2.5 py-1.5 font-mono leading-relaxed text-zinc-200"
+                              >
                                 {opt.preview}
                               </pre>
                             )}
@@ -499,160 +520,160 @@ export function ChatInteractionPopover({
                     })}
 
                     {/* Other custom input */}
-                    <div
-                      className={`rounded-lg border transition ${
-                        otherChecked
-                          ? "border-amber-500/60 bg-amber-500/10"
-                          : "border-zinc-800 bg-zinc-900/70 hover:border-zinc-700"
-                      }`}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleSelectOther(qIdx, q.multiSelect)}
+                      className={optionRowClass(otherChecked)}
                     >
-                      <button
-                        type="button"
-                        onClick={() => handleSelectOther(qIdx, q.multiSelect)}
-                        className="flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left"
+                      {renderIndicator(otherChecked, q.multiSelect)}
+                      <span
+                        style={{
+                          fontSize: "calc(var(--hub-font-size) - 1px)",
+                        }}
+                        className="leading-snug text-zinc-300"
                       >
-                        <span
-                          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${
-                            q.multiSelect ? "rounded" : "rounded-full"
-                          } ${
-                            otherChecked
-                              ? "border-amber-400 bg-amber-500 text-zinc-950"
-                              : "border-zinc-600 bg-zinc-950"
-                          }`}
-                        >
-                          {otherChecked && (
-                            <Check className="h-2.5 w-2.5 stroke-[3]" />
-                          )}
-                        </span>
-                        <span className="text-xs font-medium text-zinc-200">
-                          {t("interaction.otherOption")}
-                        </span>
-                      </button>
-                      {otherChecked && (
-                        <div className="px-2.5 pb-2">
-                          <input
-                            type={q.isSecret ? "password" : "text"}
-                            autoFocus
-                            value={draft.otherTextByIdx[qIdx] ?? ""}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              updateDraft((prev) => ({
-                                ...prev,
-                                otherTextByIdx: {
-                                  ...prev.otherTextByIdx,
-                                  [qIdx]: val,
-                                },
-                              }));
-                              setValidationMsg(null);
-                            }}
-                            onCompositionStart={() => {
-                              composingRef.current = true;
-                            }}
-                            onCompositionEnd={() => {
-                              composingRef.current = false;
-                              lastCompositionEndRef.current = performance.now();
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                e.key === "Enter" &&
-                                !isImeComposingKeyEvent(
-                                  e,
-                                  composingRef.current,
-                                  lastCompositionEndRef.current
-                                )
-                              ) {
-                                e.preventDefault();
-                                handleConfirmAsk();
-                              }
-                            }}
-                            placeholder={t("interaction.otherPlaceholder")}
-                            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-amber-500/60"
-                          />
-                        </div>
-                      )}
-                    </div>
+                        {t("interaction.otherOption")}
+                      </span>
+                    </button>
+                    {otherChecked && (
+                      <div className="pr-2 pt-1 pb-1 pl-8">
+                        <input
+                          type={q.isSecret ? "password" : "text"}
+                          autoFocus
+                          disabled={submitting}
+                          value={draft.otherTextByIdx[qIdx] ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              otherTextByIdx: {
+                                ...prev.otherTextByIdx,
+                                [qIdx]: val,
+                              },
+                            }));
+                            setValidationMsg(null);
+                          }}
+                          onCompositionStart={() => {
+                            composingRef.current = true;
+                          }}
+                          onCompositionEnd={() => {
+                            composingRef.current = false;
+                            lastCompositionEndRef.current = performance.now();
+                          }}
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "Enter" &&
+                              !isImeComposingKeyEvent(
+                                e,
+                                composingRef.current,
+                                lastCompositionEndRef.current
+                              )
+                            ) {
+                              e.preventDefault();
+                              handleConfirmAsk();
+                            }
+                          }}
+                          placeholder={t("interaction.otherPlaceholder")}
+                          style={{
+                            fontSize: "calc(var(--hub-font-size) - 1px)",
+                          }}
+                          className="interaction-input w-full rounded-md px-2.5 py-1.5 outline-none transition disabled:opacity-50"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             })
           )
         ) : (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
-              <span className="text-caption text-zinc-400">
-                {t("interaction.toolLabel")}
-              </span>
-              <span className="rounded border border-indigo-500/35 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-xs font-medium text-indigo-300">
-                {interaction.toolName}
-              </span>
-            </div>
-
-            {(interaction.description || interaction.decisionReason) && (
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-xs">
-                <div className="mb-0.5 text-caption text-zinc-400">
-                  {t("interaction.reasonLabel")}
-                </div>
-                <div className="leading-relaxed text-zinc-200">
-                  {interaction.description || interaction.decisionReason}
-                </div>
-              </div>
-            )}
-
-            {interaction.blockedPath && (
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-xs">
-                <div className="mb-0.5 text-caption text-zinc-400">
-                  {t("interaction.blockedPathLabel")}
-                </div>
-                <code className="break-all font-mono text-caption text-amber-300">
-                  {interaction.blockedPath}
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-caption text-zinc-500">
+                  {t("interaction.toolLabel")}
+                </span>
+                <code className="interaction-tool-badge rounded-md px-1.5 py-0.5 font-mono text-xs font-medium">
+                  {interaction.toolName}
                 </code>
               </div>
+
+              {interaction.blockedPath && (
+                <div className="flex min-w-0 items-baseline gap-2 text-caption">
+                  <span className="shrink-0 text-zinc-500">
+                    {t("interaction.blockedPathLabel")}
+                  </span>
+                  <code className="min-w-0 break-all font-mono text-zinc-300">
+                    {interaction.blockedPath}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            {interaction.description && (
+              <p
+                style={{ fontSize: "calc(var(--hub-font-size) - 1px)" }}
+                className="leading-relaxed text-zinc-200"
+              >
+                {interaction.description}
+              </p>
             )}
+
+            {interaction.decisionReason &&
+              interaction.decisionReason !== interaction.description && (
+                <p
+                  style={
+                    interaction.description
+                      ? undefined
+                      : { fontSize: "calc(var(--hub-font-size) - 1px)" }
+                  }
+                  className={
+                    interaction.description
+                      ? "text-caption leading-relaxed text-zinc-400"
+                      : "leading-relaxed text-zinc-200"
+                  }
+                >
+                  {interaction.decisionReason}
+                </p>
+              )}
 
             {formattedToolInput && (
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950/80">
-                <div className="border-b border-zinc-800/80 px-3 py-1 text-caption text-zinc-400">
-                  {t("interaction.inputLabel")}
-                </div>
-                <pre className="max-h-44 overflow-auto px-3 py-2 font-mono text-caption leading-relaxed text-zinc-200 whitespace-pre-wrap break-all">
-                  {formattedToolInput}
-                </pre>
-              </div>
+              <pre
+                style={{ fontSize: "var(--hub-preview-font-size)" }}
+                className="interaction-code max-h-44 overflow-auto rounded-lg px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap break-all text-zinc-200"
+              >
+                {formattedToolInput}
+              </pre>
             )}
-          </div>
-        )}
-
-        {(validationMsg || error) && (
-          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
-            {error || validationMsg}
           </div>
         )}
       </div>
 
       {/* Footer */}
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-800/80 bg-zinc-950/35 px-4 py-2.5">
+      <div className="interaction-divider flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 py-2.5">
+        {(validationMsg || error) && (
+          <span className="interaction-error mr-auto min-w-0 truncate text-caption">
+            {error || validationMsg}
+          </span>
+        )}
         {isAsk ? (
           <>
             <button
               type="button"
               onClick={() => handleDeny("User declined to answer questions")}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-700 hover:text-zinc-100 disabled:opacity-50"
+              className={btnGhost}
             >
-              <X className="h-3.5 w-3.5" />
               {t("interaction.skipDecline")}
             </button>
             <button
               type="button"
               onClick={handleConfirmAsk}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-60"
+              className={btnPrimary}
             >
-              {submitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Check className="h-3.5 w-3.5" />
-              )}
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {submitting
                 ? t("interaction.submitting")
                 : t("interaction.confirmContinue")}
@@ -696,23 +717,12 @@ export function ChatInteractionPopover({
                         message: isDeny ? opt.label : null,
                       })
                     }
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
-                      isDeny
-                        ? "border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-zinc-100"
-                        : isAlways
-                        ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                        : "bg-indigo-500 px-3.5 font-semibold text-white hover:bg-indigo-400"
-                    }`}
+                    className={isDeny ? btnGhost : isAlways ? btnOutline : btnPrimary}
                   >
-                    {submitting && !isDeny && !isAlways ? (
+                    {submitting && !isDeny && !isAlways && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : isDeny ? (
-                      <X className="h-3.5 w-3.5" />
-                    ) : isAlways ? (
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                    ) : (
-                      <Check className="h-3.5 w-3.5" />
                     )}
+                    {isAlways && <ShieldCheck className="h-3.5 w-3.5" />}
                     {opt.label}
                   </button>
                 );
@@ -724,9 +734,8 @@ export function ChatInteractionPopover({
               type="button"
               onClick={() => handleDeny("User denied tool permission")}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-700 hover:text-zinc-100 disabled:opacity-50"
+              className={btnGhost}
             >
-              <X className="h-3.5 w-3.5" />
               {t("interaction.deny")}
             </button>
             {hasPermissionSuggestions && (
@@ -734,7 +743,7 @@ export function ChatInteractionPopover({
                 type="button"
                 onClick={() => handleAllowTool(true)}
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                className={btnOutline}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 {t("interaction.alwaysAllowSession")}
@@ -744,13 +753,9 @@ export function ChatInteractionPopover({
               type="button"
               onClick={() => handleAllowTool(false)}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-60"
+              className={btnPrimary}
             >
-              {submitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Check className="h-3.5 w-3.5" />
-              )}
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {submitting
                 ? t("interaction.submitting")
                 : t("interaction.allowOnce")}

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -96,6 +97,7 @@ interface ConversationViewProps {
   sessionListCollapsed: boolean;
   onExpandSidebar: () => void;
   onExpandSessionList: () => void;
+  renderSessionListPopover?: (closePopover: () => void) => ReactNode;
   selectedModel: string;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
@@ -154,6 +156,7 @@ export function ConversationView({
   sessionListCollapsed,
   onExpandSidebar,
   onExpandSessionList,
+  renderSessionListPopover,
   selectedModel,
   executionMode,
   reasoningEffort,
@@ -211,6 +214,17 @@ export function ConversationView({
     left: number;
     top: number;
   } | null>(null);
+  const sessionListBtnRef = useRef<HTMLButtonElement>(null);
+  const sessionListPortalRef = useRef<HTMLDivElement>(null);
+  const sessionListEnterTimerRef = useRef<number | null>(null);
+  const sessionListLeaveTimerRef = useRef<number | null>(null);
+  const [sessionListPopoverOpen, setSessionListPopoverOpen] = useState(false);
+  const [sessionListPopoverPos, setSessionListPopoverPos] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
 
   // Temporarily highlighted message
   const [jumpedIndex, setJumpedIndex] = useState<number | null>(null);
@@ -265,11 +279,81 @@ export function ConversationView({
     }
   }, []);
 
+  const clearSessionListTimers = useCallback(() => {
+    if (sessionListEnterTimerRef.current !== null) {
+      window.clearTimeout(sessionListEnterTimerRef.current);
+      sessionListEnterTimerRef.current = null;
+    }
+    if (sessionListLeaveTimerRef.current !== null) {
+      window.clearTimeout(sessionListLeaveTimerRef.current);
+      sessionListLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  const closeSessionListPopover = useCallback(() => {
+    clearSessionListTimers();
+    setSessionListPopoverOpen(false);
+  }, [clearSessionListTimers]);
+
+  const handleSessionListTriggerEnter = useCallback(() => {
+    if (!sessionListCollapsed || !renderSessionListPopover) return;
+    if (sessionListLeaveTimerRef.current !== null) {
+      window.clearTimeout(sessionListLeaveTimerRef.current);
+      sessionListLeaveTimerRef.current = null;
+    }
+    if (sessionListPopoverOpen) return;
+    if (sessionListEnterTimerRef.current !== null) {
+      window.clearTimeout(sessionListEnterTimerRef.current);
+    }
+    sessionListEnterTimerRef.current = window.setTimeout(() => {
+      sessionListEnterTimerRef.current = null;
+      onCloseSummaryPopover();
+      setSessionListPopoverOpen(true);
+    }, 80);
+  }, [
+    sessionListCollapsed,
+    renderSessionListPopover,
+    sessionListPopoverOpen,
+    onCloseSummaryPopover,
+  ]);
+
+  const handleSessionListPortalEnter = useCallback(() => {
+    clearSessionListTimers();
+  }, [clearSessionListTimers]);
+
+  const handleSessionListLeave = useCallback(() => {
+    if (sessionListEnterTimerRef.current !== null) {
+      window.clearTimeout(sessionListEnterTimerRef.current);
+      sessionListEnterTimerRef.current = null;
+    }
+    if (sessionListLeaveTimerRef.current !== null) {
+      window.clearTimeout(sessionListLeaveTimerRef.current);
+    }
+    sessionListLeaveTimerRef.current = window.setTimeout(() => {
+      sessionListLeaveTimerRef.current = null;
+      const active = document.activeElement;
+      if (
+        active &&
+        sessionListPortalRef.current?.contains(active) &&
+        active.tagName === "INPUT"
+      ) {
+        return;
+      }
+      setSessionListPopoverOpen(false);
+    }, 180);
+  }, []);
+
   const handleSummaryEnter = useCallback(() => {
     if (rightPanelMode !== "tabs") return;
     clearSummaryLeaveTimer();
+    closeSessionListPopover();
     onOpenSummaryPopover();
-  }, [rightPanelMode, clearSummaryLeaveTimer, onOpenSummaryPopover]);
+  }, [
+    rightPanelMode,
+    clearSummaryLeaveTimer,
+    closeSessionListPopover,
+    onOpenSummaryPopover,
+  ]);
 
   const handleSummaryLeave = useCallback(() => {
     if (rightPanelMode !== "tabs" || summarySubViewActiveRef.current) return;
@@ -286,6 +370,64 @@ export function ConversationView({
   }, []);
 
   useEffect(() => () => clearSummaryLeaveTimer(), [clearSummaryLeaveTimer]);
+  useEffect(() => () => clearSessionListTimers(), [clearSessionListTimers]);
+
+  useEffect(() => {
+    if (!sessionListCollapsed) {
+      closeSessionListPopover();
+    }
+  }, [sessionListCollapsed, closeSessionListPopover]);
+
+  // Position portaled session list popover right below the expand button
+  useLayoutEffect(() => {
+    if (
+      !sessionListCollapsed ||
+      !sessionListPopoverOpen ||
+      !sessionListBtnRef.current
+    ) {
+      setSessionListPopoverPos(null);
+      return;
+    }
+    const updatePos = () => {
+      if (!sessionListBtnRef.current) return;
+      const rect = sessionListBtnRef.current.getBoundingClientRect();
+      const width = Math.min(312, Math.max(240, window.innerWidth - 16));
+      const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
+      const top = rect.bottom + 8;
+      const maxHeight = Math.max(220, Math.min(580, window.innerHeight - top - 12));
+      setSessionListPopoverPos({ left, top, width, maxHeight });
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    return () => window.removeEventListener("resize", updatePos);
+  }, [sessionListCollapsed, sidebarCollapsed, sessionListPopoverOpen]);
+
+  // Close floating session list popover on outside click / Escape
+  useEffect(() => {
+    if (!sessionListPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      if (
+        sessionListBtnRef.current?.contains(target) ||
+        sessionListPortalRef.current?.contains(target)
+      ) {
+        return;
+      }
+      closeSessionListPopover();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) {
+        closeSessionListPopover();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sessionListPopoverOpen, closeSessionListPopover]);
 
   // Position portaled Summary popover right below the 摘要 button when tabs drawer is open
   useLayoutEffect(() => {
@@ -800,19 +942,88 @@ export function ConversationView({
             </button>
           </Tooltip>
         )}
-        {sessionListCollapsed && (
-          <Tooltip content={t("layout.expandSessionList")} shortcut="⌘⇧B">
+        {sessionListCollapsed &&
+          (renderSessionListPopover ? (
             <button
+              ref={sessionListBtnRef}
               type="button"
-              onClick={onExpandSessionList}
+              aria-label={t("layout.expandSessionList")}
+              aria-haspopup="dialog"
+              aria-expanded={sessionListPopoverOpen}
+              onMouseEnter={handleSessionListTriggerEnter}
+              onMouseLeave={handleSessionListLeave}
+              onClick={() => {
+                closeSessionListPopover();
+                onExpandSessionList();
+              }}
               className="btn-icon"
             >
               <List className="h-3.5 w-3.5" />
             </button>
-          </Tooltip>
-        )}
+          ) : (
+            <Tooltip content={t("layout.expandSessionList")} shortcut="⌘⇧B">
+              <button
+                type="button"
+                onClick={onExpandSessionList}
+                className="btn-icon"
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          ))}
+        {sessionListCollapsed &&
+          sessionListPopoverOpen &&
+          renderSessionListPopover &&
+          createPortal(
+            <div
+              ref={sessionListPortalRef}
+              role="dialog"
+              aria-label={t("layout.expandSessionList")}
+              onMouseEnter={handleSessionListPortalEnter}
+              onMouseLeave={handleSessionListLeave}
+              style={{
+                left: sessionListPopoverPos
+                  ? `${sessionListPopoverPos.left}px`
+                  : "-9999px",
+                top: sessionListPopoverPos
+                  ? `${sessionListPopoverPos.top}px`
+                  : "-9999px",
+                width: sessionListPopoverPos
+                  ? `${sessionListPopoverPos.width}px`
+                  : "312px",
+                maxHeight: sessionListPopoverPos
+                  ? `${sessionListPopoverPos.maxHeight}px`
+                  : "520px",
+                opacity: sessionListPopoverPos ? 1 : 0,
+              }}
+              className="popover-surface fixed z-[9990] flex flex-col overflow-hidden rounded-2xl border border-zinc-700/80 bg-zinc-900/95 shadow-2xl transition-opacity duration-75"
+            >
+              {renderSessionListPopover(closeSessionListPopover)}
+            </div>,
+            document.body
+          )}
       </div>
     ) : null;
+
+  const renderInteractionSlot = (contextLabel: string | null) => {
+    const pending = activeTurn?.pendingInteraction;
+    if (activeTurn?.status !== "running" || !pending || !onSubmitInteraction) {
+      return null;
+    }
+    return (
+      <ChatInteractionPopover
+        variant="attached"
+        interaction={pending}
+        source={activeTurn.source}
+        contextLabel={contextLabel}
+        collapsed={Boolean(collapsedInteractionIds?.[pending.requestId])}
+        submitting={Boolean(submittingInteractionIds?.[pending.requestId])}
+        error={interactionErrorsById?.[pending.requestId] ?? null}
+        onToggleCollapsed={() => onToggleInteractionCollapsed?.(pending.requestId)}
+        onSubmit={onSubmitInteraction}
+      />
+    );
+  };
 
   const renderRightPanelButtons = (wsPath: string | null) => {
     if (rightPanelMode === "summary") {
@@ -945,46 +1156,10 @@ export function ConversationView({
           </div>
 
           <div className="relative shrink-0">
-            {activeTurn.status === "running" &&
-              activeTurn.pendingInteraction &&
-              onSubmitInteraction && (
-                <div className="pointer-events-none absolute right-0 bottom-full left-0 z-30 mb-2 px-6">
-                  <div className="pointer-events-auto mx-auto max-w-4xl">
-                    <ChatInteractionPopover
-                      interaction={activeTurn.pendingInteraction}
-                      source={activeTurn.source}
-                      contextLabel={
-                        activeTurn.workspacePath
-                          ? pathBasename(activeTurn.workspacePath)
-                          : null
-                      }
-                      collapsed={Boolean(
-                        collapsedInteractionIds?.[
-                          activeTurn.pendingInteraction.requestId
-                        ]
-                      )}
-                      submitting={Boolean(
-                        submittingInteractionIds?.[
-                          activeTurn.pendingInteraction.requestId
-                        ]
-                      )}
-                      error={
-                        interactionErrorsById?.[
-                          activeTurn.pendingInteraction.requestId
-                        ] ?? null
-                      }
-                      onToggleCollapsed={() =>
-                        onToggleInteractionCollapsed?.(
-                          activeTurn.pendingInteraction!.requestId
-                        )
-                      }
-                      onSubmit={onSubmitInteraction}
-                    />
-                  </div>
-                </div>
-              )}
-
             <ChatComposer
+              topSlot={renderInteractionSlot(
+                activeTurn.workspacePath ? pathBasename(activeTurn.workspacePath) : null
+              )}
               source={activeTurn.source}
               model={selectedModel}
               executionMode={executionMode}
@@ -1434,45 +1609,8 @@ export function ConversationView({
             <div className="w-6 shrink-0" aria-hidden="true" />
           )}
           <div className="relative min-w-0 flex-1">
-            {activeTurn?.status === "running" &&
-              activeTurn.pendingInteraction &&
-              onSubmitInteraction && (
-                <div
-                  className={`pointer-events-none absolute right-0 bottom-full left-0 z-30 mb-2 ${
-                    turnNodes.length > 0 ? "pl-3 pr-6" : "px-6"
-                  }`}
-                >
-                  <div className="pointer-events-auto mx-auto max-w-4xl">
-                    <ChatInteractionPopover
-                      interaction={activeTurn.pendingInteraction}
-                      source={activeTurn.source}
-                      contextLabel={summary.title}
-                      collapsed={Boolean(
-                        collapsedInteractionIds?.[
-                          activeTurn.pendingInteraction.requestId
-                        ]
-                      )}
-                      submitting={Boolean(
-                        submittingInteractionIds?.[
-                          activeTurn.pendingInteraction.requestId
-                        ]
-                      )}
-                      error={
-                        interactionErrorsById?.[
-                          activeTurn.pendingInteraction.requestId
-                        ] ?? null
-                      }
-                      onToggleCollapsed={() =>
-                        onToggleInteractionCollapsed?.(
-                          activeTurn.pendingInteraction!.requestId
-                        )
-                      }
-                      onSubmit={onSubmitInteraction}
-                    />
-                  </div>
-                </div>
-              )}
             <ChatComposer
+              topSlot={renderInteractionSlot(summary.title)}
               source={summary.source}
               model={selectedModel}
               executionMode={executionMode}
@@ -1665,7 +1803,11 @@ const MessageCard = memo(function MessageCard({
     <div className={`flex w-full ${isUser ? "justify-end" : "justify-start"}`}>
       <div
         className={`group/msg relative min-w-0 ${
-          isEditing ? "w-full max-w-2xl" : "w-fit max-w-full"
+          isEditing
+            ? "w-full max-w-2xl"
+            : isUser
+            ? "w-fit max-w-full"
+            : "w-full"
         }`}
       >
         <div

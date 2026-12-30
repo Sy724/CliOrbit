@@ -2574,7 +2574,7 @@ export function WorkflowRunView({
           const pending = targetTurn.pendingInteraction;
           return (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 px-6">
-              <div className="pointer-events-auto mx-auto max-w-5xl">
+              <div className="pointer-events-auto mx-auto max-w-4xl">
                 <ChatInteractionPopover
                   interaction={pending}
                   source={targetTurn.source}

@@ -50,6 +50,7 @@ interface SessionListProps {
   sessions: SessionSummary[];
   draftTurns: ActiveChatTurn[];
   runningSessionIds: Set<string>;
+  waitingInteractionSessionIds?: Set<string>;
   selectedKey: string | null;
   activeTurnResolvedId?: string | null;
   selectedSource: CliSource | null;
@@ -85,6 +86,7 @@ export function SessionList({
   sessions,
   draftTurns,
   runningSessionIds,
+  waitingInteractionSessionIds,
   selectedKey,
   activeTurnResolvedId = null,
   selectedSource,
@@ -378,14 +380,19 @@ export function SessionList({
               className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
                 active
                   ? "session-card-active"
+                  : turn.status === "running" && turn.pendingInteraction
+                  ? "bg-indigo-950/15 ring-1 ring-amber-500/40 hover:bg-zinc-800/50"
                   : "bg-indigo-950/15 hover:bg-zinc-800/50"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  {turn.status === "running" && (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
-                  )}
+                  {turn.status === "running" &&
+                    (turn.pendingInteraction ? (
+                      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+                    ) : (
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
+                    ))}
                   <h3
                     style={{ fontSize: "calc(var(--hub-font-size) - 0.5px)" }}
                     className="truncate font-medium leading-snug text-zinc-100"
@@ -422,9 +429,15 @@ export function SessionList({
                   </span>
                   <span className="text-zinc-500/60">·</span>
                   {turn.status === "running" ? (
-                    <span className="text-emerald-400">
-                      {t("sessionList.statusCreating")}
-                    </span>
+                    turn.pendingInteraction ? (
+                      <span className="font-medium text-amber-400">
+                        {t("sessionList.statusWaitingInput")}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400">
+                        {t("sessionList.statusCreating")}
+                      </span>
+                    )
                   ) : turn.status === "error" ? (
                     <span className="text-rose-400">
                       {t("sessionList.statusError")}
@@ -501,6 +514,8 @@ export function SessionList({
               (activeTurnResolvedId !== null &&
                 session.id === activeTurnResolvedId);
             const isRunning = runningSessionIds.has(session.id);
+            const isWaitingInput =
+              isRunning && Boolean(waitingInteractionSessionIds?.has(session.id));
             const completedNotice = !isRunning
               ? completedNoticesById[session.id]
               : undefined;
@@ -516,6 +531,8 @@ export function SessionList({
                 className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 text-left transition ${
                   active
                     ? "session-card-active"
+                    : isWaitingInput
+                    ? "ring-1 ring-amber-500/40 hover:bg-zinc-800/50"
                     : completedNotice?.unread
                     ? completedNotice.status === "error"
                       ? "ring-1 ring-rose-500/30 hover:bg-zinc-800/50"
@@ -526,7 +543,9 @@ export function SessionList({
                 {/* Row 1: Title + timestamp / hover actions */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    {isRunning ? (
+                    {isWaitingInput ? (
+                      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+                    ) : isRunning ? (
                       <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
                     ) : completedNotice?.unread ? (
                       <span
@@ -656,7 +675,11 @@ export function SessionList({
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {isRunning ? (
+                    {isWaitingInput ? (
+                      <span className="font-medium text-amber-400">
+                        {t("sessionList.statusWaitingInput")}
+                      </span>
+                    ) : isRunning ? (
                       <span className="text-emerald-400">
                         {t("sessionList.statusRunning")}
                       </span>

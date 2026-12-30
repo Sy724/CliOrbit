@@ -12,15 +12,19 @@ import {
   Copy,
   Loader2,
   RotateCcw,
+  Shield,
+  ShieldCheck,
   Terminal,
   User,
   Wrench,
   X,
   XCircle,
 } from "lucide-react";
+import { SOURCE_META } from "../api";
 import { useI18n } from "../i18n";
 import { parsePromptAttachments } from "../utils/attachments";
-import type { ActiveChatTurn, RuntimeToolEntry } from "../types";
+import { detectPermissionIssueText } from "../utils/permissions";
+import type { ActiveChatTurn, ExecutionMode, RuntimeToolEntry } from "../types";
 import { MessageAttachmentList } from "./AttachmentStrip";
 import {
   MarkdownRenderer,
@@ -32,6 +36,8 @@ interface StreamingTurnCardProps {
   turn: ActiveChatTurn;
   layout?: "chat" | "panel";
   onRetry?: (turn: ActiveChatTurn) => void;
+  onTrustAndRetry?: (turn: ActiveChatTurn) => void;
+  onRetryWithMode?: (turn: ActiveChatTurn, mode: ExecutionMode) => void;
   onDismiss?: (turnKey: string) => void;
   onOpenFile?: (target: FilePreviewTarget) => void;
 }
@@ -61,6 +67,8 @@ export function StreamingTurnCard({
   turn,
   layout = "chat",
   onRetry,
+  onTrustAndRetry,
+  onRetryWithMode,
   onDismiss,
   onOpenFile,
 }: StreamingTurnCardProps) {
@@ -124,6 +132,8 @@ export function StreamingTurnCard({
           : t("stream.phaseTool");
       case "responding":
         return t("stream.phaseResponding");
+      case "waiting_input":
+        return t("stream.phaseWaitingInput");
       default:
         return t("stream.running");
     }
@@ -160,6 +170,11 @@ export function StreamingTurnCard({
     turn.tools.length > 0 ||
     Boolean(turn.commandPreview);
 
+  const permissionIssue =
+    turn.status !== "running"
+      ? detectPermissionIssueText(turn.error, turn.stderr)
+      : null;
+
   const isChat = layout === "chat";
 
   const assistantCard = (
@@ -191,7 +206,7 @@ export function StreamingTurnCard({
                   ? "bg-rose-500/15 text-rose-400"
                   : turn.status === "done"
                   ? "bg-indigo-500/15 text-indigo-300"
-                  : turn.phase === "tool"
+                  : turn.phase === "tool" || turn.phase === "waiting_input"
                   ? "bg-amber-500/15 text-amber-300"
                   : turn.phase === "thinking"
                   ? "bg-purple-500/15 text-purple-300"
@@ -513,6 +528,86 @@ export function StreamingTurnCard({
           {turn.error && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-xs text-rose-300 whitespace-pre-wrap">
               {turn.error}
+            </div>
+          )}
+
+          {permissionIssue === "workspace_trust" &&
+            turn.workspacePath &&
+            (turn.source === "claude" || turn.source === "codex") &&
+            onTrustAndRetry && (
+              <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 text-xs">
+                <div className="flex items-start gap-2">
+                  <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-semibold text-amber-200">
+                      {t("perm.trustBannerTitle")}
+                    </div>
+                    <p className="text-caption leading-relaxed text-amber-200/80">
+                      {t("perm.trustBannerDesc", {
+                        cli: SOURCE_META[turn.source].label,
+                        path: turn.workspacePath,
+                      })}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                  <button
+                    type="button"
+                    onClick={() => onTrustAndRetry(turn)}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 text-caption font-medium text-white transition hover:bg-indigo-400"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    {t("perm.trustAndRetry")}
+                  </button>
+                  {onRetryWithMode && turn.executionMode !== "auto" && (
+                    <button
+                      type="button"
+                      onClick={() => onRetryWithMode(turn, "auto")}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2.5 text-caption font-medium text-zinc-200 transition hover:bg-zinc-700"
+                    >
+                      {t("perm.retryAuto")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {permissionIssue === "approval" && onRetryWithMode && (
+            <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 text-xs">
+              <div className="flex items-start gap-2">
+                <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-amber-200">
+                    {t("perm.approvalBannerTitle")}
+                  </div>
+                  <p className="text-caption leading-relaxed text-amber-200/80">
+                    {t("perm.approvalBannerDesc")}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                {(turn.executionMode === "default" ||
+                  turn.executionMode === "plan") && (
+                  <button
+                    type="button"
+                    onClick={() => onRetryWithMode(turn, "acceptEdits")}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-600 px-2.5 text-caption font-medium text-white transition hover:bg-amber-500"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    {t("perm.retryAcceptEdits")}
+                  </button>
+                )}
+                {turn.executionMode !== "auto" && (
+                  <button
+                    type="button"
+                    onClick={() => onRetryWithMode(turn, "auto")}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 text-caption font-medium text-white transition hover:bg-indigo-400"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    {t("perm.retryAuto")}
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

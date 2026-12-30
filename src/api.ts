@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Locale } from "./i18n";
 import type {
   AppVersionInfo,
+  ChatInteractionResponse,
   ChatRequest,
   CliModelOption,
   CliScanResult,
@@ -89,7 +90,19 @@ export const api = {
     invoke<CliModelOption[]>("list_cli_models", { source }),
   sendChatMessage: (request: ChatRequest) =>
     invoke<void>("send_chat_message", { request }),
+  respondChatInteraction: (response: ChatInteractionResponse) =>
+    invoke<void>("respond_chat_interaction", { response }),
   cancelChat: (runId: string) => invoke<boolean>("cancel_chat", { runId }),
+  checkWorkspaceTrust: (source: CliSource, workspacePath: string) =>
+    invoke<import("./types").WorkspaceTrustStatus>("check_workspace_trust", {
+      source,
+      workspacePath,
+    }),
+  trustWorkspace: (source: CliSource, workspacePath: string) =>
+    invoke<import("./types").WorkspaceTrustStatus>("trust_workspace", {
+      source,
+      workspacePath,
+    }),
   getHomeDir: () => invoke<string>("get_home_dir"),
   pickDirectory: () => invoke<string | null>("pick_directory"),
   pickFiles: () => invoke<FileAttachment[]>("pick_files"),
@@ -221,6 +234,7 @@ export const api = {
     goal: string;
     stagesOverride?: WorkflowStage[] | null;
     reuseSameCliSession?: boolean;
+    allowInteractiveControl?: boolean;
     costTier?: WorkflowCostTier;
     maxBudgetUsd?: number | null;
     useWorktree?: boolean;
@@ -231,6 +245,7 @@ export const api = {
       goal: params.goal,
       stagesOverride: params.stagesOverride ?? null,
       reuseSameCliSession: params.reuseSameCliSession ?? true,
+      allowInteractiveControl: params.allowInteractiveControl ?? null,
       costTier: params.costTier ?? "standard",
       maxBudgetUsd: params.maxBudgetUsd ?? null,
       useWorktree: params.useWorktree ?? false,

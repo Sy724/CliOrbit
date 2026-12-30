@@ -277,7 +277,59 @@ export interface ChatRequest {
   reasoningEffort: ReasoningEffort;
   rewriteFromMessageIndex?: number | null;
   attachments?: FileAttachment[];
+  interactiveControl?: boolean;
   prompt: string;
+}
+
+export interface InteractionOption {
+  label: string;
+  description: string;
+  preview?: string | null;
+  value?: string | null;
+}
+
+export interface InteractionQuestion {
+  id?: string | null;
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  isSecret?: boolean;
+  otherFieldId?: string | null;
+  options: InteractionOption[];
+}
+
+export interface PermissionOption {
+  id: string;
+  label: string;
+  kind: "allow_once" | "allow_always" | "deny" | "cancel" | string;
+}
+
+export interface ChatInteractionRequest {
+  runId: string;
+  requestId: string;
+  kind: "ask_user_question" | "tool_permission" | string;
+  toolName: string;
+  toolUseId?: string | null;
+  input: Record<string, unknown>;
+  questions: InteractionQuestion[];
+  description?: string | null;
+  decisionReason?: string | null;
+  blockedPath?: string | null;
+  permissionSuggestions?: unknown[] | null;
+  permissionOptions?: PermissionOption[];
+}
+
+export interface ChatInteractionResponse {
+  runId: string;
+  requestId: string;
+  behavior: "allow" | "deny";
+  toolUseId?: string | null;
+  updatedInput?: Record<string, unknown> | null;
+  updatedPermissions?: unknown[] | null;
+  message?: string | null;
+  selectedOptionId?: string | null;
+  answers?: Record<string, string[]> | null;
+  otherAnswers?: Record<string, string> | null;
 }
 
 export type ChatStreamEvent =
@@ -310,6 +362,12 @@ export type ChatStreamEvent =
   | { type: "status"; runId: string; stage: string; message: string }
   | { type: "stderr_line"; runId: string; line: string }
   | {
+      type: "interaction_required";
+      runId: string;
+      interaction: ChatInteractionRequest;
+    }
+  | { type: "interaction_resolved"; runId: string; requestId: string }
+  | {
       type: "completed";
       runId: string;
       exitCode: number;
@@ -324,6 +382,7 @@ export type RuntimePhase =
   | "thinking"
   | "tool"
   | "responding"
+  | "waiting_input"
   | "done"
   | "error";
 
@@ -371,6 +430,7 @@ export interface ActiveChatTurn {
   resolvedSessionId: string | null;
   baseMessageCount: number | null;
   rewriteFromMessageIndex?: number | null;
+  pendingInteraction?: ChatInteractionRequest | null;
 }
 
 export interface GitChangedFile {
@@ -534,6 +594,7 @@ export interface WorkflowTemplate {
   name: string;
   description: string;
   builtin: boolean;
+  allowInteractiveControl?: boolean;
   stages: WorkflowStage[];
   createdAt: number;
   updatedAt: number;
@@ -641,6 +702,7 @@ export interface WorkflowRun {
   stageSessions: Record<string, string>;
   rejectLoops: Record<string, number>;
   reuseSameCliSession?: boolean;
+  allowInteractiveControl?: boolean;
   costTier?: WorkflowCostTier;
   maxBudgetUsd?: number | null;
   originWorkspacePath?: string | null;
@@ -678,6 +740,15 @@ export interface WorkflowRunDetail {
   costSummary?: WorkflowCostSummary | null;
 }
 
+export interface WorkspaceTrustStatus {
+  source: CliSource;
+  workspacePath: string;
+  trusted: boolean;
+  configPath: string | null;
+  hasLocalSettings: boolean;
+  reason: string | null;
+}
+
 export type HumanAction =
   | { action: "approve"; note?: string | null }
   | {
@@ -687,7 +758,11 @@ export type HumanAction =
       resetSession?: boolean;
     }
   | { action: "skip"; note?: string | null }
-  | { action: "retry"; note?: string | null }
+  | {
+      action: "retry";
+      note?: string | null;
+      executionModeOverride?: ExecutionMode | null;
+    }
   | { action: "abort"; note?: string | null };
 
 export interface WorkflowStepStreamEvent {

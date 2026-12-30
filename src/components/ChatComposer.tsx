@@ -203,7 +203,16 @@ export function ChatComposer({
   const applyTemplate = (tpl: PromptTemplate) => {
     setText(tpl.content);
     setSlashIndex(0);
-    setTimeout(() => textareaRef.current?.focus(), 0);
+    setTimeout(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const placeholder = "{{--}}";
+      const idx = tpl.content.indexOf(placeholder);
+      if (idx !== -1) {
+        el.setSelectionRange(idx, idx + placeholder.length);
+      }
+    }, 0);
   };
 
   const submit = () => {

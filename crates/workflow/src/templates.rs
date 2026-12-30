@@ -10,6 +10,7 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
             name: "四段协同交付".to_string(),
             description: "Codex 出方案 → Claude 审查（暂停人工确认）→ Agy 实现 → Codex 验收（注入真实 Git Diff）".to_string(),
             builtin: true,
+            allow_interactive_control: true,
             created_at: base_ts,
             updated_at: base_ts,
             stages: vec![
@@ -116,6 +117,7 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
             name: "编码 + 测试门禁 + 互审".to_string(),
             description: "Agy 实现 → Shell 测试门禁（失败自动打回）→ Claude 结合真实 Diff 与测试结果审查".to_string(),
             builtin: true,
+            allow_interactive_control: true,
             created_at: base_ts,
             updated_at: base_ts,
             stages: vec![
@@ -198,6 +200,7 @@ pub fn builtin_templates() -> Vec<WorkflowTemplate> {
             name: "双模型只读架构评审".to_string(),
             description: "Codex 起草方案 → Claude 对抗审计，全程只读不改代码".to_string(),
             builtin: true,
+            allow_interactive_control: true,
             created_at: base_ts,
             updated_at: base_ts,
             stages: vec![

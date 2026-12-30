@@ -143,7 +143,8 @@ impl SessionIndex {
                 builtin INTEGER NOT NULL DEFAULT 0,
                 stages_json TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                allow_interactive_control INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -171,7 +172,8 @@ impl SessionIndex {
                 error TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
-                finished_at INTEGER
+                finished_at INTEGER,
+                allow_interactive_control INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE INDEX IF NOT EXISTS idx_workflow_runs_updated ON workflow_runs(updated_at DESC);
@@ -213,9 +215,17 @@ impl SessionIndex {
             ",
         )?;
 
-        // Idempotent column migrations for existing workflow_runs tables
+        // Idempotent column migrations for existing workflow_templates / workflow_runs tables
+        let _ = conn.execute(
+            "ALTER TABLE workflow_templates ADD COLUMN allow_interactive_control INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
         let _ = conn.execute(
             "ALTER TABLE workflow_runs ADD COLUMN reuse_same_cli_session INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE workflow_runs ADD COLUMN allow_interactive_control INTEGER NOT NULL DEFAULT 1",
             [],
         );
         let _ = conn.execute(
@@ -695,6 +705,34 @@ impl SessionIndex {
         // Remove stale entries whose backing files disappeared
         for (old_path, (old_id, _, _)) in &existing_stats {
             if !discovered_paths.contains(old_path) {
+                // Before deleting an origin session (e.g. an archived Codex fork parent),
+                // migrate pin/archive state to its surviving continuation target so user metadata is kept.
+                let surviving_target: Option<String> = tx
+                    .query_row(
+                        "SELECT c.target_session_id
+                         FROM session_continuations c
+                         INNER JOIN sessions t ON t.id = c.target_session_id
+                         WHERE c.origin_session_id = ?1
+                         LIMIT 1",
+                        [old_id],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                if let Some(ref target_id) = surviving_target {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO session_pins (session_id, pinned_at)
+                         SELECT ?2, pinned_at FROM session_pins WHERE session_id = ?1",
+                        params![old_id, target_id],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO session_archives (session_id, archived_at)
+                         SELECT ?2, archived_at FROM session_archives WHERE session_id = ?1",
+                        params![old_id, target_id],
+                    )?;
+                    if !report.updated_session_ids.contains(target_id) {
+                        report.updated_session_ids.push(target_id.clone());
+                    }
+                }
                 let deleted = tx.execute(
                     "DELETE FROM sessions WHERE id = ?1 AND file_path = ?2",
                     params![old_id, old_path],
@@ -2510,5 +2548,47 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "New Title");
         assert_eq!(list[0].preview, "New Preview");
+    }
+
+    #[test]
+    fn migrates_pin_and_unhides_continuation_when_origin_file_removed() {
+        let tmp = TempDir::new().unwrap();
+        let codex_dir = tmp.path().join("codex/sessions/2026/12/30");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let origin_file = codex_dir.join("rollout-2026-12-30-orig.jsonl");
+        let mut fa = File::create(&origin_file).unwrap();
+        writeln!(fa, r#"{{"timestamp":"2026-12-30T02:00:00Z","type":"session_meta","payload":{{"id":"orig-1","source":"vscode","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fa, r#"{{"timestamp":"2026-12-30T02:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 1"}}}}"#).unwrap();
+
+        let child_file = codex_dir.join("rollout-2026-12-30-child.jsonl");
+        let mut fb = File::create(&child_file).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-30T02:05:00Z","type":"session_meta","payload":{{"id":"child-1","source":"cli","forked_from_id":"orig-1","cwd":"/Users/sy/demo"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-30T02:05:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 1"}}}}"#).unwrap();
+        writeln!(fb, r#"{{"timestamp":"2026-12-30T02:05:02Z","type":"event_msg","payload":{{"type":"user_message","message":"Turn 2"}}}}"#).unwrap();
+
+        let index = SessionIndex::open(&tmp.path().join("index.sqlite")).unwrap();
+        let adapters: Vec<Arc<dyn CliAdapter>> =
+            vec![Arc::new(CodexAdapter::with_root(tmp.path().join("codex")))];
+        index.sync_all(&adapters).unwrap();
+        assert!(index.toggle_pin("codex:orig-1").unwrap());
+
+        // Initially only origin is listed (child is hidden behind continuation link)
+        let before = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].id, "codex:orig-1");
+        assert!(before[0].pinned);
+
+        // Origin file disappears (e.g. archived into archived_sessions/), child stays
+        std::fs::remove_file(&origin_file).unwrap();
+        let report = index.sync_all(&adapters).unwrap();
+        assert_eq!(report.removed_sessions, 1);
+        assert!(report.updated_session_ids.contains(&"codex:child-1".to_string()));
+
+        // Child is now visible as the sole canonical session and inherited the pin
+        let after = index.query_sessions(&SessionQuery::default()).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, "codex:child-1");
+        assert!(after[0].pinned);
     }
 }

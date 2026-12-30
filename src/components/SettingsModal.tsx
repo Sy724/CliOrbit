@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import {
   Bell,
   Brain,
+  Check,
   Languages,
   Monitor,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   Settings2,
@@ -81,6 +83,10 @@ export function SettingsModal({
   const [newTrigger, setNewTrigger] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newContent, setNewContent] = useState("");
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [editTrigger, setEditTrigger] = useState("");
+  const [editTitle, setEditTitle] = useState("");
+  const [editContent, setEditContent] = useState("");
 
   useEffect(() => {
     void api
@@ -110,8 +116,8 @@ export function SettingsModal({
   const handleAddTemplate = () => {
     const trigger = newTrigger.trim().replace(/^\/+/, "").replace(/\s+/g, "-");
     const title = newTitle.trim() || trigger;
-    const content = newContent.trim();
-    if (!trigger || !content) return;
+    const content = newContent.replace(/\r\n/g, "\n");
+    if (!trigger || !content.trim()) return;
 
     const tpl: PromptTemplate = {
       id: `tpl-${Date.now()}`,
@@ -125,7 +131,37 @@ export function SettingsModal({
     setNewContent("");
   };
 
+  const handleStartEditTemplate = (tpl: PromptTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setEditTrigger(tpl.trigger);
+    setEditTitle(tpl.title);
+    setEditContent(tpl.content);
+  };
+
+  const handleCancelEditTemplate = () => {
+    setEditingTemplateId(null);
+  };
+
+  const handleSaveEditTemplate = () => {
+    if (!editingTemplateId) return;
+    const trigger = editTrigger.trim().replace(/^\/+/, "").replace(/\s+/g, "-");
+    const title = editTitle.trim() || trigger;
+    const content = editContent.replace(/\r\n/g, "\n");
+    if (!trigger || !content.trim()) return;
+
+    patch(
+      "promptTemplates",
+      settings.promptTemplates.map((t) =>
+        t.id === editingTemplateId ? { ...t, trigger, title, content } : t
+      )
+    );
+    setEditingTemplateId(null);
+  };
+
   const handleDeleteTemplate = (id: string) => {
+    if (editingTemplateId === id) {
+      setEditingTemplateId(null);
+    }
     patch(
       "promptTemplates",
       settings.promptTemplates.filter((t) => t.id !== id)
@@ -506,33 +542,110 @@ export function SettingsModal({
             </h3>
 
             <div className="space-y-1.5">
-              {settings.promptTemplates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-micro font-semibold text-indigo-300">
-                        /{tpl.trigger}
-                      </span>
-                      <span className="font-medium text-zinc-200">
-                        {tpl.title}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-caption text-zinc-500">
-                      {tpl.content}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => handleDeleteTemplate(tpl.id)}
-                    title={t("common.remove")}
-                    className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+              {settings.promptTemplates.map((tpl) =>
+                editingTemplateId === tpl.id ? (
+                  <div
+                    key={tpl.id}
+                    className="space-y-2 rounded-xl border border-indigo-500/40 bg-zinc-950/60 p-3"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={editTrigger}
+                        onChange={(e) => setEditTrigger(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") handleCancelEditTemplate();
+                        }}
+                        placeholder={t("settings.templatesTriggerPlaceholder")}
+                        className="h-8 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                      />
+                      <input
+                        type="text"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") handleCancelEditTemplate();
+                        }}
+                        placeholder={t("settings.templatesTitlePlaceholder")}
+                        className="h-8 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                      />
+                    </div>
+                    <textarea
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          handleCancelEditTemplate();
+                        } else if (
+                          e.key === "Enter" &&
+                          (e.metaKey || e.ctrlKey)
+                        ) {
+                          e.preventDefault();
+                          handleSaveEditTemplate();
+                        }
+                      }}
+                      rows={4}
+                      placeholder={t("settings.templatesContentPlaceholder")}
+                      className="w-full resize-y rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCancelEditTemplate}
+                        className="rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveEditTemplate}
+                        disabled={!editTrigger.trim() || !editContent.trim()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {t("settings.templatesSave")}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    key={tpl.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-micro font-semibold text-indigo-300">
+                          /{tpl.trigger}
+                        </span>
+                        <span className="font-medium text-zinc-200">
+                          {tpl.title}
+                        </span>
+                      </div>
+                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-caption text-zinc-500">
+                        {tpl.content}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditTemplate(tpl)}
+                        title={t("settings.templatesEdit")}
+                        className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTemplate(tpl.id)}
+                        title={t("common.remove")}
+                        className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
             </div>
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2">
@@ -555,9 +668,9 @@ export function SettingsModal({
               <textarea
                 value={newContent}
                 onChange={(e) => setNewContent(e.target.value)}
-                rows={2}
+                rows={4}
                 placeholder={t("settings.templatesContentPlaceholder")}
-                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
+                className="w-full resize-y rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 outline-none focus:border-indigo-500/60"
               />
               <button
                 type="button"

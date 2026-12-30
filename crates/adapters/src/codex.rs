@@ -898,6 +898,39 @@ pub fn lookup_codex_rollout_path_in(codex_root: &Path, native_id: &str) -> Optio
     }
 }
 
+/// Returns true if the Codex thread exists in `~/.codex/state_5.sqlite` with
+/// `archived = 0` and `source != 'exec'` (i.e. active and visible in Codex clients).
+pub fn is_codex_thread_active_and_visible(native_id: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    is_codex_thread_active_and_visible_in(&home.join(".codex"), native_id)
+}
+
+pub fn is_codex_thread_active_and_visible_in(codex_root: &Path, native_id: &str) -> bool {
+    let id = native_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let db_path = codex_root.join("state_5.sqlite");
+    if !db_path.is_file() {
+        return false;
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1 AND archived = 0 AND source != 'exec')",
+        [id],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
 /// Archive a superseded Codex parent thread in `~/.codex/state_5.sqlite` after a fork
 /// has succeeded and the child thread is active and visible (`archived = 0` and `source != 'exec'`),
 /// so the Codex client shows only the unified child thread containing all turns.
@@ -918,6 +951,9 @@ pub fn supersede_codex_fork_parent_in(
     if parent_id.is_empty() || child_id.is_empty() || parent_id == child_id {
         return false;
     }
+    if !is_codex_thread_active_and_visible_in(codex_root, child_id) {
+        return false;
+    }
     let db_path = codex_root.join("state_5.sqlite");
     if !db_path.is_file() {
         return false;
@@ -926,18 +962,6 @@ pub fn supersede_codex_fork_parent_in(
         return false;
     };
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-
-    let child_active_visible: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1 AND archived = 0 AND source != 'exec')",
-            [child_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0)
-        != 0;
-    if !child_active_visible {
-        return false;
-    }
 
     let now_secs = chrono::Utc::now().timestamp();
     let updated = conn
@@ -1233,5 +1257,32 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Rewritten codex question"));
         assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "New codex reply"));
+    }
+
+    #[test]
+    fn checks_codex_thread_active_and_visible_in_db() {
+        let tmp = TempDir::new().unwrap();
+        assert!(!is_codex_thread_active_and_visible_in(tmp.path(), "any"));
+
+        let db_path = tmp.path().join("state_5.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, source, archived) VALUES ('t-exec', 'exec', 0), ('t-arch', 'cli', 1), ('t-cli', 'cli', 0), ('t-vs', 'vscode', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert!(!is_codex_thread_active_and_visible_in(tmp.path(), ""));
+        assert!(!is_codex_thread_active_and_visible_in(tmp.path(), "missing"));
+        assert!(!is_codex_thread_active_and_visible_in(tmp.path(), "t-exec"));
+        assert!(!is_codex_thread_active_and_visible_in(tmp.path(), "t-arch"));
+        assert!(is_codex_thread_active_and_visible_in(tmp.path(), "t-cli"));
+        assert!(is_codex_thread_active_and_visible_in(tmp.path(), "t-vs"));
     }
 }

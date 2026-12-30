@@ -94,6 +94,8 @@ pub struct WorkflowTemplate {
     pub description: String,
     #[serde(default)]
     pub builtin: bool,
+    #[serde(default = "default_true")]
+    pub allow_interactive_control: bool,
     pub stages: Vec<WorkflowStage>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -291,6 +293,8 @@ pub struct WorkflowRun {
     pub reject_loops: HashMap<String, u32>,
     #[serde(default = "default_true")]
     pub reuse_same_cli_session: bool,
+    #[serde(default = "default_true")]
+    pub allow_interactive_control: bool,
     #[serde(default)]
     pub cost_tier: WorkflowCostTier,
     #[serde(default)]
@@ -369,6 +373,8 @@ pub enum HumanAction {
     Retry {
         #[serde(default)]
         note: Option<String>,
+        #[serde(default, rename = "executionModeOverride")]
+        execution_mode_override: Option<ExecutionMode>,
     },
     Abort {
         #[serde(default)]

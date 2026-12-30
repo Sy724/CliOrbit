@@ -110,6 +110,9 @@ export function WorkflowEditorModal({
     template?.name ?? (locale === "en" ? "Custom Workflow" : "自定义工作流")
   );
   const [description, setDescription] = useState(template?.description ?? "");
+  const [allowInteractive, setAllowInteractive] = useState<boolean>(
+    template?.allowInteractiveControl ?? true
+  );
   const [stages, setStages] = useState<WorkflowStage[]>(() =>
     template?.stages?.length
       ? template.stages.map((s) => ({ ...s, context: { ...s.context } }))
@@ -212,6 +215,7 @@ export function WorkflowEditorModal({
       name: asCustomCopy ? `${cleanedName} (Copy)` : cleanedName,
       description: description.trim(),
       builtin: isNew || asCustomCopy ? false : Boolean(template?.builtin),
+      allowInteractiveControl: allowInteractive,
       stages,
       createdAt: isNew || asCustomCopy ? now : template?.createdAt ?? now,
       updatedAt: now,
@@ -231,7 +235,12 @@ export function WorkflowEditorModal({
 
   const handleExport = async () => {
     const payload = JSON.stringify(
-      { name: name.trim(), description: description.trim(), stages },
+      {
+        name: name.trim(),
+        description: description.trim(),
+        allowInteractiveControl: allowInteractive,
+        stages,
+      },
       null,
       2
     );
@@ -312,6 +321,21 @@ export function WorkflowEditorModal({
               className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 outline-none focus:border-indigo-500/60"
             />
           </div>
+          <label
+            title={t("wf.allowInteractiveHint")}
+            className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300 sm:col-span-2"
+          >
+            <input
+              type="checkbox"
+              className="accent-indigo-500"
+              checked={allowInteractive}
+              onChange={(e) => setAllowInteractive(e.target.checked)}
+            />
+            <span className="font-medium">{t("wf.allowInteractive")}</span>
+            <span className="text-micro text-zinc-500">
+              {t("wf.allowInteractiveHint")}
+            </span>
+          </label>
         </div>
 
         {/* Two-column body */}

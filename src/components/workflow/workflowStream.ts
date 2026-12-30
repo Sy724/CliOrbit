@@ -86,6 +86,7 @@ export function applyWorkflowStreamEvent(
         error: null,
         resolvedSessionId: sr?.sessionId ?? null,
         baseMessageCount: null,
+        pendingInteraction: null,
       };
     })();
 
@@ -182,6 +183,7 @@ export function applyWorkflowStreamEvent(
     case "status":
       next = {
         ...next,
+        phase: ev.stage === "waiting_input" ? "waiting_input" : next.phase,
         statusMessage: ev.message,
         runtimeLogs: [
           ...next.runtimeLogs.slice(-80),
@@ -193,6 +195,43 @@ export function applyWorkflowStreamEvent(
             detail: ev.message,
           },
         ],
+      };
+      break;
+    case "interaction_required":
+      next = {
+        ...next,
+        phase: "waiting_input",
+        pendingInteraction: ev.interaction,
+        statusMessage:
+          ev.interaction.kind === "ask_user_question"
+            ? ev.interaction.questions[0]?.question || ev.interaction.toolName
+            : ev.interaction.toolName,
+        runtimeLogs: [
+          ...next.runtimeLogs.slice(-80),
+          {
+            id: `int-${ev.interaction.requestId}-${next.runtimeLogs.length}`,
+            ts: now,
+            kind: "status",
+            label:
+              ev.interaction.kind === "ask_user_question"
+                ? "AskUserQuestion"
+                : ev.interaction.toolName,
+            detail:
+              ev.interaction.kind === "ask_user_question"
+                ? ev.interaction.questions[0]?.question || ""
+                : ev.interaction.decisionReason || "",
+          },
+        ],
+      };
+      break;
+    case "interaction_resolved":
+      next = {
+        ...next,
+        phase: next.phase === "waiting_input" ? "thinking" : next.phase,
+        pendingInteraction:
+          next.pendingInteraction?.requestId === ev.requestId
+            ? null
+            : next.pendingInteraction,
       };
       break;
     case "stderr_line":
@@ -209,6 +248,7 @@ export function applyWorkflowStreamEvent(
         error: ev.error,
         finishedAt: now,
         resolvedSessionId: ev.sessionId ?? next.resolvedSessionId,
+        pendingInteraction: null,
       };
       break;
   }

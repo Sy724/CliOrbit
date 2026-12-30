@@ -27,7 +27,7 @@ impl SessionIndex {
     pub fn list_workflow_templates(&self) -> Result<Vec<WorkflowTemplate>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, name, description, builtin, stages_json, created_at, updated_at
+            "SELECT id, name, description, builtin, stages_json, created_at, updated_at, allow_interactive_control
              FROM workflow_templates
              ORDER BY builtin DESC, updated_at DESC, name ASC",
         )?;
@@ -40,6 +40,7 @@ impl SessionIndex {
                 name: row.get(1)?,
                 description: row.get(2)?,
                 builtin: row.get::<_, i64>(3)? != 0,
+                allow_interactive_control: row.get::<_, i64>(7)? != 0,
                 stages,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
@@ -66,13 +67,14 @@ impl SessionIndex {
         saved.updated_at = now_ms;
 
         conn.execute(
-            "INSERT INTO workflow_templates (id, name, description, builtin, stages_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO workflow_templates (id, name, description, builtin, stages_json, created_at, updated_at, allow_interactive_control)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                description = excluded.description,
                stages_json = excluded.stages_json,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at,
+               allow_interactive_control = excluded.allow_interactive_control",
             params![
                 saved.id,
                 saved.name,
@@ -81,6 +83,7 @@ impl SessionIndex {
                 stages_json,
                 saved.created_at,
                 saved.updated_at,
+                if saved.allow_interactive_control { 1 } else { 0 },
             ],
         )?;
         Ok(saved)
@@ -111,15 +114,24 @@ impl SessionIndex {
             for tpl in builtin_templates() {
                 let stages_json = serde_json::to_string(&tpl.stages)?;
                 conn.execute(
-                    "INSERT INTO workflow_templates (id, name, description, builtin, stages_json, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)
+                    "INSERT INTO workflow_templates (id, name, description, builtin, stages_json, created_at, updated_at, allow_interactive_control)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
                        name = excluded.name,
                        description = excluded.description,
                        builtin = 1,
                        stages_json = excluded.stages_json,
-                       updated_at = excluded.updated_at",
-                    params![tpl.id, tpl.name, tpl.description, stages_json, tpl.created_at, now_ms],
+                       updated_at = excluded.updated_at,
+                       allow_interactive_control = excluded.allow_interactive_control",
+                    params![
+                        tpl.id,
+                        tpl.name,
+                        tpl.description,
+                        stages_json,
+                        tpl.created_at,
+                        now_ms,
+                        if tpl.allow_interactive_control { 1 } else { 0 },
+                    ],
                 )?;
             }
         }
@@ -129,7 +141,7 @@ impl SessionIndex {
     pub fn get_workflow_template(&self, id: &str) -> Result<Option<WorkflowTemplate>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, name, description, builtin, stages_json, created_at, updated_at
+            "SELECT id, name, description, builtin, stages_json, created_at, updated_at, allow_interactive_control
              FROM workflow_templates WHERE id = ?1",
         )?;
         stmt.query_row(params![id], |row| {
@@ -141,6 +153,7 @@ impl SessionIndex {
                 name: row.get(1)?,
                 description: row.get(2)?,
                 builtin: row.get::<_, i64>(3)? != 0,
+                allow_interactive_control: row.get::<_, i64>(7)? != 0,
                 stages,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
@@ -161,8 +174,8 @@ impl SessionIndex {
                 status, current_stage_index, pause_reason, pending_feedback,
                 stage_sessions_json, reject_loops_json, reuse_same_cli_session, cost_tier, max_budget_usd,
                 origin_workspace_path, worktree_path, worktree_branch, worktree_base_branch, worktree_cleaned,
-                base_commit_sha, error, created_at, updated_at, finished_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                base_commit_sha, error, created_at, updated_at, finished_at, allow_interactive_control
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 run.id,
                 run.template_id,
@@ -189,6 +202,7 @@ impl SessionIndex {
                 run.created_at,
                 run.updated_at,
                 run.finished_at,
+                if run.allow_interactive_control { 1 } else { 0 },
             ],
         )?;
         Ok(())
@@ -222,7 +236,8 @@ impl SessionIndex {
                 base_commit_sha = ?20,
                 error = ?21,
                 updated_at = ?22,
-                finished_at = ?23
+                finished_at = ?23,
+                allow_interactive_control = ?24
              WHERE id = ?1",
             params![
                 run.id,
@@ -248,6 +263,7 @@ impl SessionIndex {
                 run.error,
                 run.updated_at,
                 run.finished_at,
+                if run.allow_interactive_control { 1 } else { 0 },
             ],
         )?;
         Ok(())
@@ -305,7 +321,7 @@ impl SessionIndex {
                     status, current_stage_index, pause_reason, pending_feedback,
                     stage_sessions_json, reject_loops_json, reuse_same_cli_session, cost_tier, max_budget_usd,
                     origin_workspace_path, worktree_path, worktree_branch, worktree_base_branch, worktree_cleaned,
-                    base_commit_sha, error, created_at, updated_at, finished_at
+                    base_commit_sha, error, created_at, updated_at, finished_at, allow_interactive_control
              FROM workflow_runs WHERE id = ?1",
             params![run_id],
             |row| {
@@ -334,6 +350,7 @@ impl SessionIndex {
                     stage_sessions,
                     reject_loops,
                     reuse_same_cli_session: row.get::<_, i64>(12)? != 0,
+                    allow_interactive_control: row.get::<_, i64>(25)? != 0,
                     cost_tier: WorkflowCostTier::from_db(&tier_s),
                     max_budget_usd: row.get(14)?,
                     origin_workspace_path: row.get(15)?,
@@ -587,6 +604,7 @@ mod tests {
                 stage_sessions: HashMap::new(),
                 reject_loops: HashMap::new(),
                 reuse_same_cli_session: true,
+                allow_interactive_control: true,
                 cost_tier: WorkflowCostTier::Standard,
                 max_budget_usd: Some(0.5),
                 origin_workspace_path: None,

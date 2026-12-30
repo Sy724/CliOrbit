@@ -47,6 +47,7 @@ export interface AppSettings {
   notifyOnComplete: boolean;
   closeToTray: boolean;
   promptTemplates: PromptTemplate[];
+  seededBuiltinTemplateIds: string[];
   customProjects: CustomProject[];
   sidebarCollapsed: boolean;
   sessionListCollapsed: boolean;
@@ -208,6 +209,24 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
     content:
       "请评估当前实现的可维护性与性能，提出低风险的渐进式重构方案，保持现有对外行为不变。",
   },
+  {
+    id: "tpl-explore",
+    trigger: "explore",
+    title: "第一性原理极限探索",
+    content:
+      "我希望在不增加资源、不牺牲任何功能、正确性、稳定性和可维护性的前提下，把这个系统的 {{--}} 能力提升100倍。\n\n请从第一性原理出发，重新审视整个系统。允许质疑所有现有的架构、技术选型和实现方式，甚至可以思考某些工作本身是否还有存在的必要。\n\n基于真实的代码和运行数据，寻找这个系统真正的性能极限。\n\n先充分探索，给我一份有证据、有收益评估、有验证方法的方案，暂时不要修改代码。",
+  },
+];
+
+const LEGACY_EXPLORE_CONTENT =
+  "我希望在不增加资源、不牺牲任何功能、正确性、稳定性和可维护性的前提下，把这个系统的 {{--}} 能力提升100倍。请从第一性原理出发，重新审视整个系统。允许质疑所有现有的架构、技术选型和实现方式，甚至可以思考某些工作本身是否还有存在的必要。基于真实的代码和运行数据，寻找这个系统真正的性能极限。先充分探索，给我一份有证据、有收益评估、有验证方法的方案，暂时不要修改代码。";
+
+const LEGACY_SEEDED_TEMPLATE_IDS = [
+  "tpl-review",
+  "tpl-commit",
+  "tpl-explain",
+  "tpl-bugfix",
+  "tpl-refactor",
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -225,6 +244,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notifyOnComplete: true,
   closeToTray: true,
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
+  seededBuiltinTemplateIds: DEFAULT_PROMPT_TEMPLATES.map((t) => t.id),
   customProjects: [],
   sidebarCollapsed: false,
   sessionListCollapsed: false,
@@ -248,6 +268,53 @@ export function loadSettings(): AppSettings {
       parsed.fontSize === "xl"
         ? parsed.fontSize
         : DEFAULT_SETTINGS.fontSize;
+    const hasSavedTemplates = Array.isArray(parsed.promptTemplates);
+    const seededSet = new Set<string>(
+      Array.isArray(parsed.seededBuiltinTemplateIds)
+        ? parsed.seededBuiltinTemplateIds.filter(
+            (x: unknown): x is string => typeof x === "string"
+          )
+        : hasSavedTemplates
+        ? LEGACY_SEEDED_TEMPLATE_IDS
+        : []
+    );
+    const mergedTemplates: PromptTemplate[] = hasSavedTemplates
+      ? [...parsed.promptTemplates]
+      : [...DEFAULT_PROMPT_TEMPLATES];
+    if (hasSavedTemplates) {
+      const exploreTpl = DEFAULT_PROMPT_TEMPLATES.find(
+        (t) => t.id === "tpl-explore"
+      );
+      if (exploreTpl) {
+        const idx = mergedTemplates.findIndex(
+          (t) => t.id === "tpl-explore" && t.content === LEGACY_EXPLORE_CONTENT
+        );
+        if (idx !== -1) {
+          mergedTemplates[idx] = {
+            ...mergedTemplates[idx],
+            content: exploreTpl.content,
+          };
+        }
+      }
+      for (const tpl of DEFAULT_PROMPT_TEMPLATES) {
+        if (!seededSet.has(tpl.id)) {
+          seededSet.add(tpl.id);
+          const exists = mergedTemplates.some(
+            (t) =>
+              t.id === tpl.id ||
+              t.trigger.toLowerCase() === tpl.trigger.toLowerCase()
+          );
+          if (!exists) {
+            mergedTemplates.push(tpl);
+          }
+        }
+      }
+    } else {
+      for (const tpl of DEFAULT_PROMPT_TEMPLATES) {
+        seededSet.add(tpl.id);
+      }
+    }
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
@@ -272,9 +339,8 @@ export function loadSettings(): AppSettings {
         parsed.treeFontSize <= 18
           ? parsed.treeFontSize
           : DEFAULT_SETTINGS.treeFontSize,
-      promptTemplates: Array.isArray(parsed.promptTemplates)
-        ? parsed.promptTemplates
-        : DEFAULT_PROMPT_TEMPLATES,
+      promptTemplates: mergedTemplates,
+      seededBuiltinTemplateIds: Array.from(seededSet),
       customProjects: Array.isArray(parsed.customProjects)
         ? parsed.customProjects
         : [],

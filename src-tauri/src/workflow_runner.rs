@@ -1,14 +1,19 @@
 use crate::git;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use session_hub_adapters::promote_codex_exec_thread_to_interactive;
+use session_hub_adapters::{
+    is_codex_thread_active_and_visible, promote_codex_exec_thread_to_interactive,
+    supersede_codex_fork_parent,
+};
 use session_hub_core::{
     resolve_login_path, CliAdapter, CliSource, ExecutionMode, ReasoningEffort,
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
-    build_attachments_from_paths, codex_thread_has_active_writer, extract_attached_file_paths,
-    ChatManager, ChatRequest, ChatStreamEvent,
+    archive_codex_thread_via_cli, build_attachments_from_paths, can_use_codex_remote_resume,
+    check_workspace_trust, codex_app_server_remote_addr, codex_thread_has_active_writer,
+    detect_permission_issue, extract_attached_file_paths, grant_workspace_trust, ChatManager,
+    ChatRequest, ChatStreamEvent, PermissionIssueKind,
 };
 use session_hub_workflow::{
     build_ai_architect_prompt, decide_next_transition, inspect_workspace_profile,
@@ -190,6 +195,7 @@ impl WorkflowManager {
         goal: String,
         stages_override: Option<Vec<WorkflowStage>>,
         reuse_same_cli_session: bool,
+        allow_interactive_control: Option<bool>,
         cost_tier: WorkflowCostTier,
         max_budget_usd: Option<f64>,
         use_worktree: bool,
@@ -223,6 +229,22 @@ impl WorkflowManager {
             if created.worktree_root != created.effective_workspace {
                 let _ = index.upsert_workspace_alias(&created.worktree_root, &ws, Some(&run_id));
             }
+            // Inherit workspace trust from the already-trusted origin repo into the temporary worktree
+            let mut seen_trust_sources = Vec::new();
+            for st in &stages {
+                if st.kind == StageKind::Agent
+                    && matches!(st.source, CliSource::Claude | CliSource::Codex)
+                    && !seen_trust_sources.contains(&st.source)
+                {
+                    seen_trust_sources.push(st.source);
+                    if check_workspace_trust(st.source, &ws).trusted {
+                        let _ = grant_workspace_trust(st.source, &created.effective_workspace);
+                        if created.worktree_root != created.effective_workspace {
+                            let _ = grant_workspace_trust(st.source, &created.worktree_root);
+                        }
+                    }
+                }
+            }
             (
                 created.effective_workspace,
                 Some(ws.clone()),
@@ -235,6 +257,9 @@ impl WorkflowManager {
         };
 
         let base_commit_sha = git::current_head_sha(&effective_ws);
+
+        let effective_allow_interactive =
+            allow_interactive_control.unwrap_or(tpl.allow_interactive_control);
 
         let run = WorkflowRun {
             id: run_id.clone(),
@@ -250,6 +275,7 @@ impl WorkflowManager {
             stage_sessions: HashMap::new(),
             reject_loops: HashMap::new(),
             reuse_same_cli_session,
+            allow_interactive_control: effective_allow_interactive,
             cost_tier,
             max_budget_usd: max_budget_usd.filter(|v| *v > 0.0),
             origin_workspace_path: origin_ws,
@@ -459,8 +485,13 @@ impl WorkflowManager {
                 run.finished_at = None;
                 run.updated_at = now;
             }
-            HumanAction::Retry { note } => {
+            HumanAction::Retry {
+                note,
+                execution_mode_override,
+            } => {
                 let was_timeout_paused = run.pause_reason.as_deref() == Some("stage_timeout");
+                let was_trust_paused =
+                    run.pause_reason.as_deref() == Some("workspace_trust_required");
                 if was_budget_paused {
                     run.max_budget_usd = None;
                 }
@@ -469,6 +500,25 @@ impl WorkflowManager {
                     if let Some(st) = run.stages.get_mut(stage_idx) {
                         if st.kind == StageKind::Agent && st.timeout_seconds > 0 {
                             st.timeout_seconds = st.timeout_seconds.saturating_add(600);
+                        }
+                    }
+                }
+                if let Some(mode) = execution_mode_override {
+                    if let Some(st) = run.stages.get_mut(stage_idx) {
+                        if st.kind == StageKind::Agent {
+                            st.execution_mode = mode;
+                        }
+                    }
+                }
+                if was_trust_paused {
+                    if let (Some(ref orig), Some(st)) =
+                        (&run.origin_workspace_path, run.stages.get(stage_idx))
+                    {
+                        if st.kind == StageKind::Agent
+                            && matches!(st.source, CliSource::Claude | CliSource::Codex)
+                            && check_workspace_trust(st.source, orig).trusted
+                        {
+                            let _ = grant_workspace_trust(st.source, &run.workspace_path);
                         }
                     }
                 }
@@ -740,9 +790,11 @@ pub async fn ai_generate_workflow_plan(
         execution_mode: ExecutionMode::Plan,
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
+        codex_remote_addr: None,
         max_turns: Some(1),
         rewrite_from_message_index: None,
         attachments: Vec::new(),
+        interactive_control: false,
         prompt,
     };
 
@@ -918,9 +970,11 @@ pub async fn ai_generate_commit_message(
         execution_mode: ExecutionMode::Plan,
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
+        codex_remote_addr: None,
         max_turns: Some(1),
         rewrite_from_message_index: None,
         attachments: Vec::new(),
+        interactive_control: false,
         prompt,
     };
 
@@ -1234,6 +1288,7 @@ async fn execute_workflow_loop(
 
         let mut command_failed_output: Option<String> = None;
         let mut stage_error: Option<String> = None;
+        let mut stage_stderr_lines: Vec<String> = Vec::new();
         let mut stage_timed_out = false;
         let mut cancelled = false;
 
@@ -1243,14 +1298,6 @@ async fn execute_workflow_loop(
                 if let Ok(mut g) = active_chat_run_id.lock() {
                     *g = Some(chat_run_id.clone());
                 }
-
-                let fork_session = if stage.source == CliSource::Codex {
-                    existing_nid
-                        .as_deref()
-                        .is_some_and(codex_thread_has_active_writer)
-                } else {
-                    false
-                };
 
                 let max_turns = if stage.role == StageRole::Reviewer
                     && stage.execution_mode == ExecutionMode::Plan
@@ -1282,7 +1329,7 @@ async fn execute_workflow_loop(
                 }
                 let attachments = build_attachments_from_paths(&att_paths);
 
-                let req = ChatRequest {
+                let mut req = ChatRequest {
                     run_id: chat_run_id.clone(),
                     source: stage.source,
                     native_session_id: existing_nid.clone(),
@@ -1290,11 +1337,44 @@ async fn execute_workflow_loop(
                     model: stage.model.clone(),
                     execution_mode: stage.execution_mode,
                     reasoning_effort: stage.reasoning_effort,
-                    fork_session,
+                    fork_session: false,
+                    codex_remote_addr: None,
                     max_turns,
                     rewrite_from_message_index: None,
                     attachments,
+                    interactive_control: run.allow_interactive_control,
                     prompt: rendered_prompt,
+                };
+
+                if stage.source == CliSource::Codex
+                    && existing_nid
+                        .as_deref()
+                        .is_some_and(codex_thread_has_active_writer)
+                {
+                    if req.interactive_control {
+                        req.codex_remote_addr = None;
+                        req.fork_session = true;
+                    } else {
+                        let remote = codex_app_server_remote_addr();
+                        if remote.is_some() && can_use_codex_remote_resume(&req) {
+                            req.codex_remote_addr = remote;
+                        } else {
+                            req.fork_session = true;
+                        }
+                    }
+                }
+                let codex_fork_parent_nid: Option<String> =
+                    if stage.source == CliSource::Codex && req.fork_session {
+                        req.native_session_id.clone()
+                    } else {
+                        None
+                    };
+                let codex_remote_for_archive = if stage.source == CliSource::Codex {
+                    req.codex_remote_addr
+                        .clone()
+                        .or_else(codex_app_server_remote_addr)
+                } else {
+                    None
                 };
 
                 let text_buf = Arc::new(Mutex::new(String::new()));
@@ -1302,6 +1382,7 @@ async fn execute_workflow_loop(
                 let resolved_sid = Arc::new(Mutex::new(sr.session_id.clone()));
                 let exit_code_ref = Arc::new(Mutex::new(0i32));
                 let err_ref = Arc::new(Mutex::new(None::<String>));
+                let stderr_buf = Arc::new(Mutex::new(Vec::<String>::new()));
                 let succeeded_flag = Arc::new(AtomicBool::new(false));
 
                 let app_emit = app.clone();
@@ -1313,6 +1394,7 @@ async fn execute_workflow_loop(
                 let sid_cb = resolved_sid.clone();
                 let exit_cb = exit_code_ref.clone();
                 let err_cb = err_ref.clone();
+                let stderr_cb = stderr_buf.clone();
                 let ok_cb = succeeded_flag.clone();
 
                 let idle_timeout_secs = stage.idle_timeout_seconds.unwrap_or(300).max(30);
@@ -1324,10 +1406,36 @@ async fn execute_workflow_loop(
                 let started_ms = chrono::Utc::now().timestamp_millis();
                 let last_activity_ms = Arc::new(AtomicI64::new(started_ms));
                 let activity_cb = last_activity_ms.clone();
+                let awaiting_interaction = Arc::new(AtomicBool::new(false));
+                let awaiting_cb = awaiting_interaction.clone();
+                let app_notif = app.clone();
+                let tpl_name_notif = run.template_name.clone();
+                let stage_name_notif = stage.name.clone();
 
                 let run_fut = chat_manager.run_turn(req, move |ev| {
                     activity_cb.store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
                     match &ev {
+                        ChatStreamEvent::InteractionRequired { interaction, .. } => {
+                            awaiting_cb.store(true, Ordering::Relaxed);
+                            let body = if interaction.kind == "ask_user_question" {
+                                format!("阶段「{stage_name_notif}」有待回答的问题，请点击处理")
+                            } else {
+                                format!(
+                                    "阶段「{stage_name_notif}」请求使用工具 {}",
+                                    interaction.tool_name
+                                )
+                            };
+                            send_workflow_notification(
+                                &app_notif,
+                                format!("工作流等待交互确认 · {tpl_name_notif}"),
+                                body,
+                            );
+                        }
+                        ChatStreamEvent::InteractionResolved { .. } => {
+                            awaiting_cb.store(false, Ordering::Relaxed);
+                            activity_cb
+                                .store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
+                        }
                         ChatStreamEvent::SessionResolved {
                             native_session_id,
                             session_id,
@@ -1350,6 +1458,13 @@ async fn execute_workflow_loop(
                                 *g = text.clone();
                             }
                         }
+                        ChatStreamEvent::StderrLine { line, .. } => {
+                            if let Ok(mut g) = stderr_cb.lock() {
+                                if g.len() < 40 {
+                                    g.push(line.clone());
+                                }
+                            }
+                        }
                         ChatStreamEvent::Completed {
                             exit_code,
                             native_session_id,
@@ -1357,6 +1472,7 @@ async fn execute_workflow_loop(
                             error,
                             ..
                         } => {
+                            awaiting_cb.store(false, Ordering::Relaxed);
                             if let Ok(mut g) = exit_cb.lock() {
                                 *g = *exit_code;
                             }
@@ -1398,6 +1514,7 @@ async fn execute_workflow_loop(
 
                 let mut watchdog = tokio::time::interval(Duration::from_secs(1));
                 watchdog.tick().await;
+                let mut paused_interaction_ms: i64 = 0;
                 let wait_outcome = {
                     tokio::pin!(run_fut);
                     loop {
@@ -1407,12 +1524,20 @@ async fn execute_workflow_loop(
                             }
                             _ = watchdog.tick() => {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
+                                if awaiting_interaction.load(Ordering::Relaxed) {
+                                    paused_interaction_ms = paused_interaction_ms.saturating_add(1000);
+                                    last_activity_ms.store(now_ms, Ordering::Relaxed);
+                                    continue;
+                                }
                                 let last_ms = last_activity_ms.load(Ordering::Relaxed);
                                 if now_ms.saturating_sub(last_ms) >= (idle_timeout_secs as i64) * 1000 {
                                     break AgentWaitOutcome::IdleTimeout;
                                 }
                                 if let Some(cap) = hard_cap_secs {
-                                    if now_ms.saturating_sub(started_ms) >= (cap as i64) * 1000 {
+                                    let active_elapsed_ms = now_ms
+                                        .saturating_sub(started_ms)
+                                        .saturating_sub(paused_interaction_ms);
+                                    if active_elapsed_ms >= (cap as i64) * 1000 {
                                         break AgentWaitOutcome::HardCapTimeout;
                                     }
                                 }
@@ -1428,6 +1553,7 @@ async fn execute_workflow_loop(
                 sr.output_text = text_buf.lock().map(|g| g.clone()).unwrap_or_default();
                 sr.native_session_id = resolved_nid.lock().ok().and_then(|g| g.clone());
                 sr.session_id = resolved_sid.lock().ok().and_then(|g| g.clone());
+                stage_stderr_lines = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
 
                 if *cancel_rx.borrow() != StopSignal::None {
                     cancelled = true;
@@ -1484,10 +1610,32 @@ async fn execute_workflow_loop(
                             && succeeded_flag.load(Ordering::Relaxed)
                         {
                             let nid_owned = nid.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
+                            let child_visible = tokio::task::spawn_blocking(move || {
                                 let _ = promote_codex_exec_thread_to_interactive(&nid_owned);
+                                is_codex_thread_active_and_visible(&nid_owned)
                             })
-                            .await;
+                            .await
+                            .unwrap_or(false);
+                            if child_visible {
+                                if let Some(parent_nid) = codex_fork_parent_nid {
+                                    if parent_nid != *nid {
+                                        let _ = archive_codex_thread_via_cli(
+                                            &parent_nid,
+                                            codex_remote_for_archive.as_deref(),
+                                        )
+                                        .await;
+                                        let parent_for_db = parent_nid.clone();
+                                        let child_for_db = nid.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            supersede_codex_fork_parent(
+                                                &parent_for_db,
+                                                &child_for_db,
+                                            );
+                                        })
+                                        .await;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1577,24 +1725,38 @@ async fn execute_workflow_loop(
             sr.error = Some(err_msg.clone());
             let _ = index.upsert_workflow_stage_run(&sr);
 
-            run.status = WorkflowRunStatus::WaitingHuman;
-            run.pause_reason = Some(
-                if stage_timed_out {
-                    "stage_timeout"
-                } else {
-                    "stage_execution_error"
+            let perm_issue = if stage.kind == StageKind::Agent && !stage_timed_out {
+                detect_permission_issue(stage.source, Some(&err_msg), &stage_stderr_lines)
+            } else {
+                None
+            };
+            let pause_reason = if stage_timed_out {
+                "stage_timeout"
+            } else {
+                match perm_issue {
+                    Some(PermissionIssueKind::WorkspaceTrustRequired) => {
+                        "workspace_trust_required"
+                    }
+                    Some(PermissionIssueKind::ApprovalRequired) => "permission_required",
+                    None => "stage_execution_error",
                 }
-                .to_string(),
-            );
+            };
+            run.status = WorkflowRunStatus::WaitingHuman;
+            run.pause_reason = Some(pause_reason.to_string());
             run.error = Some(err_msg.clone());
             run.updated_at = end_ms;
             let _ = index.update_workflow_run(&run);
             emit_run_updated(&app, &index, &run.id);
-            send_workflow_notification(
-                &app,
-                format!("工作流暂停（执行出错）· {}", run.template_name),
-                err_msg,
-            );
+            let notif_title = match pause_reason {
+                "workspace_trust_required" => {
+                    format!("工作流等待权限确认（未信任工作区）· {}", run.template_name)
+                }
+                "permission_required" => {
+                    format!("工作流等待权限确认 · {}", run.template_name)
+                }
+                _ => format!("工作流暂停（执行出错）· {}", run.template_name),
+            };
+            send_workflow_notification(&app, notif_title, err_msg);
             break;
         }
 
@@ -1621,9 +1783,11 @@ async fn execute_workflow_loop(
                     execution_mode: ExecutionMode::Plan,
                     reasoning_effort: ReasoningEffort::Low,
                     fork_session: false,
+                    codex_remote_addr: None,
                     max_turns: Some(1),
                     rewrite_from_message_index: None,
                     attachments: Vec::new(),
+                    interactive_control: false,
                     prompt: "你的上一条审查回复缺少标准结论块。请不要调用工具或复述正文，仅输出如下 JSON 结论块：\n<<<WORKFLOW_VERDICT\n{\"decision\":\"PASS\"|\"REJECT\",\"summary\":\"一句话结论\",\"issues\":[]}\nWORKFLOW_VERDICT>>>".to_string(),
                 };
                 let repair_buf = Arc::new(Mutex::new(String::new()));
@@ -2123,6 +2287,7 @@ mod tests {
             stage_sessions: HashMap::new(),
             reject_loops: HashMap::new(),
             reuse_same_cli_session: true,
+            allow_interactive_control: true,
             cost_tier: WorkflowCostTier::Standard,
             max_budget_usd: None,
             origin_workspace_path: None,

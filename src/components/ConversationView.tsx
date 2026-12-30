@@ -47,6 +47,7 @@ import { isImeComposingKeyEvent } from "../utils/ime";
 import { Tooltip } from "./Tooltip";
 import type {
   ActiveChatTurn,
+  ChatInteractionResponse,
   CliSource,
   ContentBlock,
   ExecutionMode,
@@ -65,6 +66,7 @@ import {
 } from "../utils/attachments";
 import { MessageAttachmentList } from "./AttachmentStrip";
 import { ChatComposer } from "./ChatComposer";
+import { ChatInteractionPopover } from "./ChatInteractionPopover";
 import {
   MarkdownRenderer,
   type FilePreviewTarget,
@@ -126,6 +128,13 @@ interface ConversationViewProps {
   onStartComposedChat: (prompt: string, attachments?: FileAttachment[]) => void;
   onCancelTurn: (runId: string) => void;
   onRetryTurn: (turn: ActiveChatTurn) => void;
+  onTrustAndRetryTurn?: (turn: ActiveChatTurn) => void;
+  onRetryTurnWithMode?: (turn: ActiveChatTurn, mode: ExecutionMode) => void;
+  submittingInteractionIds?: Record<string, boolean>;
+  interactionErrorsById?: Record<string, string>;
+  collapsedInteractionIds?: Record<string, boolean>;
+  onToggleInteractionCollapsed?: (requestId: string) => void;
+  onSubmitInteraction?: (response: ChatInteractionResponse) => void;
   onDismissTurn: (turnKey: string) => void;
   onTogglePin: (sessionId: string) => void;
   onToggleArchive: (sessionId: string) => void;
@@ -173,6 +182,13 @@ export function ConversationView({
   onStartComposedChat,
   onCancelTurn,
   onRetryTurn,
+  onTrustAndRetryTurn,
+  onRetryTurnWithMode,
+  submittingInteractionIds,
+  interactionErrorsById,
+  collapsedInteractionIds,
+  onToggleInteractionCollapsed,
+  onSubmitInteraction,
   onDismissTurn,
   onTogglePin,
   onToggleArchive,
@@ -920,30 +936,73 @@ export function ConversationView({
               <StreamingTurnCard
                 turn={activeTurn}
                 onRetry={onRetryTurn}
+                onTrustAndRetry={onTrustAndRetryTurn}
+                onRetryWithMode={onRetryTurnWithMode}
                 onDismiss={onDismissTurn}
                 onOpenFile={handleOpenFileInDrawer}
               />
             </div>
           </div>
 
-          <ChatComposer
-            source={activeTurn.source}
-            model={selectedModel}
-            executionMode={executionMode}
-            reasoningEffort={reasoningEffort}
-            promptTemplates={promptTemplates}
-            isRunning={activeTurn.status === "running"}
-            disabled={
-              activeTurn.status === "running" || !activeTurn.resolvedSessionId
-            }
-            onChangeModel={onChangeModel}
-            onChangeMode={onChangeMode}
-            onChangeEffort={onChangeEffort}
-            onSend={onSendFollowUp}
-            onCancel={() => onCancelTurn(activeTurn.runId)}
-            onOpenFile={handleOpenFileInDrawer}
-            onNotify={onNotify}
-          />
+          <div className="relative shrink-0">
+            {activeTurn.status === "running" &&
+              activeTurn.pendingInteraction &&
+              onSubmitInteraction && (
+                <div className="pointer-events-none absolute right-0 bottom-full left-0 z-30 mb-2 px-6">
+                  <div className="pointer-events-auto mx-auto max-w-4xl">
+                    <ChatInteractionPopover
+                      interaction={activeTurn.pendingInteraction}
+                      source={activeTurn.source}
+                      contextLabel={
+                        activeTurn.workspacePath
+                          ? pathBasename(activeTurn.workspacePath)
+                          : null
+                      }
+                      collapsed={Boolean(
+                        collapsedInteractionIds?.[
+                          activeTurn.pendingInteraction.requestId
+                        ]
+                      )}
+                      submitting={Boolean(
+                        submittingInteractionIds?.[
+                          activeTurn.pendingInteraction.requestId
+                        ]
+                      )}
+                      error={
+                        interactionErrorsById?.[
+                          activeTurn.pendingInteraction.requestId
+                        ] ?? null
+                      }
+                      onToggleCollapsed={() =>
+                        onToggleInteractionCollapsed?.(
+                          activeTurn.pendingInteraction!.requestId
+                        )
+                      }
+                      onSubmit={onSubmitInteraction}
+                    />
+                  </div>
+                </div>
+              )}
+
+            <ChatComposer
+              source={activeTurn.source}
+              model={selectedModel}
+              executionMode={executionMode}
+              reasoningEffort={reasoningEffort}
+              promptTemplates={promptTemplates}
+              isRunning={activeTurn.status === "running"}
+              disabled={
+                activeTurn.status === "running" || !activeTurn.resolvedSessionId
+              }
+              onChangeModel={onChangeModel}
+              onChangeMode={onChangeMode}
+              onChangeEffort={onChangeEffort}
+              onSend={onSendFollowUp}
+              onCancel={() => onCancelTurn(activeTurn.runId)}
+              onOpenFile={handleOpenFileInDrawer}
+              onNotify={onNotify}
+            />
+          </div>
         </main>
       </div>
     );
@@ -1272,6 +1331,8 @@ export function ConversationView({
                       <StreamingTurnCard
                         turn={activeTurn!}
                         onRetry={onRetryTurn}
+                        onTrustAndRetry={onTrustAndRetryTurn}
+                        onRetryWithMode={onRetryTurnWithMode}
                         onDismiss={onDismissTurn}
                         onOpenFile={handleOpenFileInDrawer}
                       />
@@ -1372,7 +1433,45 @@ export function ConversationView({
           {turnNodes.length > 0 && (
             <div className="w-6 shrink-0" aria-hidden="true" />
           )}
-          <div className="min-w-0 flex-1">
+          <div className="relative min-w-0 flex-1">
+            {activeTurn?.status === "running" &&
+              activeTurn.pendingInteraction &&
+              onSubmitInteraction && (
+                <div
+                  className={`pointer-events-none absolute right-0 bottom-full left-0 z-30 mb-2 ${
+                    turnNodes.length > 0 ? "pl-3 pr-6" : "px-6"
+                  }`}
+                >
+                  <div className="pointer-events-auto mx-auto max-w-4xl">
+                    <ChatInteractionPopover
+                      interaction={activeTurn.pendingInteraction}
+                      source={activeTurn.source}
+                      contextLabel={summary.title}
+                      collapsed={Boolean(
+                        collapsedInteractionIds?.[
+                          activeTurn.pendingInteraction.requestId
+                        ]
+                      )}
+                      submitting={Boolean(
+                        submittingInteractionIds?.[
+                          activeTurn.pendingInteraction.requestId
+                        ]
+                      )}
+                      error={
+                        interactionErrorsById?.[
+                          activeTurn.pendingInteraction.requestId
+                        ] ?? null
+                      }
+                      onToggleCollapsed={() =>
+                        onToggleInteractionCollapsed?.(
+                          activeTurn.pendingInteraction!.requestId
+                        )
+                      }
+                      onSubmit={onSubmitInteraction}
+                    />
+                  </div>
+                </div>
+              )}
             <ChatComposer
               source={summary.source}
               model={selectedModel}

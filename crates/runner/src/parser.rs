@@ -1,4 +1,7 @@
-use crate::{is_ignorable_cli_stderr, ChatStreamEvent};
+use crate::{
+    is_ignorable_cli_stderr, ChatInteractionRequest, ChatStreamEvent, InteractionOption,
+    InteractionQuestion,
+};
 use serde_json::Value;
 use session_hub_core::CliSource;
 use std::collections::HashMap;
@@ -9,6 +12,7 @@ pub struct StreamParseState {
     pub session_announced: bool,
     pub received_delta: bool,
     pub received_thinking_delta: bool,
+    pub received_result: bool,
     pub has_emitted_text: bool,
     pub needs_text_separator: bool,
     pub has_emitted_thinking: bool,
@@ -32,6 +36,7 @@ impl StreamParseState {
             session_announced: false,
             received_delta: false,
             received_thinking_delta: false,
+            received_result: false,
             has_emitted_text: false,
             needs_text_separator: false,
             has_emitted_thinking: false,
@@ -301,7 +306,143 @@ fn parse_claude_event(
                 }
             }
         }
+        "control_request" => {
+            let request_id = val
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let req_obj = val.get("request");
+            let subtype = req_obj
+                .and_then(|r| r.get("subtype"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !request_id.is_empty() && subtype == "can_use_tool" {
+                if let Some(req_obj) = req_obj {
+                    let tool_name = req_obj
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    let tool_use_id = req_obj
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let input = req_obj
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let description = req_obj
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let decision_reason = req_obj
+                        .get("decision_reason")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let blocked_path = req_obj
+                        .get("blocked_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let permission_suggestions = req_obj
+                        .get("permission_suggestions")
+                        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                        .cloned();
+
+                    let (kind, questions, status_msg) = if tool_name == "AskUserQuestion" {
+                        let qs = parse_ask_user_questions(&input);
+                        (
+                            "ask_user_question".to_string(),
+                            qs,
+                            "Claude 正在等待你回答问题…".to_string(),
+                        )
+                    } else {
+                        (
+                            "tool_permission".to_string(),
+                            Vec::new(),
+                            format!("等待确认工具权限: {tool_name}…"),
+                        )
+                    };
+
+                    events.push(ChatStreamEvent::Status {
+                        run_id: run_id.to_string(),
+                        stage: "waiting_input".to_string(),
+                        message: status_msg,
+                    });
+                    events.push(ChatStreamEvent::InteractionRequired {
+                        run_id: run_id.to_string(),
+                        interaction: ChatInteractionRequest {
+                            run_id: run_id.to_string(),
+                            request_id: request_id.to_string(),
+                            kind,
+                            tool_name,
+                            tool_use_id,
+                            input,
+                            questions,
+                            description,
+                            decision_reason,
+                            blocked_path,
+                            permission_suggestions,
+                            permission_options: Vec::new(),
+                        },
+                    });
+                }
+            }
+        }
+        "control_cancel_request" => {
+            if let Some(request_id) = val
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                events.push(ChatStreamEvent::InteractionResolved {
+                    run_id: run_id.to_string(),
+                    request_id: request_id.to_string(),
+                });
+            }
+        }
         "result" => {
+            state.received_result = true;
+            if let Some(denials) = val.get("permission_denials").and_then(Value::as_array) {
+                let mut denied_tools: Vec<String> = Vec::new();
+                for item in denials {
+                    let name = item
+                        .get("tool_name")
+                        .or_else(|| item.get("tool"))
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(n) = name {
+                        if !denied_tools.iter().any(|existing| existing == n) {
+                            denied_tools.push(n.to_string());
+                        }
+                    }
+                }
+                if !denials.is_empty() {
+                    let msg = if denied_tools.is_empty() {
+                        "[permission_denials] 部分工具权限被拒绝，需要确认授权".to_string()
+                    } else {
+                        format!(
+                            "[permission_denials] 工具权限被拒绝，需要确认授权: {}",
+                            denied_tools.join(", ")
+                        )
+                    };
+                    events.push(ChatStreamEvent::StderrLine {
+                        run_id: run_id.to_string(),
+                        line: msg,
+                    });
+                }
+            }
             if val.get("is_error").and_then(Value::as_bool) == Some(true) {
                 if let Some(err_msg) = val
                     .get("result")
@@ -330,6 +471,75 @@ fn parse_claude_event(
     }
 
     events
+}
+
+fn parse_ask_user_questions(input: &Value) -> Vec<InteractionQuestion> {
+    let Some(arr) = input.get("questions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let question = item
+                .get("question")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let header = item
+                .get("header")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let multi_select = item
+                .get("multiSelect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let options = item
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|opt| {
+                            let label = opt
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?
+                                .to_string();
+                            let description = opt
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or("")
+                                .to_string();
+                            let preview = opt
+                                .get("preview")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+                            Some(InteractionOption {
+                                label,
+                                description,
+                                preview,
+                                value: None,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(InteractionQuestion {
+                id: None,
+                question,
+                header,
+                multi_select,
+                is_secret: false,
+                other_field_id: None,
+                options,
+            })
+        })
+        .collect()
 }
 
 fn parse_codex_event(
@@ -804,7 +1014,112 @@ fn parse_agy_event(
                     }
                 }
             }
-            "result" => {
+            "control_request" => {
+            let request_id = val
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let req_obj = val.get("request");
+            let subtype = req_obj
+                .and_then(|r| r.get("subtype"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !request_id.is_empty() && subtype == "can_use_tool" {
+                if let Some(req_obj) = req_obj {
+                    let tool_name = req_obj
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    let tool_use_id = req_obj
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let input = req_obj
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let description = req_obj
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let decision_reason = req_obj
+                        .get("decision_reason")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let blocked_path = req_obj
+                        .get("blocked_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let permission_suggestions = req_obj
+                        .get("permission_suggestions")
+                        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                        .cloned();
+
+                    let (kind, questions, status_msg) = if tool_name == "AskUserQuestion" {
+                        let qs = parse_ask_user_questions(&input);
+                        (
+                            "ask_user_question".to_string(),
+                            qs,
+                            "Claude 正在等待你回答问题…".to_string(),
+                        )
+                    } else {
+                        (
+                            "tool_permission".to_string(),
+                            Vec::new(),
+                            format!("等待确认工具权限: {tool_name}…"),
+                        )
+                    };
+
+                    events.push(ChatStreamEvent::Status {
+                        run_id: run_id.to_string(),
+                        stage: "waiting_input".to_string(),
+                        message: status_msg,
+                    });
+                    events.push(ChatStreamEvent::InteractionRequired {
+                        run_id: run_id.to_string(),
+                        interaction: ChatInteractionRequest {
+                            run_id: run_id.to_string(),
+                            request_id: request_id.to_string(),
+                            kind,
+                            tool_name,
+                            tool_use_id,
+                            input,
+                            questions,
+                            description,
+                            decision_reason,
+                            blocked_path,
+                            permission_suggestions,
+                            permission_options: Vec::new(),
+                        },
+                    });
+                }
+            }
+        }
+        "control_cancel_request" => {
+            if let Some(request_id) = val
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                events.push(ChatStreamEvent::InteractionResolved {
+                    run_id: run_id.to_string(),
+                    request_id: request_id.to_string(),
+                });
+            }
+        }
+        "result" => {
+            state.received_result = true;
                 if let Some(res) = val.get("result") {
                     let status = res.get("status").and_then(Value::as_str).unwrap_or("");
                     let err_msg = res
@@ -1000,6 +1315,18 @@ fn summarize_tool_input(params: &Value) -> String {
             if !trimmed.is_empty() {
                 return trimmed.chars().take(140).collect();
             }
+        }
+    }
+    if let Some(question) = params
+        .get("questions")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("question"))
+        .and_then(Value::as_str)
+    {
+        let trimmed = question.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(140).collect();
         }
     }
     let s = params.to_string();
@@ -1254,5 +1581,84 @@ mod tests {
         assert!(matches!(e1.first(), Some(ChatStreamEvent::TextReplace { text, .. }) if text == "Step 1"));
         assert!(e2.is_empty());
         assert!(matches!(e3.first(), Some(ChatStreamEvent::TextDelta { text, .. }) if text == "\n\nStep 2"));
+    }
+
+    #[test]
+    fn claude_result_emits_permission_denials_stderr() {
+        let mut st = StreamParseState::new(CliSource::Claude, None);
+        let events = parse_stream_line(
+            "r6",
+            r#"{"type":"result","is_error":false,"result":"Need permission","permission_denials":[{"tool_name":"Bash"},{"tool_name":"Edit"},{"tool_name":"Bash"}]}"#,
+            &mut st,
+        );
+        let denial = events.iter().find_map(|ev| match ev {
+            ChatStreamEvent::StderrLine { line, .. } => Some(line.as_str()),
+            _ => None,
+        });
+        assert!(denial.is_some());
+        let msg = denial.unwrap();
+        assert!(msg.contains("[permission_denials]"));
+        assert!(msg.contains("Bash, Edit"));
+        assert!(!msg.contains("Bash, Edit, Bash"));
+        // Normal result text is still emitted when not errored
+        assert!(events
+            .iter()
+            .any(|ev| matches!(ev, ChatStreamEvent::TextReplace { text, .. } if text == "Need permission")));
+    }
+
+    #[test]
+    fn summarizes_ask_user_question_input() {
+        let params: Value = serde_json::json!({
+            "questions": [
+                { "question": "要移除哪个 VERSION 文件？", "header": "移除范围" }
+            ]
+        });
+        assert_eq!(summarize_tool_input(&params), "要移除哪个 VERSION 文件？");
+    }
+
+    #[test]
+    fn parses_claude_control_requests_and_cancel() {
+        let mut st = StreamParseState::new(CliSource::Claude, None);
+        let ask_line = r#"{"type":"control_request","request_id":"req_1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"toolu_abc","input":{"questions":[{"question":"选择方案","header":"方案","multiSelect":true,"options":[{"label":"方案 A","description":"最快"},{"label":"方案 B","description":"最稳","preview":"code"}]}]}}}"#;
+        let ask_events = parse_stream_line("r1", ask_line, &mut st);
+        assert!(ask_events.iter().any(|ev| matches!(ev, ChatStreamEvent::Status { stage, .. } if stage == "waiting_input")));
+        let ask = ask_events.iter().find_map(|ev| match ev {
+            ChatStreamEvent::InteractionRequired { interaction, .. } => Some(interaction),
+            _ => None,
+        }).expect("expected InteractionRequired for AskUserQuestion");
+        assert_eq!(ask.request_id, "req_1");
+        assert_eq!(ask.kind, "ask_user_question");
+        assert_eq!(ask.tool_use_id.as_deref(), Some("toolu_abc"));
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].header, "方案");
+        assert!(ask.questions[0].multi_select);
+        assert_eq!(ask.questions[0].options.len(), 2);
+        assert_eq!(ask.questions[0].options[1].preview.as_deref(), Some("code"));
+
+        let bash_line = r#"{"type":"control_request","request_id":"req_2","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_def","decision_reason":"Needs confirmation","blocked_path":"/tmp/x","permission_suggestions":[{"type":"addRules"}],"input":{"command":"rm -rf /tmp/x"}}}"#;
+        let bash_events = parse_stream_line("r1", bash_line, &mut st);
+        let perm = bash_events.iter().find_map(|ev| match ev {
+            ChatStreamEvent::InteractionRequired { interaction, .. } => Some(interaction),
+            _ => None,
+        }).expect("expected InteractionRequired for Bash");
+        assert_eq!(perm.kind, "tool_permission");
+        assert_eq!(perm.tool_name, "Bash");
+        assert_eq!(perm.decision_reason.as_deref(), Some("Needs confirmation"));
+        assert_eq!(perm.blocked_path.as_deref(), Some("/tmp/x"));
+        assert!(perm.permission_suggestions.is_some());
+
+        let cancel_events = parse_stream_line(
+            "r1",
+            r#"{"type":"control_cancel_request","request_id":"req_2"}"#,
+            &mut st,
+        );
+        assert!(matches!(
+            cancel_events.first(),
+            Some(ChatStreamEvent::InteractionResolved { request_id, .. }) if request_id == "req_2"
+        ));
+
+        assert!(!st.received_result);
+        let _ = parse_stream_line("r1", r#"{"type":"result","is_error":false,"result":"ok"}"#, &mut st);
+        assert!(st.received_result);
     }
 }

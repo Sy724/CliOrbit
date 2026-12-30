@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub use agy::AgyAdapter;
 pub use claude::ClaudeAdapter;
 pub use codex::{
+    is_codex_thread_active_and_visible, is_codex_thread_active_and_visible_in,
     lookup_codex_rollout_path, lookup_codex_rollout_path_in,
     promote_codex_exec_thread_to_interactive, promote_codex_exec_thread_to_interactive_in,
     supersede_codex_fork_parent, supersede_codex_fork_parent_in, CodexAdapter,

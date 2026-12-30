@@ -23,6 +23,8 @@ import {
   GitFork,
   Loader2,
   PanelLeftOpen,
+  Shield,
+  ShieldCheck,
   PanelRight,
   Paperclip,
   PauseCircle,
@@ -48,6 +50,7 @@ import {
   buildPromptWithAttachments,
   parsePromptAttachments,
 } from "../../utils/attachments";
+import { detectPermissionIssueText } from "../../utils/permissions";
 import { useAttachmentInput } from "../../hooks/useAttachmentInput";
 import { analyzeConversationTurns } from "../../turnChanges";
 import { titlebarDragProps } from "../../windowDrag";
@@ -68,9 +71,11 @@ import {
   stripVerdictBlock,
   stripVerdictProtocolInstruction,
 } from "./workflowStream";
+import { ChatInteractionPopover } from "../ChatInteractionPopover";
 import { Tooltip } from "../Tooltip";
 import type {
   ActiveChatTurn,
+  ChatInteractionResponse,
   GitStatusReport,
   HumanAction,
   RightPanelMode,
@@ -150,12 +155,18 @@ interface WorkflowRunViewProps {
   onRerun?: (run: WorkflowRun) => void;
   onOpenSession: (sessionId: string) => void;
   onOpenFile?: (target: FilePreviewTarget) => void;
+  submittingInteractionIds?: Record<string, boolean>;
+  interactionErrorsById?: Record<string, string>;
+  collapsedInteractionIds?: Record<string, boolean>;
+  onToggleInteractionCollapsed?: (requestId: string) => void;
+  onSubmitInteraction?: (response: ChatInteractionResponse) => void;
   onLaunchSmartRun: (params: {
     templateId: string;
     workspacePath: string;
     goal: string;
     stagesOverride: WorkflowStage[];
     reuseSameCliSession: boolean;
+    allowInteractiveControl: boolean;
     costTier: WorkflowCostTier;
     maxBudgetUsd: number | null;
     useWorktree: boolean;
@@ -202,6 +213,10 @@ function pauseReasonText(
       return t("wf.pause.stage_execution_error");
     case "stage_timeout":
       return t("wf.pause.stage_timeout");
+    case "workspace_trust_required":
+      return t("wf.pause.workspace_trust_required");
+    case "permission_required":
+      return t("wf.pause.permission_required");
     case "interrupted_by_restart":
       return t("wf.pause.interrupted_by_restart");
     case "interrupted_by_user":
@@ -235,6 +250,11 @@ export function WorkflowRunView({
   onCancelRun,
   onRerun,
   onOpenSession,
+  submittingInteractionIds,
+  interactionErrorsById,
+  collapsedInteractionIds,
+  onToggleInteractionCollapsed,
+  onSubmitInteraction,
   onLaunchSmartRun,
   onSaveRecommendationAsTemplate,
   onWorkspacesChanged,
@@ -254,6 +274,7 @@ export function WorkflowRunView({
   const [completedRollbackTargetId, setCompletedRollbackTargetId] =
     useState<string>("");
   const [keepRollbackSession, setKeepRollbackSession] = useState(false);
+  const [trustingStage, setTrustingStage] = useState(false);
   const rollbackSessionManualRef = useRef(false);
 
   // In-place unified WorkspaceTabDrawer (Files, Changes, Persistent Terminal)
@@ -315,6 +336,7 @@ export function WorkflowRunView({
   );
   const [quickGoal, setQuickGoal] = useState("");
   const [quickTier, setQuickTier] = useState<WorkflowCostTier>("standard");
+  const [quickAllowInteractive, setQuickAllowInteractive] = useState(true);
   const [quickBudget, setQuickBudget] = useState("");
   const [quickUseWorktree, setQuickUseWorktree] = useState(() => {
     try {
@@ -881,11 +903,31 @@ export function WorkflowRunView({
     run?.pauseReason === "interrupted_by_user" ||
     run?.pauseReason === "interrupted_by_restart" ||
     run?.pauseReason === "stage_execution_error" ||
-    run?.pauseReason === "stage_timeout";
+    run?.pauseReason === "stage_timeout" ||
+    run?.pauseReason === "workspace_trust_required" ||
+    run?.pauseReason === "permission_required";
   const isWorktreeCleaned = Boolean(run?.worktreeCleaned);
   const currentStage = run
     ? (run.stages[run.currentStageIndex] ?? run.stages[run.stages.length - 1])
     : null;
+  const detectedPausePermIssue =
+    run?.status === "waiting_human"
+      ? detectPermissionIssueText(run.error)
+      : null;
+  const isTrustPause = Boolean(
+    run?.status === "waiting_human" &&
+      currentStage?.kind === "agent" &&
+      (currentStage.source === "claude" || currentStage.source === "codex") &&
+      (run.pauseReason === "workspace_trust_required" ||
+        detectedPausePermIssue === "workspace_trust")
+  );
+  const isApprovalPause = Boolean(
+    run?.status === "waiting_human" &&
+      currentStage?.kind === "agent" &&
+      !isTrustPause &&
+      (run.pauseReason === "permission_required" ||
+        detectedPausePermIssue === "approval")
+  );
   const interruptedStageMayHaveEdits = Boolean(
     isStageIncompletePause &&
       currentStage?.kind === "agent" &&
@@ -898,6 +940,8 @@ export function WorkflowRunView({
   const recommendRetry =
     run?.pauseReason === "stage_execution_error" ||
     run?.pauseReason === "stage_timeout" ||
+    run?.pauseReason === "workspace_trust_required" ||
+    run?.pauseReason === "permission_required" ||
     run?.pauseReason === "command_failed" ||
     run?.pauseReason === "interrupted_by_user" ||
     run?.pauseReason === "interrupted_by_restart";
@@ -1059,6 +1103,20 @@ export function WorkflowRunView({
                           className="search-field h-7 w-24 rounded-md px-2 font-mono text-micro outline-none focus:border-indigo-500/60"
                         />
                       </div>
+                      <label
+                        title={t("wf.allowInteractiveHint")}
+                        className="flex cursor-pointer items-center gap-1.5 text-micro text-zinc-300"
+                      >
+                        <input
+                          type="checkbox"
+                          className="accent-indigo-500"
+                          checked={quickAllowInteractive}
+                          onChange={(e) =>
+                            setQuickAllowInteractive(e.target.checked)
+                          }
+                        />
+                        <span>{t("wf.allowInteractive")}</span>
+                      </label>
                     </div>
                     <button
                       type="button"
@@ -1163,6 +1221,7 @@ export function WorkflowRunView({
                         ),
                         stagesOverride: quickRec.stages,
                         reuseSameCliSession: true,
+                        allowInteractiveControl: quickAllowInteractive,
                         costTier: quickTier,
                         maxBudgetUsd:
                           quickBudget.trim() && Number.isFinite(parsed) && parsed > 0
@@ -1184,7 +1243,7 @@ export function WorkflowRunView({
           </div>
       </main>
       ) : !(effectiveDrawerMode === "tabs" && drawerMaximized) ? (
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-zinc-950">
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-zinc-950">
         {/* Top Liquid Glass header matching ConversationView */}
         <header
           {...titlebarDragProps}
@@ -1842,6 +1901,181 @@ export function WorkflowRunView({
                 </div>
               )}
 
+              {isTrustPause && currentStage && currentStage.kind === "agent" && (
+                <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 text-xs">
+                  <div className="flex items-start gap-2">
+                    <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-semibold text-amber-200">
+                        {t("perm.trustBannerTitle")}
+                      </div>
+                      <p className="text-caption leading-relaxed text-amber-200/80">
+                        {t("perm.trustBannerDesc", {
+                          cli: COMPACT_SOURCE_LABEL[currentStage.source],
+                          path: run.originWorkspacePath || run.workspacePath,
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                    <button
+                      type="button"
+                      disabled={isWorktreeCleaned || trustingStage}
+                      onClick={() => {
+                        const src = currentStage.source;
+                        setTrustingStage(true);
+                        void (async () => {
+                          try {
+                            await api.trustWorkspace(src, run.workspacePath);
+                            if (
+                              run.originWorkspacePath &&
+                              run.originWorkspacePath !== run.workspacePath
+                            ) {
+                              await api.trustWorkspace(
+                                src,
+                                run.originWorkspacePath
+                              );
+                            }
+                            onNotify(
+                              t("trust.trustedToast", {
+                                cli: COMPACT_SOURCE_LABEL[src],
+                              })
+                            );
+                            const composed = humanNote.trim()
+                              ? buildPromptWithAttachments(
+                                  humanNote.trim(),
+                                  humanAttach.attachments
+                                )
+                              : null;
+                            onHumanAction(run.id, {
+                              action: "retry",
+                              note: composed,
+                            });
+                            setHumanNote("");
+                            humanAttach.clearAttachments(false);
+                            setKeepRollbackSession(false);
+                            rollbackSessionManualRef.current = false;
+                          } catch (err) {
+                            onNotify(
+                              t("trust.trustFailToast", { err: String(err) })
+                            );
+                          } finally {
+                            setTrustingStage(false);
+                          }
+                        })();
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 text-caption font-medium text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                    >
+                      {trustingStage ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3 w-3" />
+                      )}
+                      {t("perm.trustAndRetry")}
+                    </button>
+                    {currentStage.executionMode !== "auto" && (
+                      <button
+                        type="button"
+                        disabled={isWorktreeCleaned || trustingStage}
+                        onClick={() => {
+                          const composed = humanNote.trim()
+                            ? buildPromptWithAttachments(
+                                humanNote.trim(),
+                                humanAttach.attachments
+                              )
+                            : null;
+                          onHumanAction(run.id, {
+                            action: "retry",
+                            note: composed,
+                            executionModeOverride: "auto",
+                          });
+                          setHumanNote("");
+                          humanAttach.clearAttachments(false);
+                          setKeepRollbackSession(false);
+                          rollbackSessionManualRef.current = false;
+                        }}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800/80 px-2.5 text-caption font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50"
+                      >
+                        {t("perm.retryAuto")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {isApprovalPause && currentStage && currentStage.kind === "agent" && (
+                <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 text-xs">
+                  <div className="flex items-start gap-2">
+                    <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-semibold text-amber-200">
+                        {t("perm.approvalBannerTitle")}
+                      </div>
+                      <p className="text-caption leading-relaxed text-amber-200/80">
+                        {t("perm.approvalBannerDesc")}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                    {(currentStage.executionMode === "default" ||
+                      currentStage.executionMode === "plan") && (
+                      <button
+                        type="button"
+                        disabled={isWorktreeCleaned}
+                        onClick={() => {
+                          const composed = humanNote.trim()
+                            ? buildPromptWithAttachments(
+                                humanNote.trim(),
+                                humanAttach.attachments
+                              )
+                            : null;
+                          onHumanAction(run.id, {
+                            action: "retry",
+                            note: composed,
+                            executionModeOverride: "acceptEdits",
+                          });
+                          setHumanNote("");
+                          humanAttach.clearAttachments(false);
+                          setKeepRollbackSession(false);
+                          rollbackSessionManualRef.current = false;
+                        }}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-600 px-2.5 text-caption font-medium text-white transition hover:bg-amber-500 disabled:opacity-50"
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        {t("perm.retryAcceptEdits")}
+                      </button>
+                    )}
+                    {currentStage.executionMode !== "auto" && (
+                      <button
+                        type="button"
+                        disabled={isWorktreeCleaned}
+                        onClick={() => {
+                          const composed = humanNote.trim()
+                            ? buildPromptWithAttachments(
+                                humanNote.trim(),
+                                humanAttach.attachments
+                              )
+                            : null;
+                          onHumanAction(run.id, {
+                            action: "retry",
+                            note: composed,
+                            executionModeOverride: "auto",
+                          });
+                          setHumanNote("");
+                          humanAttach.clearAttachments(false);
+                          setKeepRollbackSession(false);
+                          rollbackSessionManualRef.current = false;
+                        }}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 text-caption font-medium text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        {t("perm.retryAuto")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <ComposerAttachmentList
                 attachments={humanAttach.attachments}
                 onRemove={humanAttach.removeAttachment}
@@ -2314,6 +2548,49 @@ export function WorkflowRunView({
           )}
           </div>
         </div>
+        {(() => {
+          if (!onSubmitInteraction || !detail) return null;
+          let targetTurn: ActiveChatTurn | null = null;
+          let targetStageName: string | null = null;
+          if (
+            displayStreamTurn &&
+            displayStreamTurn.status === "running" &&
+            displayStreamTurn.pendingInteraction
+          ) {
+            targetTurn = displayStreamTurn;
+            targetStageName = activeStageRun?.stageName ?? null;
+          } else {
+            for (const sr of detail.stageRuns) {
+              if (sr.status !== "running") continue;
+              const st = streamByStageRunId[sr.id];
+              if (st && st.status === "running" && st.pendingInteraction) {
+                targetTurn = st;
+                targetStageName = sr.stageName;
+                break;
+              }
+            }
+          }
+          if (!targetTurn || !targetTurn.pendingInteraction) return null;
+          const pending = targetTurn.pendingInteraction;
+          return (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 px-6">
+              <div className="pointer-events-auto mx-auto max-w-5xl">
+                <ChatInteractionPopover
+                  interaction={pending}
+                  source={targetTurn.source}
+                  contextLabel={targetStageName}
+                  collapsed={Boolean(collapsedInteractionIds?.[pending.requestId])}
+                  submitting={Boolean(submittingInteractionIds?.[pending.requestId])}
+                  error={interactionErrorsById?.[pending.requestId] ?? null}
+                  onToggleCollapsed={() =>
+                    onToggleInteractionCollapsed?.(pending.requestId)
+                  }
+                  onSubmit={onSubmitInteraction}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </main>
       ) : null}
 

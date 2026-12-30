@@ -22,7 +22,7 @@ use session_hub_workflow::{
     WorkflowStage, WorkflowTemplate, WorkspaceProfile,
 };
 use session_hub_adapters::{
-    adapter_for, default_adapters, lookup_codex_rollout_path,
+    adapter_for, default_adapters, is_codex_thread_active_and_visible, lookup_codex_rollout_path,
     promote_codex_exec_thread_to_interactive, supersede_codex_fork_parent,
 };
 use session_hub_core::{
@@ -33,10 +33,13 @@ use session_hub_core::{
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
-    agy_cli_has_trajectory, build_ai_handoff_synthesis_prompt, build_handoff_draft,
-    build_handoff_draft_with_transcript, build_rewrite_context, codex_thread_has_active_writer,
-    wrap_ai_handoff_result, discover_models_for_source, extract_touched_files, ChatManager,
-    ChatRequest, ChatStreamEvent, CliModelOption, HandoffDraft,
+    agy_cli_has_trajectory, archive_codex_thread_via_cli, build_ai_handoff_synthesis_prompt,
+    build_handoff_draft, build_handoff_draft_with_transcript, build_rewrite_context,
+    can_use_codex_remote_resume, check_workspace_trust as check_cli_workspace_trust,
+    codex_app_server_remote_addr, codex_thread_has_active_writer, discover_models_for_source,
+    extract_touched_files, grant_workspace_trust as grant_cli_workspace_trust,
+    wrap_ai_handoff_result, ChatInteractionResponse, ChatManager, ChatRequest, ChatStreamEvent,
+    CliModelOption, HandoffDraft, WorkspaceTrustStatus,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -432,9 +435,11 @@ async fn ai_summarize_handoff(
         execution_mode: session_hub_core::ExecutionMode::Plan,
         reasoning_effort: session_hub_core::ReasoningEffort::Low,
         fork_session: false,
+        codex_remote_addr: None,
         max_turns: Some(1),
         rewrite_from_message_index: None,
         attachments: Vec::new(),
+        interactive_control: false,
         prompt: synthesis_prompt,
     };
 
@@ -535,6 +540,17 @@ async fn list_cli_models(
 }
 
 #[tauri::command]
+fn respond_chat_interaction(
+    state: State<'_, AppState>,
+    response: ChatInteractionResponse,
+) -> Result<(), String> {
+    state
+        .chat_manager
+        .respond_interaction(response)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn send_chat_message(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -543,6 +559,7 @@ async fn send_chat_message(
     if request.prompt.trim().is_empty() {
         return Err("消息内容不能为空".into());
     }
+    request.interactive_control = true;
 
     let chat_manager = state.chat_manager.clone();
     let index = state.index.clone();
@@ -685,35 +702,66 @@ async fn send_chat_message(
                 if !native_id.trim().is_empty() {
                     let origin_id = format!("codex:{native_id}");
                     let existing_cont = index.get_continuation(&origin_id).ok().flatten();
-
-                    if let Some((_, target_nid, _)) = existing_cont {
+                    let effective_nid = if let Some((_, target_nid, _)) = existing_cont {
                         linked_origin_session_id = Some(origin_id.clone());
                         request.native_session_id = Some(target_nid.clone());
-                        if codex_thread_has_active_writer(&target_nid) {
+                        target_nid
+                    } else {
+                        native_id
+                    };
+
+                    let has_active_writer = codex_thread_has_active_writer(&effective_nid);
+                    if request.interactive_control {
+                        // Local `codex app-server --listen stdio://` handles resume in-place
+                        // when no external writer holds the lock; never proxy through
+                        // `~/.codex/app-server-control/app-server-control.sock`.
+                        request.codex_remote_addr = None;
+                        if has_active_writer {
+                            if linked_origin_session_id.is_none() {
+                                linked_origin_session_id = Some(origin_id);
+                            }
                             request.fork_session = true;
                             let _ = app.emit(
                                 "chat-stream",
                                 &ChatStreamEvent::Status {
                                     run_id: run_id.clone(),
                                     stage: "connected".to_string(),
-                                    message: "原 Codex 会话正被其他客户端（如 VS Code）占用，已自动分叉续聊…".to_string(),
+                                    message: "检测到该 Codex 会话正被 VS Code 等其他进程占用，已自动继承完整上下文分叉续聊…".to_string(),
                                 },
                             );
                         }
-                    } else if codex_thread_has_active_writer(&native_id) {
-                        // Another Codex client (e.g. VS Code extension) holds the exclusive writer lock
-                        // on `~/.codex/thread-writer-locks/<id>.lock`. Fork natively with full context
-                        // and link 1:1 in `session_continuations` so the conversation stays unified.
-                        linked_origin_session_id = Some(origin_id);
-                        request.fork_session = true;
-                        let _ = app.emit(
-                            "chat-stream",
-                            &ChatStreamEvent::Status {
-                                run_id: run_id.clone(),
-                                stage: "connected".to_string(),
-                                message: "检测到该 Codex 会话正被 VS Code 等其他进程占用，已自动继承完整上下文分叉续聊…".to_string(),
-                            },
-                        );
+                    } else {
+                        let codex_remote = codex_app_server_remote_addr();
+                        if codex_remote.is_some() && can_use_codex_remote_resume(&request) {
+                            request.codex_remote_addr = codex_remote;
+                            request.fork_session = false;
+                            if has_active_writer {
+                                let _ = app.emit(
+                                    "chat-stream",
+                                    &ChatStreamEvent::Status {
+                                        run_id: run_id.clone(),
+                                        stage: "connected".to_string(),
+                                        message: "检测到 Codex 正在使用该会话，已通过后台服务在原会话中原地续聊…".to_string(),
+                                    },
+                                );
+                            }
+                        } else if has_active_writer {
+                            // Fallback when `--remote` cannot be used (e.g. Windows, Auto mode, images,
+                            // or non-UUID ID): fork natively with full context and link 1:1 in
+                            // `session_continuations` so the conversation stays unified.
+                            if linked_origin_session_id.is_none() {
+                                linked_origin_session_id = Some(origin_id);
+                            }
+                            request.fork_session = true;
+                            let _ = app.emit(
+                                "chat-stream",
+                                &ChatStreamEvent::Status {
+                                    run_id: run_id.clone(),
+                                    stage: "connected".to_string(),
+                                    message: "检测到该 Codex 会话正被 VS Code 等其他进程占用，已自动继承完整上下文分叉续聊…".to_string(),
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -726,103 +774,308 @@ async fn send_chat_message(
         }
 
         let request_source = request.source;
-        let codex_fork_parent_nid: Option<String> =
+        let codex_remote_for_archive = if request.source == CliSource::Codex {
+            request
+                .codex_remote_addr
+                .clone()
+                .or_else(codex_app_server_remote_addr)
+        } else {
+            None
+        };
+        let mut codex_fork_parent_nid: Option<String> =
             if request.source == CliSource::Codex && request.fork_session {
                 request.native_session_id.clone()
             } else {
                 None
             };
+
+        let mut fallback_request = request.clone();
+        let attempt1_used_remote = request.codex_remote_addr.is_some();
+        let attempt1_was_local_resume = request.source == CliSource::Codex
+            && !request.fork_session
+            && request.codex_remote_addr.is_none()
+            && request.native_session_id.is_some();
+        let attempt1_hold_preturn_errors = attempt1_used_remote || attempt1_was_local_resume;
+        let attempt1_hold_fork_success = codex_fork_parent_nid.is_some();
+
         let turn_succeeded = Arc::new(AtomicBool::new(false));
-        let turn_succeeded_for_emit = turn_succeeded.clone();
-        let app_emit = app.clone();
-        let index_for_emit = index.clone();
-        let origin_for_emit = linked_origin_session_id.clone();
-        let fallback_for_emit = fallback_origin_id.clone();
-        let rewrite_prefix_for_emit = rewrite_prefix_json.clone();
-        let res = chat_manager
+        let emitted_turn_output = Arc::new(AtomicBool::new(false));
+        let was_cancelled = Arc::new(AtomicBool::new(false));
+        let buffered_stderr: Arc<Mutex<Vec<ChatStreamEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let deferred_completed: Arc<Mutex<Option<ChatStreamEvent>>> = Arc::new(Mutex::new(None));
+        let deferred_success_completed: Arc<Mutex<Option<ChatStreamEvent>>> =
+            Arc::new(Mutex::new(None));
+
+        let transform_event = {
+            let index_for_emit = index.clone();
+            let fallback_for_emit = fallback_origin_id.clone();
+            let rewrite_prefix_for_emit = rewrite_prefix_json.clone();
+            move |ev: &mut ChatStreamEvent, origin_for_emit: Option<&String>| {
+                let effective_origin = origin_for_emit.or(fallback_for_emit.as_ref());
+                let Some(origin_id) = effective_origin else {
+                    return;
+                };
+                if let Some(ref prefix_json) = rewrite_prefix_for_emit {
+                    match ev {
+                        ChatStreamEvent::SessionResolved { session_id, .. } => {
+                            // Do not commit rewrite continuation yet — keep original session intact on cancel/error
+                            *session_id = origin_id.clone();
+                        }
+                        ChatStreamEvent::Completed {
+                            exit_code,
+                            error,
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            if *exit_code == 0 && error.is_none() {
+                                if let (Some(target_nid), Some(target_sid)) =
+                                    (native_session_id.as_ref(), session_id.as_ref())
+                                {
+                                    let _ = index_for_emit.set_rewrite_continuation(
+                                        origin_id,
+                                        target_sid,
+                                        target_nid,
+                                        prefix_json,
+                                    );
+                                }
+                            }
+                            *session_id = Some(origin_id.clone());
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match ev {
+                        ChatStreamEvent::SessionResolved {
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            if origin_for_emit.is_some() || session_id != origin_id {
+                                let _ = index_for_emit.set_continuation(
+                                    origin_id,
+                                    session_id,
+                                    native_session_id,
+                                );
+                                *session_id = origin_id.clone();
+                            }
+                        }
+                        ChatStreamEvent::Completed {
+                            native_session_id,
+                            session_id,
+                            ..
+                        } => {
+                            let should_link = origin_for_emit.is_some()
+                                || session_id.as_deref().is_some_and(|sid| sid != origin_id);
+                            if should_link {
+                                if let (Some(target_nid), Some(target_sid)) =
+                                    (native_session_id.as_ref(), session_id.as_ref())
+                                {
+                                    let _ = index_for_emit.set_continuation(
+                                        origin_id,
+                                        target_sid,
+                                        target_nid,
+                                    );
+                                }
+                                *session_id = Some(origin_id.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+
+        let turn_succeeded_a1 = turn_succeeded.clone();
+        let emitted_a1 = emitted_turn_output.clone();
+        let cancelled_a1 = was_cancelled.clone();
+        let stderr_a1 = buffered_stderr.clone();
+        let deferred_err_a1 = deferred_completed.clone();
+        let deferred_ok_a1 = deferred_success_completed.clone();
+        let app_a1 = app.clone();
+        let origin_a1 = linked_origin_session_id.clone();
+        let transform_a1 = transform_event.clone();
+
+        let mut res = chat_manager
             .run_turn(request, move |mut ev| {
+                let is_output = matches!(
+                    ev,
+                    ChatStreamEvent::TextDelta { .. }
+                        | ChatStreamEvent::TextReplace { .. }
+                        | ChatStreamEvent::ThinkingDelta { .. }
+                        | ChatStreamEvent::ThinkingReplace { .. }
+                        | ChatStreamEvent::ToolActivity { .. }
+                );
+                if is_output && !emitted_a1.swap(true, Ordering::Relaxed) && attempt1_hold_preturn_errors {
+                    if let Ok(mut g) = stderr_a1.lock() {
+                        for sev in g.drain(..) {
+                            let _ = app_a1.emit("chat-stream", &sev);
+                        }
+                    }
+                }
+
+                if attempt1_hold_preturn_errors
+                    && matches!(ev, ChatStreamEvent::StderrLine { .. })
+                    && !emitted_a1.load(Ordering::Relaxed)
+                {
+                    if let Ok(mut g) = stderr_a1.lock() {
+                        g.push(ev);
+                    }
+                    return;
+                }
+
                 if let ChatStreamEvent::Completed {
                     exit_code, error, ..
                 } = &ev
                 {
+                    if error.as_deref() == Some("已手动停止生成") {
+                        cancelled_a1.store(true, Ordering::Relaxed);
+                    }
                     if *exit_code == 0 && error.is_none() {
-                        turn_succeeded_for_emit.store(true, Ordering::Relaxed);
+                        turn_succeeded_a1.store(true, Ordering::Relaxed);
+                    } else if attempt1_hold_preturn_errors
+                        && !emitted_a1.load(Ordering::Relaxed)
+                        && !cancelled_a1.load(Ordering::Relaxed)
+                    {
+                        transform_a1(&mut ev, origin_a1.as_ref());
+                        if let Ok(mut g) = deferred_err_a1.lock() {
+                            *g = Some(ev);
+                        }
+                        return;
                     }
                 }
-                let effective_origin = origin_for_emit.as_ref().or(fallback_for_emit.as_ref());
-                if let Some(origin_id) = effective_origin {
-                    if let Some(ref prefix_json) = rewrite_prefix_for_emit {
-                        match &mut ev {
-                            ChatStreamEvent::SessionResolved { session_id, .. } => {
-                                // Do not commit rewrite continuation yet — keep original session intact on cancel/error
-                                *session_id = origin_id.clone();
-                            }
-                            ChatStreamEvent::Completed {
-                                exit_code,
-                                error,
-                                native_session_id,
-                                session_id,
-                                ..
-                            } => {
-                                if *exit_code == 0 && error.is_none() {
-                                    if let (Some(target_nid), Some(target_sid)) =
-                                        (native_session_id.as_ref(), session_id.as_ref())
-                                    {
-                                        let _ = index_for_emit.set_rewrite_continuation(
-                                            origin_id,
-                                            target_sid,
-                                            target_nid,
-                                            prefix_json,
-                                        );
-                                    }
-                                }
-                                *session_id = Some(origin_id.clone());
-                            }
-                            _ => {}
+
+                transform_a1(&mut ev, origin_a1.as_ref());
+
+                if attempt1_hold_fork_success
+                    && matches!(
+                        &ev,
+                        ChatStreamEvent::Completed {
+                            exit_code: 0,
+                            error: None,
+                            ..
                         }
-                    } else {
-                        match &mut ev {
-                            ChatStreamEvent::SessionResolved {
-                                native_session_id,
-                                session_id,
-                                ..
-                            } => {
-                                if origin_for_emit.is_some() || session_id != origin_id {
-                                    let _ = index_for_emit.set_continuation(
-                                        origin_id,
-                                        session_id,
-                                        native_session_id,
-                                    );
-                                    *session_id = origin_id.clone();
-                                }
-                            }
-                            ChatStreamEvent::Completed {
-                                native_session_id,
-                                session_id,
-                                ..
-                            } => {
-                                let should_link = origin_for_emit.is_some()
-                                    || session_id.as_deref().is_some_and(|sid| sid != origin_id);
-                                if should_link {
-                                    if let (Some(target_nid), Some(target_sid)) =
-                                        (native_session_id.as_ref(), session_id.as_ref())
-                                    {
-                                        let _ = index_for_emit.set_continuation(
-                                            origin_id,
-                                            target_sid,
-                                            target_nid,
-                                        );
-                                    }
-                                    *session_id = Some(origin_id.clone());
-                                }
-                            }
-                            _ => {}
-                        }
+                    )
+                {
+                    if let Ok(mut g) = deferred_ok_a1.lock() {
+                        *g = Some(ev);
                     }
+                    return;
                 }
-                let _ = app_emit.emit("chat-stream", &ev);
+
+                let _ = app_a1.emit("chat-stream", &ev);
             })
             .await;
+
+        let pending_retry_completed = deferred_completed
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(orig_completed) = pending_retry_completed {
+            let buffered_lines: Vec<ChatStreamEvent> = buffered_stderr
+                .lock()
+                .ok()
+                .map(|mut g| g.drain(..).collect())
+                .unwrap_or_default();
+            let writer_conflict = buffered_lines.iter().any(|ev| match ev {
+                ChatStreamEvent::StderrLine { line, .. } => {
+                    line.to_ascii_lowercase().contains("already has an active writer")
+                }
+                _ => false,
+            });
+
+            let should_retry = attempt1_used_remote || (attempt1_was_local_resume && writer_conflict);
+            if should_retry {
+                if attempt1_used_remote {
+                    fallback_request.codex_remote_addr = None;
+                    let locked_now = fallback_request
+                        .native_session_id
+                        .as_deref()
+                        .is_some_and(codex_thread_has_active_writer);
+                    fallback_request.fork_session = locked_now;
+                    if locked_now {
+                        if linked_origin_session_id.is_none() {
+                            linked_origin_session_id = fallback_origin_id.clone();
+                        }
+                        codex_fork_parent_nid = fallback_request.native_session_id.clone();
+                        let _ = app.emit(
+                            "chat-stream",
+                            &ChatStreamEvent::Status {
+                                run_id: run_id.clone(),
+                                stage: "connected".to_string(),
+                                message: "Codex 后台服务续聊不可用，已自动回退为分叉续聊…".to_string(),
+                            },
+                        );
+                    } else {
+                        let _ = app.emit(
+                            "chat-stream",
+                            &ChatStreamEvent::Status {
+                                run_id: run_id.clone(),
+                                stage: "connected".to_string(),
+                                message: "Codex 后台服务不可用，已自动回退为本地原地续聊…".to_string(),
+                            },
+                        );
+                    }
+                } else {
+                    fallback_request.fork_session = true;
+                    if linked_origin_session_id.is_none() {
+                        linked_origin_session_id = fallback_origin_id.clone();
+                    }
+                    codex_fork_parent_nid = fallback_request.native_session_id.clone();
+                    let _ = app.emit(
+                        "chat-stream",
+                        &ChatStreamEvent::Status {
+                            run_id: run_id.clone(),
+                            stage: "connected".to_string(),
+                            message: "检测到 Codex 会话刚被其他客户端占用，已自动继承完整上下文分叉续聊…".to_string(),
+                        },
+                    );
+                }
+
+                turn_succeeded.store(false, Ordering::Relaxed);
+                let hold_fork_success_a2 = codex_fork_parent_nid.is_some();
+                let turn_succeeded_a2 = turn_succeeded.clone();
+                let deferred_ok_a2 = deferred_success_completed.clone();
+                let app_a2 = app.clone();
+                let origin_a2 = linked_origin_session_id.clone();
+                let transform_a2 = transform_event;
+
+                res = chat_manager
+                    .run_turn(fallback_request, move |mut ev| {
+                        if let ChatStreamEvent::Completed {
+                            exit_code, error, ..
+                        } = &ev
+                        {
+                            if *exit_code == 0 && error.is_none() {
+                                turn_succeeded_a2.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        transform_a2(&mut ev, origin_a2.as_ref());
+                        if hold_fork_success_a2
+                            && matches!(
+                                &ev,
+                                ChatStreamEvent::Completed {
+                                    exit_code: 0,
+                                    error: None,
+                                    ..
+                                }
+                            )
+                        {
+                            if let Ok(mut g) = deferred_ok_a2.lock() {
+                                *g = Some(ev);
+                            }
+                            return;
+                        }
+                        let _ = app_a2.emit("chat-stream", &ev);
+                    })
+                    .await;
+            } else {
+                for sev in buffered_lines {
+                    let _ = app.emit("chat-stream", &sev);
+                }
+                let _ = app.emit("chat-stream", &orig_completed);
+            }
+        }
 
         let resolved_sid = match res {
             Ok(sid) => sid,
@@ -851,26 +1104,72 @@ async fn send_chat_message(
                 .map(str::to_string)
             {
                 let succeeded = turn_succeeded.load(Ordering::Relaxed);
-                let _ = tokio::task::spawn_blocking(move || {
-                    promote_codex_exec_thread_to_interactive(&nid);
-                    if succeeded {
-                        if let Some(parent_nid) = codex_fork_parent_nid {
-                            if parent_nid != nid {
-                                supersede_codex_fork_parent(&parent_nid, &nid);
-                            }
+                let nid_for_promote = nid.clone();
+                let child_visible = tokio::task::spawn_blocking(move || {
+                    promote_codex_exec_thread_to_interactive(&nid_for_promote);
+                    is_codex_thread_active_and_visible(&nid_for_promote)
+                })
+                .await
+                .unwrap_or(false);
+
+                if succeeded && child_visible {
+                    if let Some(parent_nid) = codex_fork_parent_nid {
+                        if parent_nid != nid {
+                            let _ = archive_codex_thread_via_cli(
+                                &parent_nid,
+                                codex_remote_for_archive.as_deref(),
+                            )
+                            .await;
+                            let parent_for_db = parent_nid.clone();
+                            let child_for_db = nid.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                supersede_codex_fork_parent(&parent_for_db, &child_for_db);
+                            })
+                            .await;
                         }
                     }
-                })
-                .await;
+                }
             }
         }
 
-        let display_sid = linked_origin_session_id.or(resolved_sid);
+        let index_for_check = index.clone();
+        let sync_res = tokio::task::spawn_blocking(move || index.sync_all(&adapters)).await;
 
-        if let Ok(Ok(mut report)) =
-            tokio::task::spawn_blocking(move || index.sync_all(&adapters)).await
-        {
-            if let Some(sid) = display_sid {
+        let final_display_sid = match (linked_origin_session_id.clone(), resolved_sid.clone()) {
+            (Some(orig), Some(child))
+                if orig != child
+                    && matches!(index_for_check.get_session(&orig), Ok(None))
+                    && matches!(index_for_check.get_session(&child), Ok(Some(_))) =>
+            {
+                Some(child)
+            }
+            (Some(orig), _) => Some(orig),
+            (None, child) => child,
+        };
+
+        let pending_ok = deferred_success_completed
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(mut completed_ev) = pending_ok {
+            if let ChatStreamEvent::Completed {
+                native_session_id,
+                session_id,
+                ..
+            } = &mut completed_ev
+            {
+                if let Some(ref sid) = final_display_sid {
+                    *session_id = Some(sid.clone());
+                    if let Some(nid) = sid.split_once(':').map(|(_, n)| n) {
+                        *native_session_id = Some(nid.to_string());
+                    }
+                }
+            }
+            let _ = app.emit("chat-stream", &completed_ev);
+        }
+
+        if let Ok(Ok(mut report)) = sync_res {
+            if let Some(sid) = final_display_sid {
                 if !report.updated_session_ids.contains(&sid) {
                     report.updated_session_ids.push(sid);
                 }
@@ -885,6 +1184,27 @@ async fn send_chat_message(
 #[tauri::command]
 async fn cancel_chat(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
     Ok(state.chat_manager.cancel(&run_id))
+}
+
+#[tauri::command]
+async fn check_workspace_trust(
+    source: CliSource,
+    workspace_path: String,
+) -> Result<WorkspaceTrustStatus, String> {
+    tokio::task::spawn_blocking(move || check_cli_workspace_trust(source, &workspace_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn trust_workspace(
+    source: CliSource,
+    workspace_path: String,
+) -> Result<WorkspaceTrustStatus, String> {
+    tokio::task::spawn_blocking(move || grant_cli_workspace_trust(source, &workspace_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1241,6 +1561,7 @@ async fn start_workflow_run(
     goal: String,
     stages_override: Option<Vec<WorkflowStage>>,
     reuse_same_cli_session: Option<bool>,
+    allow_interactive_control: Option<bool>,
     cost_tier: Option<WorkflowCostTier>,
     max_budget_usd: Option<f64>,
     use_worktree: Option<bool>,
@@ -1263,6 +1584,7 @@ async fn start_workflow_run(
             goal,
             stages_override,
             reuse,
+            allow_interactive_control,
             tier,
             max_budget_usd,
             wt,
@@ -1870,7 +2192,10 @@ pub fn run() {
             export_session_markdown,
             list_cli_models,
             send_chat_message,
+            respond_chat_interaction,
             cancel_chat,
+            check_workspace_trust,
+            trust_workspace,
             get_home_dir,
             pick_directory,
             pick_files,

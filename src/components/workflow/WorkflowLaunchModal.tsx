@@ -46,6 +46,7 @@ interface WorkflowLaunchModalProps {
     goal: string;
     stagesOverride: WorkflowStage[] | null;
     reuseSameCliSession: boolean;
+    allowInteractiveControl: boolean;
     costTier: WorkflowCostTier;
     maxBudgetUsd: number | null;
     useWorktree: boolean;
@@ -118,6 +119,9 @@ export function WorkflowLaunchModal({
   const [overridden, setOverridden] = useState(false);
   const [costTier, setCostTier] = useState<WorkflowCostTier>("standard");
   const [reuseSameCli, setReuseSameCli] = useState(true);
+  const [allowInteractive, setAllowInteractive] = useState<boolean>(
+    activeTemplate.allowInteractiveControl ?? true
+  );
   const [useWorktree, setUseWorktree] = useState(() => {
     try {
       return localStorage.getItem("cliorbit.wf.useWorktree") === "1";
@@ -150,6 +154,7 @@ export function WorkflowLaunchModal({
     const nextTpl = availableTemplates.find((tpl) => tpl.id === nextId);
     if (!nextTpl) return;
     setSelectedTemplateId(nextTpl.id);
+    setAllowInteractive(nextTpl.allowInteractiveControl ?? true);
     const cloned = nextTpl.stages.map((s) => ({
       ...s,
       context: { ...s.context },
@@ -594,6 +599,18 @@ export function WorkflowLaunchModal({
                 />
                 <span>{t("wf.reuseSameCli")}</span>
               </label>
+              <label
+                title={t("wf.allowInteractiveHint")}
+                className="flex cursor-pointer items-center gap-1.5"
+              >
+                <input
+                  type="checkbox"
+                  className="accent-indigo-500"
+                  checked={allowInteractive}
+                  onChange={(e) => setAllowInteractive(e.target.checked)}
+                />
+                <span>{t("wf.allowInteractive")}</span>
+              </label>
               <div className="flex items-center gap-1.5">
                 <span className="text-zinc-500">{t("wf.budgetLabel")}</span>
                 <input
@@ -717,6 +734,7 @@ export function WorkflowLaunchModal({
                 goal: buildPromptWithAttachments(goal.trim(), attachments),
                 stagesOverride: overridden ? stages : null,
                 reuseSameCliSession: reuseSameCli,
+                allowInteractiveControl: allowInteractive,
                 costTier,
                 maxBudgetUsd:
                   budgetInput.trim() && Number.isFinite(parsedBudget) && parsedBudget > 0

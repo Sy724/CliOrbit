@@ -39,6 +39,7 @@ interface WorkflowListPanelProps {
   templates: WorkflowTemplate[];
   runs: WorkflowRunSummary[];
   selectedRunId: string | null;
+  waitingInteractionRunIds?: Set<string>;
   onSelectRun: (runId: string) => void;
   onLaunchTemplate: (tpl: WorkflowTemplate) => void;
   onNewTemplate: () => void;
@@ -92,6 +93,7 @@ export function WorkflowListPanel({
   templates,
   runs,
   selectedRunId,
+  waitingInteractionRunIds,
   onSelectRun,
   onLaunchTemplate,
   onNewTemplate,
@@ -481,6 +483,9 @@ export function WorkflowListPanel({
                 );
                 const displayGoal =
                   stripAttachedFilesHeader(run.goal).trim() || run.templateName;
+                const isWaitingInput = Boolean(
+                  waitingInteractionRunIds?.has(run.id)
+                );
                 return (
                   <div
                     key={run.id}
@@ -488,12 +493,18 @@ export function WorkflowListPanel({
                     className={`session-card group cursor-pointer rounded-xl px-3 py-2.5 ${
                       selected
                         ? "session-card-active"
+                        : isWaitingInput
+                        ? "ring-1 ring-amber-500/40 hover:bg-zinc-800/50"
                         : "hover:bg-zinc-800/50"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        {statusIcon(run.status)}
+                        {isWaitingInput ? (
+                          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+                        ) : (
+                          statusIcon(run.status)
+                        )}
                         <span className="truncate text-xs font-medium text-zinc-100">
                           {displayGoal}
                         </span>
@@ -521,9 +532,15 @@ export function WorkflowListPanel({
 
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-micro text-zinc-500">
                       <div className="flex min-w-0 items-center gap-1.5 truncate">
-                        <span className={`shrink-0 ${statusTextClass(run.status)}`}>
-                          {t(`wf.status.${run.status}`)}
-                        </span>
+                        {isWaitingInput ? (
+                          <span className="shrink-0 font-medium text-amber-400">
+                            {t("sessionList.statusWaitingInput")}
+                          </span>
+                        ) : (
+                          <span className={`shrink-0 ${statusTextClass(run.status)}`}>
+                            {t(`wf.status.${run.status}`)}
+                          </span>
+                        )}
                         <span className="text-zinc-500/60">·</span>
                         <span className="truncate text-zinc-400">
                           {run.templateName}

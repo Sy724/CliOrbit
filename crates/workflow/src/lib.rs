@@ -46,6 +46,7 @@ mod tests {
             stage_sessions: HashMap::new(),
             reject_loops: HashMap::new(),
             reuse_same_cli_session: true,
+            allow_interactive_control: true,
             cost_tier: WorkflowCostTier::Standard,
             max_budget_usd: None,
             origin_workspace_path: None,

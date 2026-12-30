@@ -41,8 +41,10 @@ import {
   type SessionComposerPref,
   type SourceComposerPref,
 } from "./settings";
+import { clearInteractionDraft } from "./components/ChatInteractionPopover";
 import type {
   ActiveChatTurn,
+  ChatInteractionResponse,
   ChatStreamEvent,
   CliScanResult,
   CliSource,
@@ -70,6 +72,7 @@ import type {
   WorkspaceStat,
   WorkspaceTabItem,
   WorkspaceTabKind,
+  WorkspaceTrustStatus,
 } from "./types";
 
 const StatsDashboard = lazy(() => import("./components/StatsDashboard"));
@@ -96,6 +99,11 @@ const SettingsModal = lazy(() =>
 const UpdateModal = lazy(() =>
   import("./components/UpdateModal").then((m) => ({
     default: m.UpdateModal,
+  }))
+);
+const WorkspaceTrustModal = lazy(() =>
+  import("./components/WorkspaceTrustModal").then((m) => ({
+    default: m.WorkspaceTrustModal,
   }))
 );
 const TerminalPanel = lazy(() =>
@@ -396,6 +404,89 @@ export default function App() {
   selectedWorkflowDetailRef.current = selectedWorkflowDetail;
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
+  const [pendingTrustPrompt, setPendingTrustPrompt] = useState<{
+    mode: "chat" | "workflow";
+    workspacePath: string;
+    items: WorkspaceTrustStatus[];
+    useWorktree?: boolean;
+    onProceed: () => void;
+  } | null>(null);
+  const [trustingWorkspace, setTrustingWorkspace] = useState(false);
+  const [submittingInteractionIds, setSubmittingInteractionIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [interactionErrorsById, setInteractionErrorsById] = useState<
+    Record<string, string>
+  >({});
+  const [collapsedInteractionIds, setCollapsedInteractionIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [waitingWfRunByStageRunId, setWaitingWfRunByStageRunId] = useState<
+    Record<string, string>
+  >({});
+  const waitingWfReqIdByStageRef = useRef<Map<string, string>>(new Map());
+  const dismissedTrustKeysRef = useRef<Set<string>>(new Set());
+
+  const cleanupInteractionUiState = useCallback((requestId?: string | null) => {
+    if (!requestId) return;
+    clearInteractionDraft(requestId);
+    setSubmittingInteractionIds((prev) => {
+      if (!(requestId in prev)) return prev;
+      const next = { ...prev };
+      delete next[requestId];
+      return next;
+    });
+    setInteractionErrorsById((prev) => {
+      if (!(requestId in prev)) return prev;
+      const next = { ...prev };
+      delete next[requestId];
+      return next;
+    });
+    setCollapsedInteractionIds((prev) => {
+      if (!(requestId in prev)) return prev;
+      const next = { ...prev };
+      delete next[requestId];
+      return next;
+    });
+  }, []);
+
+  const handleToggleInteractionCollapsed = useCallback((requestId: string) => {
+    setCollapsedInteractionIds((prev) => ({
+      ...prev,
+      [requestId]: !prev[requestId],
+    }));
+  }, []);
+
+  const handleSubmitInteraction = useCallback(
+    (resp: ChatInteractionResponse) => {
+      const reqId = resp.requestId;
+      setSubmittingInteractionIds((prev) => ({ ...prev, [reqId]: true }));
+      setInteractionErrorsById((prev) => {
+        if (!(reqId in prev)) return prev;
+        const next = { ...prev };
+        delete next[reqId];
+        return next;
+      });
+      void (async () => {
+        try {
+          await api.respondChatInteraction(resp);
+          cleanupInteractionUiState(reqId);
+        } catch (err) {
+          setInteractionErrorsById((prev) => ({
+            ...prev,
+            [reqId]: String(err),
+          }));
+          setSubmittingInteractionIds((prev) => {
+            if (!(reqId in prev)) return prev;
+            const next = { ...prev };
+            delete next[reqId];
+            return next;
+          });
+        }
+      })();
+    },
+    [cleanupInteractionUiState]
+  );
   const [terminalStatsBySession, setTerminalStatsBySession] = useState<
     Record<string, SessionTerminalStats>
   >({});
@@ -542,6 +633,20 @@ export default function App() {
     }
     return s;
   }, [runningTurns]);
+  const waitingInteractionSessionIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of runningTurns) {
+      if (!t.pendingInteraction) continue;
+      s.add(t.key);
+      if (t.targetSessionId) s.add(t.targetSessionId);
+      if (t.resolvedSessionId) s.add(t.resolvedSessionId);
+    }
+    return s;
+  }, [runningTurns]);
+  const waitingInteractionRunIds = useMemo(
+    () => new Set(Object.values(waitingWfRunByStageRunId)),
+    [waitingWfRunByStageRunId]
+  );
 
   const currentTurn = useMemo(() => {
     if (!selectedKey) return null;
@@ -990,7 +1095,37 @@ export default function App() {
       migrateFromTerminalKey?: string;
       baseMessageCount?: number | null;
       rewriteFromMessageIndex?: number | null;
+      skipTrustCheck?: boolean;
     }) => {
+      if (
+        !params.skipTrustCheck &&
+        params.workspacePath &&
+        (params.source === "claude" || params.source === "codex")
+      ) {
+        const trustKey = `${params.source}:${normalizeWorkspacePath(params.workspacePath)}`;
+        if (!dismissedTrustKeysRef.current.has(trustKey)) {
+          try {
+            const status = await api.checkWorkspaceTrust(
+              params.source,
+              params.workspacePath
+            );
+            if (!status.trusted) {
+              setPendingTrustPrompt({
+                mode: "chat",
+                workspacePath: params.workspacePath,
+                items: [status],
+                onProceed: () => {
+                  void startChatTurn({ ...params, skipTrustCheck: true });
+                },
+              });
+              return;
+            }
+          } catch {
+            // Non-fatal: proceed normally if trust check fails
+          }
+        }
+      }
+
       const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const turnKey = params.targetSessionId ?? `draft:${runId}`;
       const normalizedModel = params.model?.trim() ?? "";
@@ -1350,7 +1485,10 @@ export default function App() {
   }, []);
 
   const handleRetryTurn = useCallback(
-    (turn: ActiveChatTurn) => {
+    (
+      turn: ActiveChatTurn,
+      options?: { executionModeOverride?: ExecutionMode; skipTrustCheck?: boolean }
+    ) => {
       // Remove old errored turn first if it was a draft
       if (turn.key.startsWith("draft:")) {
         setTurnsByKey((prev) => {
@@ -1372,7 +1510,7 @@ export default function App() {
         targetSessionId: turn.targetSessionId,
         workspacePath: turn.workspacePath,
         model: turn.model,
-        executionMode: turn.executionMode,
+        executionMode: options?.executionModeOverride ?? turn.executionMode,
         reasoningEffort: turn.reasoningEffort,
         prompt: turn.prompt,
         baseMessageCount:
@@ -1383,9 +1521,51 @@ export default function App() {
             ? 0
             : null),
         rewriteFromMessageIndex: turn.rewriteFromMessageIndex ?? null,
+        skipTrustCheck: options?.skipTrustCheck,
       });
     },
     [detail, startChatTurn]
+  );
+
+  const handleTrustAndRetryTurn = useCallback(
+    (turn: ActiveChatTurn) => {
+      if (!turn.workspacePath) return;
+      void (async () => {
+        try {
+          await api.trustWorkspace(turn.source, turn.workspacePath!);
+          notify(
+            translate(stateRef.current.settings.locale, "trust.trustedToast", {
+              cli: SOURCE_META[turn.source].label,
+            })
+          );
+          handleRetryTurn(turn, { skipTrustCheck: true });
+        } catch (err) {
+          notify(
+            translate(stateRef.current.settings.locale, "trust.trustFailToast", {
+              err: String(err),
+            })
+          );
+        }
+      })();
+    },
+    [handleRetryTurn, notify]
+  );
+
+  const handleRetryTurnWithMode = useCallback(
+    (turn: ActiveChatTurn, mode: ExecutionMode) => {
+      setExecutionMode(mode);
+      const key = turn.targetSessionId ?? selectedKey;
+      if (key) {
+        const prev = getSessionComposerPref(key);
+        setSessionComposerPref(key, {
+          model: prev?.model ?? turn.model ?? selectedModel,
+          reasoningEffort: prev?.reasoningEffort ?? turn.reasoningEffort,
+          executionMode: mode,
+        });
+      }
+      handleRetryTurn(turn, { executionModeOverride: mode, skipTrustCheck: true });
+    },
+    [handleRetryTurn, selectedKey, selectedModel, getSessionComposerPref, setSessionComposerPref]
   );
 
   const handleTogglePin = useCallback(
@@ -1837,7 +2017,8 @@ export default function App() {
               ev.stage === "connected" ||
               ev.stage === "thinking" ||
               ev.stage === "tool" ||
-              ev.stage === "responding"
+              ev.stage === "responding" ||
+              ev.stage === "waiting_input"
                 ? ev.stage
                 : t.phase;
             updated = {
@@ -1852,6 +2033,41 @@ export default function App() {
             };
             break;
           }
+          case "interaction_required": {
+            const label =
+              ev.interaction.kind === "ask_user_question"
+                ? `AskUserQuestion`
+                : ev.interaction.toolName;
+            const detailMsg =
+              ev.interaction.kind === "ask_user_question"
+                ? ev.interaction.questions[0]?.question || ""
+                : ev.interaction.decisionReason || "";
+            updated = {
+              ...t,
+              phase: "waiting_input",
+              pendingInteraction: ev.interaction,
+              statusMessage: detailMsg || label,
+              lastActivityAt: now,
+              runtimeLogs: appendLog(t.runtimeLogs, {
+                id: `interaction-${ev.interaction.requestId}`,
+                kind: "status",
+                label,
+                detail: detailMsg,
+              }),
+            };
+            break;
+          }
+          case "interaction_resolved":
+            updated = {
+              ...t,
+              phase: t.phase === "waiting_input" ? "thinking" : t.phase,
+              pendingInteraction:
+                t.pendingInteraction?.requestId === ev.requestId
+                  ? null
+                  : t.pendingInteraction,
+              lastActivityAt: now,
+            };
+            break;
           case "text_delta":
             updated = {
               ...t,
@@ -1990,6 +2206,7 @@ export default function App() {
               finishedAt: now,
               lastActivityAt: now,
               error: ev.error,
+              pendingInteraction: null,
               runtimeLogs: appendLog(t.runtimeLogs, {
                 id: "completed",
                 kind: ev.error ? "error" : "status",
@@ -2004,7 +2221,14 @@ export default function App() {
         return { ...prev, [k]: updated };
       });
 
-      if (ev.type === "completed") {
+      if (ev.type === "interaction_required") {
+        cleanupInteractionUiState(ev.interaction.requestId);
+      } else if (ev.type === "interaction_resolved") {
+        cleanupInteractionUiState(ev.requestId);
+      } else if (ev.type === "completed") {
+        if (origTurn?.pendingInteraction?.requestId) {
+          cleanupInteractionUiState(origTurn.pendingInteraction.requestId);
+        }
         const resolvedSid = ev.sessionId ?? origTurn?.resolvedSessionId ?? null;
         if (origTurnKey && resolvedSid && origTurnKey !== resolvedSid) {
           migrateSessionComposerPref(origTurnKey, resolvedSid, false);
@@ -2210,13 +2434,41 @@ export default function App() {
       "workflow-step-stream",
       (event) => {
         const payload = event.payload;
+        const wfDetail = selectedWorkflowDetailRef.current;
         setWorkflowStreamByStageRunId((prev) =>
-          applyWorkflowStreamEvent(
-            prev,
-            payload,
-            selectedWorkflowDetailRef.current
-          )
+          applyWorkflowStreamEvent(prev, payload, wfDetail)
         );
+        const ev = payload.event;
+        if (ev.type === "interaction_required") {
+          waitingWfReqIdByStageRef.current.set(
+            payload.stageRunId,
+            ev.interaction.requestId
+          );
+          cleanupInteractionUiState(ev.interaction.requestId);
+          setWaitingWfRunByStageRunId((prev) => ({
+            ...prev,
+            [payload.stageRunId]: payload.workflowRunId,
+          }));
+        } else if (ev.type === "interaction_resolved") {
+          waitingWfReqIdByStageRef.current.delete(payload.stageRunId);
+          cleanupInteractionUiState(ev.requestId);
+          setWaitingWfRunByStageRunId((prev) => {
+            if (!(payload.stageRunId in prev)) return prev;
+            const next = { ...prev };
+            delete next[payload.stageRunId];
+            return next;
+          });
+        } else if (ev.type === "completed") {
+          const reqId = waitingWfReqIdByStageRef.current.get(payload.stageRunId);
+          waitingWfReqIdByStageRef.current.delete(payload.stageRunId);
+          if (reqId) cleanupInteractionUiState(reqId);
+          setWaitingWfRunByStageRunId((prev) => {
+            if (!(payload.stageRunId in prev)) return prev;
+            const next = { ...prev };
+            delete next[payload.stageRunId];
+            return next;
+          });
+        }
       }
     );
 
@@ -2236,6 +2488,7 @@ export default function App() {
     refreshTraySummary,
     finalizeDraftToSession,
     migrateSessionComposerPref,
+    cleanupInteractionUiState,
     setTurnsByKey,
     showCompletionToast,
   ]);
@@ -3011,10 +3264,60 @@ export default function App() {
       goal: string;
       stagesOverride: WorkflowStage[] | null;
       reuseSameCliSession?: boolean;
+      allowInteractiveControl?: boolean;
       costTier?: WorkflowCostTier;
       maxBudgetUsd?: number | null;
       useWorktree?: boolean;
+      skipTrustCheck?: boolean;
     }) => {
+      if (!params.skipTrustCheck && params.workspacePath) {
+        const stages =
+          params.stagesOverride ??
+          workflowTemplates.find((tpl) => tpl.id === params.templateId)
+            ?.stages ??
+          [];
+        const sourcesToCheck = Array.from(
+          new Set(
+            stages
+              .filter(
+                (st) =>
+                  st.kind === "agent" &&
+                  (st.source === "claude" || st.source === "codex")
+              )
+              .map((st) => st.source)
+          )
+        );
+        const untrusted: WorkspaceTrustStatus[] = [];
+        const wsNorm = normalizeWorkspacePath(params.workspacePath);
+        for (const src of sourcesToCheck) {
+          const trustKey = `${src}:${wsNorm}`;
+          if (dismissedTrustKeysRef.current.has(trustKey)) continue;
+          try {
+            const status = await api.checkWorkspaceTrust(
+              src,
+              params.workspacePath
+            );
+            if (!status.trusted) {
+              untrusted.push(status);
+            }
+          } catch {
+            // Non-fatal: continue if check fails
+          }
+        }
+        if (untrusted.length > 0) {
+          setPendingTrustPrompt({
+            mode: "workflow",
+            workspacePath: params.workspacePath,
+            items: untrusted,
+            useWorktree: params.useWorktree,
+            onProceed: () => {
+              void handleLaunchWorkflow({ ...params, skipTrustCheck: true });
+            },
+          });
+          return;
+        }
+      }
+
       try {
         const run = await api.startWorkflowRun(params);
         setLaunchingWorkflowTemplate(null);
@@ -3030,7 +3333,7 @@ export default function App() {
         notify(String(err));
       }
     },
-    [loadWorkflows, notify]
+    [loadWorkflows, notify, workflowTemplates]
   );
 
   const handleWorkflowHumanAction = useCallback(
@@ -3225,6 +3528,7 @@ export default function App() {
             sessions={displayedSessions}
             draftTurns={displayedDraftTurns}
             runningSessionIds={runningSessionIds}
+            waitingInteractionSessionIds={waitingInteractionSessionIds}
             selectedKey={selectedKey}
             activeTurnResolvedId={currentTurn?.resolvedSessionId ?? null}
             selectedSource={selectedSource}
@@ -3394,6 +3698,13 @@ export default function App() {
               onStartComposedChat={handleStartComposedChat}
               onCancelTurn={(id) => void handleCancelTurn(id)}
               onRetryTurn={handleRetryTurn}
+              onTrustAndRetryTurn={handleTrustAndRetryTurn}
+              onRetryTurnWithMode={handleRetryTurnWithMode}
+              submittingInteractionIds={submittingInteractionIds}
+              interactionErrorsById={interactionErrorsById}
+              collapsedInteractionIds={collapsedInteractionIds}
+              onToggleInteractionCollapsed={handleToggleInteractionCollapsed}
+              onSubmitInteraction={handleSubmitInteraction}
               onDismissTurn={handleDismissTurn}
               onTogglePin={(id) => void handleTogglePin(id)}
               onToggleArchive={(id) => void handleToggleArchive(id)}
@@ -3518,6 +3829,7 @@ export default function App() {
                 templates={workflowTemplates}
                 runs={workflowRuns}
                 selectedRunId={selectedWorkflowRunId}
+                waitingInteractionRunIds={waitingInteractionRunIds}
                 onSelectRun={(id) => setSelectedWorkflowRunId(id)}
                 onLaunchTemplate={(tpl) => {
                   setLaunchWorkflowInitialGoal("");
@@ -3625,6 +3937,7 @@ export default function App() {
                     name: run.templateName,
                     description: "",
                     builtin: false,
+                    allowInteractiveControl: run.allowInteractiveControl ?? true,
                     stages: run.stages,
                     createdAt: run.createdAt,
                     updatedAt: run.updatedAt,
@@ -3635,6 +3948,11 @@ export default function App() {
                 );
                 setLaunchingWorkflowTemplate(matched);
               }}
+              submittingInteractionIds={submittingInteractionIds}
+              interactionErrorsById={interactionErrorsById}
+              collapsedInteractionIds={collapsedInteractionIds}
+              onToggleInteractionCollapsed={handleToggleInteractionCollapsed}
+              onSubmitInteraction={handleSubmitInteraction}
               onOpenSession={(sid) => {
                 setActiveTab("sessions");
                 setComposeTarget(null);
@@ -3940,6 +4258,63 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {pendingTrustPrompt && (
+        <Suspense fallback={null}>
+          <WorkspaceTrustModal
+            items={pendingTrustPrompt.items}
+            workspacePath={pendingTrustPrompt.workspacePath}
+            mode={pendingTrustPrompt.mode}
+            useWorktree={pendingTrustPrompt.useWorktree}
+            busy={trustingWorkspace}
+            onCancel={() => {
+              if (!trustingWorkspace) setPendingTrustPrompt(null);
+            }}
+            onContinueWithoutTrust={() => {
+              const prompt = pendingTrustPrompt;
+              const wsNorm = normalizeWorkspacePath(prompt.workspacePath);
+              for (const item of prompt.items) {
+                dismissedTrustKeysRef.current.add(`${item.source}:${wsNorm}`);
+              }
+              setPendingTrustPrompt(null);
+              prompt.onProceed();
+            }}
+            onTrustAndContinue={() => {
+              const prompt = pendingTrustPrompt;
+              setTrustingWorkspace(true);
+              void (async () => {
+                try {
+                  for (const item of prompt.items) {
+                    await api.trustWorkspace(item.source, item.workspacePath);
+                  }
+                  const cliNames = prompt.items
+                    .map((i) => SOURCE_META[i.source].label)
+                    .join(" / ");
+                  notify(
+                    translate(
+                      stateRef.current.settings.locale,
+                      "trust.trustedToast",
+                      { cli: cliNames }
+                    )
+                  );
+                  setPendingTrustPrompt(null);
+                  prompt.onProceed();
+                } catch (err) {
+                  notify(
+                    translate(
+                      stateRef.current.settings.locale,
+                      "trust.trustFailToast",
+                      { err: String(err) }
+                    )
+                  );
+                } finally {
+                  setTrustingWorkspace(false);
+                }
+              })();
+            }}
+          />
+        </Suspense>
       )}
 
       {(completionToast || statusBanner) && (

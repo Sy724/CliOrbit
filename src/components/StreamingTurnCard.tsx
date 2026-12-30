@@ -4,10 +4,12 @@ import {
   AlertCircle,
   Bot,
   Brain,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Loader2,
   RotateCcw,
   Terminal,
@@ -24,6 +26,7 @@ import {
   MarkdownRenderer,
   type FilePreviewTarget,
 } from "./MarkdownRenderer";
+import { Tooltip } from "./Tooltip";
 
 interface StreamingTurnCardProps {
   turn: ActiveChatTurn;
@@ -65,6 +68,7 @@ export function StreamingTurnCard({
   const [showThinking, setShowThinking] = useState(false);
   const [showRuntime, setShowRuntime] = useState(false);
   const [showStderr, setShowStderr] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const runtimeScrollRef = useRef<HTMLDivElement>(null);
 
@@ -76,6 +80,19 @@ export function StreamingTurnCard({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [turn.status, turn.runId]);
+
+  useEffect(() => {
+    setShowThinking(false);
+    setShowRuntime(false);
+    setShowStderr(false);
+  }, [turn.runId]);
+
+  useEffect(() => {
+    if (turn.status === "done") {
+      setShowThinking(false);
+      setShowRuntime(false);
+    }
+  }, [turn.status]);
 
   useEffect(() => {
     if (showRuntime && turn.status === "running" && runtimeScrollRef.current) {
@@ -525,9 +542,43 @@ export function StreamingTurnCard({
                   />
                 )}
               </div>
-              <span className="pointer-events-none absolute top-full right-0.5 z-10 mt-0.5 select-none whitespace-nowrap px-1.5 text-micro tabular-nums text-zinc-500 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100">
-                {t("common.justNow")}
-              </span>
+              <div className="pointer-events-none absolute top-full right-0.5 z-10 flex items-center gap-1.5 pt-1 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                <span className="px-1 text-micro tabular-nums text-zinc-500">
+                  {t("common.justNow")}
+                </span>
+                <Tooltip
+                  content={
+                    promptCopied ? t("conv.copiedBlock") : t("conv.copyMessage")
+                  }
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    aria-label={t("conv.copyMessage")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const textToCopy = (
+                        parsedPrompt.text || turn.prompt
+                      ).trim();
+                      if (!textToCopy) return;
+                      void navigator.clipboard
+                        .writeText(textToCopy)
+                        .then(() => {
+                          setPromptCopied(true);
+                          setTimeout(() => setPromptCopied(false), 1500);
+                        })
+                        .catch(() => {});
+                    }}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800/80 hover:text-zinc-200"
+                  >
+                    {promptCopied ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
         ) : (

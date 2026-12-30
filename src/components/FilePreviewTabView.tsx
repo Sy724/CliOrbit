@@ -19,9 +19,10 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { isAbsolutePath, joinPath } from "../utils/path";
+import { isAbsolutePath, joinPath, pathsEqual } from "../utils/path";
 import { formatFileSize } from "../utils/attachments";
 import {
+  buildInlineDiffRows,
   computeFoldRanges,
   computeHiddenLineSet,
   findAncestorFoldStarts,
@@ -119,7 +120,6 @@ interface FilePreviewTabViewProps {
   gitInfo: GitStatusReport | null;
   previewFontSize?: number;
   onSelectFileInTab: (target: FilePreviewTarget) => void;
-  onOpenChangesTab: () => void;
   onRefreshGit: () => void;
   onNotify: (msg: string) => void;
 }
@@ -132,7 +132,6 @@ export function FilePreviewTabView({
   gitInfo,
   previewFontSize = 13,
   onSelectFileInTab,
-  onOpenChangesTab,
   onRefreshGit,
   onNotify,
 }: FilePreviewTabViewProps) {
@@ -160,12 +159,20 @@ export function FilePreviewTabView({
   const [useRegex, setUseRegex] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [breadcrumbRefreshTick, setBreadcrumbRefreshTick] = useState(0);
+  const [showDiff, setShowDiff] = useState(false);
+  const [diffText, setDiffText] = useState<string | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [activeHunkIdx, setActiveHunkIdx] = useState(0);
 
   const findInputRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pendingScrollLineRef = useRef<number | null>(null);
+  const pendingScrollFirstHunkRef = useRef(false);
   const activeFilePathRef = useRef<string | undefined>(filePath);
   activeFilePathRef.current = filePath;
+
+  const prevFilePathRef = useRef<string | undefined>(filePath);
+  const [diffRefreshTick, setDiffRefreshTick] = useState(0);
 
   useEffect(() => {
     setActiveRoot(gitInfo?.repoRoot ?? workspacePath);
@@ -174,11 +181,21 @@ export function FilePreviewTabView({
   useEffect(() => {
     let cancelled = false;
     let rafId: number | null = null;
+    const isFileChange = prevFilePathRef.current !== filePath;
+    prevFilePathRef.current = filePath;
 
     setError(null);
     setFoldedLines(new Set());
     setActiveMatchIdx(0);
     setImageZoomActual(false);
+
+    if (isFileChange) {
+      setShowDiff(false);
+      setDiffText(null);
+      setLoadingDiff(false);
+      setActiveHunkIdx(0);
+      pendingScrollFirstHunkRef.current = false;
+    }
 
     if (!filePath) {
       setPreview(null);
@@ -304,6 +321,87 @@ export function FilePreviewTabView({
 
   const isTextPreview = Boolean(filePath && preview && !preview.isBinary);
 
+  const matchedGitFile = useMemo<GitChangedFile | null>(() => {
+    if (!filePath || !gitInfo?.isRepo || !gitInfo.repoRoot) return null;
+    const repoRoot = gitInfo.repoRoot;
+    return (
+      gitInfo.files.find((f) => {
+        const abs = isAbsolutePath(f.path) ? f.path : joinPath(repoRoot, f.path);
+        return pathsEqual(abs, filePath);
+      }) ?? null
+    );
+  }, [filePath, gitInfo]);
+
+  const hasFileChanges = Boolean(isTextPreview && matchedGitFile);
+
+  // Auto-exit inline diff if the file no longer has uncommitted changes (e.g. after refresh/commit)
+  useEffect(() => {
+    if (showDiff && !hasFileChanges) {
+      setShowDiff(false);
+      setDiffText(null);
+      setActiveHunkIdx(0);
+    }
+  }, [showDiff, hasFileChanges]);
+
+  // Refresh inline diff content when user clicks refresh while diff mode is active
+  useEffect(() => {
+    if (diffRefreshTick === 0 || !showDiff || !matchedGitFile || !gitInfo?.repoRoot) {
+      return;
+    }
+    if (matchedGitFile.status === "??") {
+      setDiffText("");
+      return;
+    }
+    let cancelled = false;
+    setLoadingDiff(true);
+    api
+      .gitDiffFile(gitInfo.repoRoot, matchedGitFile.path, false)
+      .then((diff) => {
+        if (cancelled) return;
+        if (!diff.trim()) {
+          setShowDiff(false);
+          setDiffText(null);
+          setActiveHunkIdx(0);
+        } else {
+          setDiffText(diff);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) onNotify(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDiff(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [diffRefreshTick, showDiff, matchedGitFile, gitInfo?.repoRoot, onNotify]);
+
+  const inlineDiff = useMemo(() => {
+    if (!showDiff || !isTextPreview || !matchedGitFile) {
+      return {
+        rows: [],
+        hunkStartIndices: [] as number[],
+        additions: 0,
+        deletions: 0,
+      };
+    }
+    if (matchedGitFile.status === "??") {
+      return buildInlineDiffRows(sourceLines, highlightedLines, "", true);
+    }
+    if (!diffText) {
+      return {
+        rows: [],
+        hunkStartIndices: [] as number[],
+        additions: 0,
+        deletions: 0,
+      };
+    }
+    return buildInlineDiffRows(sourceLines, highlightedLines, diffText, false);
+  }, [showDiff, isTextPreview, matchedGitFile, sourceLines, highlightedLines, diffText]);
+
+  const isDiffActive = showDiff && inlineDiff.rows.length > 0;
+
   const openFind = useCallback(() => {
     setFindOpen(true);
     requestAnimationFrame(() => {
@@ -328,11 +426,12 @@ export function FilePreviewTabView({
   }, [isTextPreview, openFind]);
 
   const hiddenLines = useMemo(
-    () => computeHiddenLineSet(foldedLines, foldRanges),
-    [foldedLines, foldRanges]
+    () => (isDiffActive ? new Set<number>() : computeHiddenLineSet(foldedLines, foldRanges)),
+    [isDiffActive, foldedLines, foldRanges]
   );
 
   const visibleLineIndices = useMemo(() => {
+    if (isDiffActive) return [];
     if (hiddenLines.size === 0) {
       return sourceLines.map((_, i) => i);
     }
@@ -341,12 +440,15 @@ export function FilePreviewTabView({
       if (!hiddenLines.has(i)) out.push(i);
     }
     return out;
-  }, [sourceLines, hiddenLines]);
+  }, [isDiffActive, sourceLines, hiddenLines]);
 
   const rowHeight = Math.max(18, Math.round(previewFontSize * 1.6));
+  const virtualCount = isDiffActive
+    ? inlineDiff.rows.length
+    : visibleLineIndices.length;
 
   const rowVirtualizer = useVirtualizer({
-    count: visibleLineIndices.length,
+    count: virtualCount,
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => rowHeight,
     overscan: 25,
@@ -358,6 +460,12 @@ export function FilePreviewTabView({
 
   const scrollToSourceLine = useCallback(
     (lineIndex0: number) => {
+      if (isDiffActive) {
+        if (lineIndex0 >= 0 && lineIndex0 < inlineDiff.rows.length) {
+          rowVirtualizer.scrollToIndex(lineIndex0, { align: "center" });
+        }
+        return;
+      }
       const toUnfold = findAncestorFoldStarts(
         lineIndex0,
         foldedLines,
@@ -377,7 +485,30 @@ export function FilePreviewTabView({
         rowVirtualizer.scrollToIndex(pos, { align: "center" });
       }
     },
-    [foldedLines, foldRanges, visibleLineIndices, rowVirtualizer]
+    [isDiffActive, inlineDiff.rows.length, foldedLines, foldRanges, visibleLineIndices, rowVirtualizer]
+  );
+
+  // Scroll to first changed hunk after entering inline diff mode
+  useEffect(() => {
+    if (!pendingScrollFirstHunkRef.current || !isDiffActive) return;
+    if (inlineDiff.hunkStartIndices.length === 0) return;
+    pendingScrollFirstHunkRef.current = false;
+    const firstRow = inlineDiff.hunkStartIndices[0];
+    setActiveHunkIdx(0);
+    requestAnimationFrame(() => {
+      rowVirtualizer.scrollToIndex(firstRow, { align: "center" });
+    });
+  }, [isDiffActive, inlineDiff.hunkStartIndices, rowVirtualizer]);
+
+  const jumpToHunk = useCallback(
+    (nextIdx: number) => {
+      const hunks = inlineDiff.hunkStartIndices;
+      if (hunks.length === 0) return;
+      const wrapped = ((nextIdx % hunks.length) + hunks.length) % hunks.length;
+      setActiveHunkIdx(wrapped);
+      rowVirtualizer.scrollToIndex(hunks[wrapped], { align: "center" });
+    },
+    [inlineDiff.hunkStartIndices, rowVirtualizer]
   );
 
   // Finish deferred scroll after unfolding ancestors
@@ -394,14 +525,19 @@ export function FilePreviewTabView({
   }, [visibleLineIndices, rowVirtualizer]);
 
   useEffect(() => {
-    if (!lineStart || !preview || preview.isBinary) return;
+    if (!lineStart || !preview || preview.isBinary || isDiffActive) return;
     if (preview.path !== filePath) return;
     const targetIdx = Math.max(0, lineStart - 1);
     const raf = requestAnimationFrame(() => {
       scrollToSourceLine(targetIdx);
     });
     return () => cancelAnimationFrame(raf);
-  }, [lineStart, preview, filePath, scrollToSourceLine]);
+  }, [lineStart, preview, filePath, isDiffActive, scrollToSourceLine]);
+
+  const searchableLines = useMemo(
+    () => (isDiffActive ? inlineDiff.rows.map((r) => r.text) : sourceLines),
+    [isDiffActive, inlineDiff.rows, sourceLines]
+  );
 
   const { matches, matchesByLine, regexError } = useMemo(() => {
     if (!findOpen || !findQuery.trim()) {
@@ -411,11 +547,11 @@ export function FilePreviewTabView({
         regexError: false,
       };
     }
-    return findMatchesInLines(sourceLines, findQuery, {
+    return findMatchesInLines(searchableLines, findQuery, {
       caseSensitive,
       useRegex,
     });
-  }, [findOpen, findQuery, caseSensitive, useRegex, sourceLines]);
+  }, [findOpen, findQuery, caseSensitive, useRegex, searchableLines]);
 
   const handleFoldAll = useCallback(() => {
     if (foldRanges.size === 0) return;
@@ -458,6 +594,43 @@ export function FilePreviewTabView({
     });
   }, []);
 
+  const handleToggleDiff = useCallback(async () => {
+    if (!hasFileChanges || !matchedGitFile || !gitInfo?.repoRoot) return;
+    if (showDiff) {
+      setShowDiff(false);
+      return;
+    }
+    if (matchedGitFile.status === "??") {
+      pendingScrollFirstHunkRef.current = true;
+      setDiffText("");
+      setActiveHunkIdx(0);
+      setShowDiff(true);
+      return;
+    }
+    setLoadingDiff(true);
+    try {
+      const diff = await api.gitDiffFile(
+        gitInfo.repoRoot,
+        matchedGitFile.path,
+        false
+      );
+      if (!diff.trim()) {
+        // No actual diff to display — stay in preview mode without jumping
+        setShowDiff(false);
+        setDiffText(null);
+        return;
+      }
+      pendingScrollFirstHunkRef.current = true;
+      setDiffText(diff);
+      setActiveHunkIdx(0);
+      setShowDiff(true);
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      setLoadingDiff(false);
+    }
+  }, [hasFileChanges, matchedGitFile, gitInfo?.repoRoot, showDiff, onNotify]);
+
   const handleCopyPath = async () => {
     if (!filePath) return;
     try {
@@ -484,8 +657,11 @@ export function FilePreviewTabView({
       filePreviewCache.delete(activeFilePathRef.current);
     }
     setBreadcrumbRefreshTick((n) => n + 1);
+    if (showDiff) {
+      setDiffRefreshTick((n) => n + 1);
+    }
     onRefreshGit();
-  }, [onRefreshGit]);
+  }, [onRefreshGit, showDiff]);
 
   const virtualItems = rowVirtualizer.getVirtualItems();
   const totalSize = rowVirtualizer.getTotalSize();
@@ -525,7 +701,7 @@ export function FilePreviewTabView({
                   <Search className="h-3.5 w-3.5" />
                 </button>
               </Tooltip>
-              {foldRanges.size > 0 && (
+              {!isDiffActive && foldRanges.size > 0 && (
                 <>
                   <Tooltip content={t("filePreview.foldAll")}>
                     <button
@@ -551,14 +727,82 @@ export function FilePreviewTabView({
               )}
             </>
           )}
-          <button
-            type="button"
-            onClick={onOpenChangesTab}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-800/90 bg-zinc-900/80 px-2 text-caption text-zinc-200 transition hover:bg-zinc-800"
+          {isDiffActive && inlineDiff.hunkStartIndices.length > 1 && (
+            <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800/90 bg-zinc-900/70 px-1 py-0.5">
+              <Tooltip content={t("filePreview.prevChange")}>
+                <button
+                  type="button"
+                  onClick={() => jumpToHunk(activeHunkIdx - 1)}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <ChevronUp className="h-3 w-3" />
+                </button>
+              </Tooltip>
+              <span className="px-0.5 font-mono text-micro tabular-nums text-zinc-400">
+                {activeHunkIdx + 1}/{inlineDiff.hunkStartIndices.length}
+              </span>
+              <Tooltip content={t("filePreview.nextChange")}>
+                <button
+                  type="button"
+                  onClick={() => jumpToHunk(activeHunkIdx + 1)}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+          <Tooltip
+            content={
+              !hasFileChanges
+                ? t("filePreview.noChangesTooltip")
+                : showDiff
+                ? t("filePreview.hideChanges")
+                : t("filePreview.showChanges")
+            }
           >
-            <FileDiff className="h-3.5 w-3.5 text-zinc-400" />
-            <span>{t("filePreview.showChanges")}</span>
-          </button>
+            <button
+              type="button"
+              disabled={!hasFileChanges || loadingDiff}
+              onClick={() => void handleToggleDiff()}
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-caption transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                showDiff
+                  ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
+                  : "border-zinc-800/90 bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800"
+              }`}
+            >
+              {loadingDiff ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" />
+              ) : (
+                <FileDiff
+                  className={`h-3.5 w-3.5 ${
+                    showDiff ? "text-indigo-300" : "text-zinc-400"
+                  }`}
+                />
+              )}
+              <span>
+                {showDiff
+                  ? t("filePreview.hideChanges")
+                  : t("filePreview.showChanges")}
+              </span>
+              {hasFileChanges &&
+                matchedGitFile &&
+                (matchedGitFile.additions > 0 || matchedGitFile.deletions > 0) && (
+                  <span className="ml-0.5 flex items-center gap-1 font-mono text-micro tabular-nums">
+                    {matchedGitFile.additions > 0 && (
+                      <span className="text-emerald-400">
+                        +{matchedGitFile.additions}
+                      </span>
+                    )}
+                    {matchedGitFile.deletions > 0 && (
+                      <span className="text-rose-400">
+                        -{matchedGitFile.deletions}
+                      </span>
+                    )}
+                  </span>
+                )}
+            </button>
+          </Tooltip>
           {filePath && (
             <>
               <Tooltip content={t("conv.copyBlock")}>
@@ -773,103 +1017,191 @@ export function FilePreviewTabView({
                 className="min-w-max py-2"
                 style={{ paddingTop, paddingBottom }}
               >
-                {virtualItems.map((vItem) => {
-                  const idx = visibleLineIndices[vItem.index];
-                  const rawLine = sourceLines[idx] ?? "";
-                  const lineNum = idx + 1;
-                  const range = foldRanges.get(idx);
-                  const isFolded = foldedLines.has(idx);
-                  const isTargeted =
-                    preview.path === filePath &&
-                    lineStart !== undefined &&
-                    lineNum >= lineStart &&
-                    lineNum <= (lineEnd ?? lineStart);
-                  const lineMatches = matchesByLine.get(idx);
-                  const html = highlightedLines ? highlightedLines[idx] : null;
+                {isDiffActive
+                  ? virtualItems.map((vItem) => {
+                      const rowIdx = vItem.index;
+                      const row = inlineDiff.rows[rowIdx];
+                      if (!row) return null;
+                      const lineMatches = matchesByLine.get(rowIdx);
+                      const html = row.highlightedHtml;
+                      const rowBg =
+                        row.kind === "added"
+                          ? "preview-diff-added"
+                          : row.kind === "removed"
+                          ? "preview-diff-removed"
+                          : "hover:bg-zinc-800/30";
+                      const sign =
+                        row.kind === "added"
+                          ? "+"
+                          : row.kind === "removed"
+                          ? "-"
+                          : " ";
+                      const signClass =
+                        row.kind === "added"
+                          ? "preview-diff-sign-add"
+                          : row.kind === "removed"
+                          ? "preview-diff-sign-del"
+                          : "text-zinc-600";
 
-                  return (
-                    <div
-                      key={idx}
-                      style={{ height: rowHeight, lineHeight: `${rowHeight}px` }}
-                      className={`flex items-center pr-4 hover:bg-zinc-800/30 ${
-                        isTargeted ? "bg-indigo-500/15" : ""
-                      }`}
-                    >
-                      <div
-                        className={`flex shrink-0 select-none items-center justify-end gap-1 pr-2.5 text-micro tabular-nums text-zinc-500 ${
-                          sourceLines.length >= 10000 ? "w-16" : "w-14"
-                        }`}
-                      >
-                        <span className="w-3 text-center">
-                          {range ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleFoldLine(idx)}
-                              className="text-zinc-500 hover:text-zinc-200"
-                            >
-                              {isFolded ? (
-                                <ChevronRight className="h-3 w-3" />
+                      return (
+                        <div
+                          key={`diff-${rowIdx}`}
+                          style={{ height: rowHeight, lineHeight: `${rowHeight}px` }}
+                          className={`flex items-center pr-4 ${rowBg}`}
+                        >
+                          <div className="flex w-20 shrink-0 select-none items-center justify-end gap-1.5 pr-1.5 text-micro tabular-nums text-zinc-500">
+                            <span className="w-8 text-right opacity-75">
+                              {row.oldLineNumber ?? ""}
+                            </span>
+                            <span className="w-8 text-right opacity-75">
+                              {row.newLineNumber ?? ""}
+                            </span>
+                          </div>
+                          <span
+                            className={`w-4 shrink-0 select-none text-center font-semibold ${signClass}`}
+                          >
+                            {sign}
+                          </span>
+                          <div className="min-w-0 flex-1 whitespace-pre">
+                            {lineMatches && lineMatches.length > 0 ? (
+                              html ? (
+                                <span
+                                  dangerouslySetInnerHTML={{
+                                    __html: highlightHtmlWithMatches(
+                                      html,
+                                      lineMatches,
+                                      activeMatchIdx
+                                    ),
+                                  }}
+                                />
                               ) : (
-                                <ChevronDown className="h-3 w-3" />
-                              )}
-                            </button>
-                          ) : null}
-                        </span>
-                        <span>{lineNum}</span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 whitespace-pre">
-                        {lineMatches && lineMatches.length > 0 ? (
-                          html ? (
-                            <span
-                              dangerouslySetInnerHTML={{
-                                __html: highlightHtmlWithMatches(
-                                  html,
+                                splitPlainLineWithMatches(
+                                  row.text,
                                   lineMatches,
                                   activeMatchIdx
-                                ),
-                              }}
-                            />
-                          ) : (
-                            splitPlainLineWithMatches(
-                              rawLine,
-                              lineMatches,
-                              activeMatchIdx
-                            ).map((seg, si) =>
-                              seg.isMatch ? (
-                                <mark
-                                  key={si}
-                                  className={
-                                    seg.isActive
-                                      ? "preview-find-match-active"
-                                      : "preview-find-match"
-                                  }
-                                >
-                                  {seg.text}
-                                </mark>
-                              ) : (
-                                <span key={si}>{seg.text}</span>
+                                ).map((seg, si) =>
+                                  seg.isMatch ? (
+                                    <mark
+                                      key={si}
+                                      className={
+                                        seg.isActive
+                                          ? "preview-find-match-active"
+                                          : "preview-find-match"
+                                      }
+                                    >
+                                      {seg.text}
+                                    </mark>
+                                  ) : (
+                                    <span key={si}>{seg.text}</span>
+                                  )
+                                )
                               )
-                            )
-                          )
-                        ) : html ? (
-                          <span dangerouslySetInnerHTML={{ __html: html }} />
-                        ) : (
-                          rawLine || " "
-                        )}
-                        {isFolded && range && (
-                          <button
-                            type="button"
-                            onClick={() => toggleFoldLine(idx)}
-                            className="ml-2 rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 text-micro text-zinc-300"
+                            ) : html ? (
+                              <span dangerouslySetInnerHTML={{ __html: html }} />
+                            ) : (
+                              row.text || " "
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  : virtualItems.map((vItem) => {
+                      const idx = visibleLineIndices[vItem.index];
+                      const rawLine = sourceLines[idx] ?? "";
+                      const lineNum = idx + 1;
+                      const range = foldRanges.get(idx);
+                      const isFolded = foldedLines.has(idx);
+                      const isTargeted =
+                        preview.path === filePath &&
+                        lineStart !== undefined &&
+                        lineNum >= lineStart &&
+                        lineNum <= (lineEnd ?? lineStart);
+                      const lineMatches = matchesByLine.get(idx);
+                      const html = highlightedLines ? highlightedLines[idx] : null;
+
+                      return (
+                        <div
+                          key={idx}
+                          style={{ height: rowHeight, lineHeight: `${rowHeight}px` }}
+                          className={`flex items-center pr-4 hover:bg-zinc-800/30 ${
+                            isTargeted ? "bg-indigo-500/15" : ""
+                          }`}
+                        >
+                          <div
+                            className={`flex shrink-0 select-none items-center justify-end gap-1 pr-2.5 text-micro tabular-nums text-zinc-500 ${
+                              sourceLines.length >= 10000 ? "w-16" : "w-14"
+                            }`}
                           >
-                            ⋯ {range.endLine - range.startLine}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                            <span className="w-3 text-center">
+                              {range ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFoldLine(idx)}
+                                  className="text-zinc-500 hover:text-zinc-200"
+                                >
+                                  {isFolded ? (
+                                    <ChevronRight className="h-3 w-3" />
+                                  ) : (
+                                    <ChevronDown className="h-3 w-3" />
+                                  )}
+                                </button>
+                              ) : null}
+                            </span>
+                            <span>{lineNum}</span>
+                          </div>
+
+                          <div className="min-w-0 flex-1 whitespace-pre">
+                            {lineMatches && lineMatches.length > 0 ? (
+                              html ? (
+                                <span
+                                  dangerouslySetInnerHTML={{
+                                    __html: highlightHtmlWithMatches(
+                                      html,
+                                      lineMatches,
+                                      activeMatchIdx
+                                    ),
+                                  }}
+                                />
+                              ) : (
+                                splitPlainLineWithMatches(
+                                  rawLine,
+                                  lineMatches,
+                                  activeMatchIdx
+                                ).map((seg, si) =>
+                                  seg.isMatch ? (
+                                    <mark
+                                      key={si}
+                                      className={
+                                        seg.isActive
+                                          ? "preview-find-match-active"
+                                          : "preview-find-match"
+                                      }
+                                    >
+                                      {seg.text}
+                                    </mark>
+                                  ) : (
+                                    <span key={si}>{seg.text}</span>
+                                  )
+                                )
+                              )
+                            ) : html ? (
+                              <span dangerouslySetInnerHTML={{ __html: html }} />
+                            ) : (
+                              rawLine || " "
+                            )}
+                            {isFolded && range && (
+                              <button
+                                type="button"
+                                onClick={() => toggleFoldLine(idx)}
+                                className="ml-2 rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 text-micro text-zinc-300"
+                              >
+                                ⋯ {range.endLine - range.startLine}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
               </div>
             ) : null}
 

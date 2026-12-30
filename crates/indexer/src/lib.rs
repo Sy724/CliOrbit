@@ -250,6 +250,10 @@ impl SessionIndex {
             "ALTER TABLE workflow_runs ADD COLUMN base_commit_sha TEXT",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE session_continuations ADD COLUMN prefix_messages_json TEXT",
+            [],
+        );
 
         // Idempotently backfill workspace_aliases from historical worktree workflow runs
         let backfill_now = chrono::Utc::now().timestamp_millis();
@@ -779,9 +783,13 @@ impl SessionIndex {
                 .ok();
             if current_target_updated.is_none_or(|cur_u| child_updated_at >= cur_u) {
                 tx.execute(
-                    "INSERT OR REPLACE INTO session_continuations (
+                    "INSERT INTO session_continuations (
                         origin_session_id, target_session_id, target_native_id, created_at
-                    ) VALUES (?1, ?2, ?3, ?4)",
+                    ) VALUES (?1, ?2, ?3, ?4)
+                    ON CONFLICT(origin_session_id) DO UPDATE SET
+                        target_session_id = excluded.target_session_id,
+                        target_native_id = excluded.target_native_id,
+                        created_at = excluded.created_at",
                     params![&root_origin, &child_sid, &child_nid, now],
                 )?;
             }
@@ -859,10 +867,71 @@ impl SessionIndex {
             params![&root_origin, target_session_id, target_native_id, now],
         )?;
         conn.execute(
-            "INSERT OR REPLACE INTO session_continuations (
+            "INSERT INTO session_continuations (
+                origin_session_id, target_session_id, target_native_id, created_at
+            ) VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(origin_session_id) DO UPDATE SET
+                target_session_id = excluded.target_session_id,
+                target_native_id = excluded.target_native_id,
+                created_at = excluded.created_at",
+            params![&root_origin, target_session_id, target_native_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_rewrite_continuation(
+        &self,
+        origin_session_id: &str,
+        target_session_id: &str,
+        target_native_id: &str,
+        prefix_messages_json: &str,
+    ) -> Result<()> {
+        if origin_session_id == target_session_id {
+            return Ok(());
+        }
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let root_origin: String = conn
+            .query_row(
+                "SELECT origin_session_id FROM session_continuation_targets WHERE target_session_id = ?1 LIMIT 1",
+                [origin_session_id],
+                |r| r.get(0),
+            )
+            .ok()
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT origin_session_id FROM session_continuations WHERE target_session_id = ?1 LIMIT 1",
+                    [origin_session_id],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| origin_session_id.to_string());
+        if root_origin == target_session_id {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT OR IGNORE INTO session_continuation_targets (
                 origin_session_id, target_session_id, target_native_id, created_at
             ) VALUES (?1, ?2, ?3, ?4)",
             params![&root_origin, target_session_id, target_native_id, now],
+        )?;
+        conn.execute(
+            "INSERT INTO session_continuations (
+                origin_session_id, target_session_id, target_native_id, created_at, prefix_messages_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(origin_session_id) DO UPDATE SET
+                target_session_id = excluded.target_session_id,
+                target_native_id = excluded.target_native_id,
+                created_at = excluded.created_at,
+                prefix_messages_json = excluded.prefix_messages_json",
+            params![
+                &root_origin,
+                target_session_id,
+                target_native_id,
+                now,
+                prefix_messages_json
+            ],
         )?;
         Ok(())
     }
@@ -889,6 +958,22 @@ impl SessionIndex {
         })?;
         match rows.next() {
             Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns the stored JSON snapshot of prefix messages for a rewritten continuation, if any.
+    pub fn get_continuation_prefix(&self, origin_session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT prefix_messages_json
+             FROM session_continuations
+             WHERE origin_session_id = ?1
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([origin_session_id], |r| r.get::<_, Option<String>>(0))?;
+        match rows.next() {
+            Some(row) => Ok(row?),
             None => Ok(None),
         }
     }
@@ -1198,7 +1283,10 @@ impl SessionIndex {
 
         let sql = format!(
             "SELECT
-                s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
+                s.id, s.source, s.native_id,
+                CASE WHEN c.prefix_messages_json = '[]' AND t.id IS NOT NULL THEN t.title ELSE s.title END,
+                CASE WHEN c.prefix_messages_json = '[]' AND t.id IS NOT NULL THEN t.preview ELSE s.preview END,
+                s.workspace_path, s.git_branch,
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)) AS eff_updated_at,
                 CASE
@@ -1254,7 +1342,10 @@ impl SessionIndex {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT
-                s.id, s.source, s.native_id, s.title, s.preview, s.workspace_path, s.git_branch,
+                s.id, s.source, s.native_id,
+                CASE WHEN c.prefix_messages_json = '[]' AND t.id IS NOT NULL THEN t.title ELSE s.title END,
+                CASE WHEN c.prefix_messages_json = '[]' AND t.id IS NOT NULL THEN t.preview ELSE s.preview END,
+                s.workspace_path, s.git_branch,
                 s.models_json, s.created_at,
                 MAX(s.updated_at, COALESCE(t.updated_at, 0)),
                 CASE
@@ -2351,5 +2442,73 @@ mod tests {
             .unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "claude:s-main");
+    }
+
+    #[test]
+    fn rewrite_continuation_preserves_prefix_and_updates_turn1_title() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("index.sqlite");
+        let index = SessionIndex::open(&db).unwrap();
+
+        {
+            let conn = index.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, source, native_id, title, preview, workspace_path, created_at, updated_at, message_count, file_path, file_mtime, file_size)
+                 VALUES ('claude:orig', 'claude', 'orig', 'Old Title', 'Old Preview', '/tmp', 1000, 1000, 4, '/tmp/orig.jsonl', 1000, 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, source, native_id, title, preview, workspace_path, created_at, updated_at, message_count, file_path, file_mtime, file_size)
+                 VALUES ('claude:rw1', 'claude', 'rw1', 'New Title', 'New Preview', '/tmp', 2000, 2000, 2, '/tmp/rw1.jsonl', 2000, 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, source, native_id, title, preview, workspace_path, created_at, updated_at, message_count, file_path, file_mtime, file_size)
+                 VALUES ('claude:rw2', 'claude', 'rw2', 'Chained Title', 'Chained Preview', '/tmp', 3000, 3000, 4, '/tmp/rw2.jsonl', 3000, 100)",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Mid-conversation rewrite preserves prefix across subsequent set_continuation
+        let prefix = r#"[{"id":"u0","role":"user","timestamp":1000,"model":null,"usage":null,"blocks":[{"type":"text","text":"Keep me"}]}]"#;
+        index
+            .set_rewrite_continuation("claude:orig", "claude:rw1", "rw1", prefix)
+            .unwrap();
+        assert_eq!(
+            index.get_continuation_prefix("claude:orig").unwrap().as_deref(),
+            Some(prefix)
+        );
+        // Non-empty prefix keeps original session title/preview
+        let s_mid = index.get_session("claude:orig").unwrap().unwrap();
+        assert_eq!(s_mid.title, "Old Title");
+        assert_eq!(s_mid.preview, "Old Preview");
+
+        // Chaining a normal continuation onto rw1 keeps root origin's prefix intact
+        index
+            .set_continuation("claude:rw1", "claude:rw2", "rw2")
+            .unwrap();
+        assert_eq!(
+            index.get_continuation_prefix("claude:orig").unwrap().as_deref(),
+            Some(prefix)
+        );
+        let cont = index.get_continuation("claude:orig").unwrap().unwrap();
+        assert_eq!(cont.0, "claude:rw2");
+
+        // Rewriting Turn 1 ('[]') swaps displayed title/preview to the target session
+        index
+            .set_rewrite_continuation("claude:orig", "claude:rw1", "rw1", "[]")
+            .unwrap();
+        let s_t1 = index.get_session("claude:orig").unwrap().unwrap();
+        assert_eq!(s_t1.title, "New Title");
+        assert_eq!(s_t1.preview, "New Preview");
+        let list = index
+            .query_sessions(&SessionQuery::default())
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "New Title");
+        assert_eq!(list[0].preview, "New Preview");
     }
 }

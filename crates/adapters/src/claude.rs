@@ -1,7 +1,9 @@
 use crate::build_resume_command;
 use anyhow::Result;
 use serde_json::Value;
-use session_hub_core::adapter::{file_stat, parse_timestamp_ms, truncate_text, ParsedSession};
+use session_hub_core::adapter::{
+    file_stat, parse_timestamp_ms, strip_continuation_context_wrapper, truncate_text, ParsedSession,
+};
 use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
@@ -112,7 +114,21 @@ impl ClaudeAdapter {
                     if val.get("isSidechain").and_then(Value::as_bool) == Some(true) {
                         continue;
                     }
-                    let blocks = extract_claude_content_blocks(val.pointer("/message/content"));
+                    let blocks: Vec<ContentBlock> =
+                        extract_claude_content_blocks(val.pointer("/message/content"))
+                            .into_iter()
+                            .filter_map(|b| match b {
+                                ContentBlock::Text { text } => {
+                                    let cleaned = strip_continuation_context_wrapper(&text);
+                                    if cleaned.is_empty() {
+                                        None
+                                    } else {
+                                        Some(ContentBlock::Text { text: cleaned })
+                                    }
+                                }
+                                other => Some(other),
+                            })
+                            .collect();
                     if blocks.is_empty() {
                         continue;
                     }
@@ -717,5 +733,26 @@ mod tests {
         assert!(matches!(&msgs[1].blocks[0], ContentBlock::Thinking { text } if text == "Step A"));
         assert!(matches!(&msgs[1].blocks[1], ContentBlock::ToolCall { call_id: Some(id), arguments, .. } if id == "call_1" && arguments.contains("ls -la")));
         assert!(matches!(&msgs[1].blocks[2], ContentBlock::Text { text } if text == "Running check now"));
+    }
+
+    #[test]
+    fn strips_continuation_context_wrapper_from_claude_user_messages() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("projects/-Users-test-rw");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("sess-rw.jsonl");
+        let mut f = File::create(&file).unwrap();
+
+        writeln!(f, r#"{{"type":"user","uuid":"u1","sessionId":"sess-rw","cwd":"/tmp","timestamp":"2026-12-29T10:00:00Z","message":{{"role":"user","content":[{{"type":"text","text":"[CLIORBIT_CONTINUATION_CONTEXT]\nold ctx\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nRewritten question"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","uuid":"a1","sessionId":"sess-rw","timestamp":"2026-12-29T10:00:02Z","message":{{"id":"msg_rw","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"New answer"}}]}}}}"#).unwrap();
+
+        let adapter = ClaudeAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&file).unwrap().unwrap();
+        assert_eq!(parsed.summary.title, "Rewritten question");
+        assert!(!parsed.searchable_text.contains("CLIORBIT_CONTINUATION_CONTEXT"));
+
+        let msgs = adapter.parse_messages(&file).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Rewritten question"));
     }
 }

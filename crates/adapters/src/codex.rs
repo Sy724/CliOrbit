@@ -2,7 +2,9 @@ use crate::build_resume_command;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use session_hub_core::adapter::{file_stat, parse_timestamp_ms, truncate_text, ParsedSession};
+use session_hub_core::adapter::{
+    file_stat, parse_timestamp_ms, strip_continuation_context_wrapper, truncate_text, ParsedSession,
+};
 use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
@@ -265,7 +267,8 @@ impl CodexAdapter {
                     match sub_type {
                         "user_message" => {
                             if let Some(msg) = payload.get("message").and_then(Value::as_str) {
-                                let trimmed_msg = msg.trim();
+                                let cleaned = strip_continuation_context_wrapper(msg);
+                                let trimmed_msg = cleaned.as_str();
                                 if !trimmed_msg.is_empty()
                                     && !is_codex_injected_context(trimmed_msg)
                                     && last_user_text.as_deref() != Some(trimmed_msg)
@@ -411,7 +414,8 @@ impl CodexAdapter {
                                 }
                             } else if role == "user" {
                                 let text = extract_codex_message_text(payload.get("content"));
-                                let trimmed_text = text.trim();
+                                let cleaned = strip_continuation_context_wrapper(&text);
+                                let trimmed_text = cleaned.as_str();
                                 if !trimmed_text.is_empty()
                                     && !is_codex_injected_context(trimmed_text)
                                     && last_user_text.as_deref() != Some(trimmed_text)
@@ -1206,5 +1210,28 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Real user question"));
         assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "Real reply"));
+    }
+
+    #[test]
+    fn strips_continuation_context_wrapper_from_codex_user_messages() {
+        let tmp = TempDir::new().unwrap();
+        let sess_dir = tmp.path().join("sessions/2026/12/29");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let rollout = sess_dir.join("rollout-2026-12-29-rw.jsonl");
+        let mut f = File::create(&rollout).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-29T10:00:00Z","type":"session_meta","payload":{{"id":"rw-1","source":"cli","cwd":"/tmp"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-29T10:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"[CLIORBIT_CONTINUATION_CONTEXT]\nprior\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nRewritten codex question"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-29T10:00:02Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"[CLIORBIT_CONTINUATION_CONTEXT]\nprior\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nRewritten codex question"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-12-29T10:00:03Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"New codex reply"}}]}}}}"#).unwrap();
+
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let parsed = adapter.parse_summary_and_text(&rollout).unwrap().unwrap();
+        assert_eq!(parsed.summary.title, "Rewritten codex question");
+        assert!(!parsed.searchable_text.contains("CLIORBIT_CONTINUATION_CONTEXT"));
+
+        let msgs = adapter.parse_messages(&rollout).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(&msgs[0].blocks[0], ContentBlock::Text { text } if text == "Rewritten codex question"));
+        assert!(matches!(&msgs[1].blocks[0], ContentBlock::Text { text } if text == "New codex reply"));
     }
 }

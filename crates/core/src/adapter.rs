@@ -135,6 +135,22 @@ pub fn parse_timestamp_ms(s: &str) -> Option<i64> {
     None
 }
 
+/// Strip CliOrbit's internal `[CLIORBIT_CONTINUATION_CONTEXT]...[/CLIORBIT_CONTINUATION_CONTEXT]`
+/// wrapper block from a parsed user message so transcripts always display clean user prompts.
+pub fn strip_continuation_context_wrapper(raw: &str) -> String {
+    const CTX_OPEN: &str = "[CLIORBIT_CONTINUATION_CONTEXT]";
+    const CTX_CLOSE: &str = "[/CLIORBIT_CONTINUATION_CONTEXT]";
+    let mut cleaned = raw.to_string();
+    while let Some(start) = cleaned.find(CTX_OPEN) {
+        if let Some(rel_end) = cleaned[start..].find(CTX_CLOSE) {
+            cleaned.replace_range(start..start + rel_end + CTX_CLOSE.len(), "");
+        } else {
+            break;
+        }
+    }
+    cleaned.trim().to_string()
+}
+
 /// Return file (mtime_ms, size_bytes).
 pub fn file_stat(path: &Path) -> Result<(i64, u64)> {
     let meta = std::fs::metadata(path)?;
@@ -146,4 +162,16 @@ pub fn file_stat(path: &Path) -> Result<(i64, u64)> {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     Ok((mtime, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_continuation_context_wrapper;
+
+    #[test]
+    fn strips_continuation_context_wrapper() {
+        let wrapped = "[CLIORBIT_CONTINUATION_CONTEXT]\nprior context\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nHello world";
+        assert_eq!(strip_continuation_context_wrapper(wrapped), "Hello world");
+        assert_eq!(strip_continuation_context_wrapper("Plain prompt"), "Plain prompt");
+    }
 }

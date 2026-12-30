@@ -13,11 +13,12 @@ import {
 } from "lucide-react";
 import {
   api,
-  filterEffortOptions,
+  clampEffortToModel,
   getExecutionModeOptions,
   SOURCE_META,
 } from "../api";
 import { useI18n } from "../i18n";
+import type { SourceComposerPref } from "../settings";
 import { pathBasename } from "../utils/path";
 import { parsePromptAttachments } from "../utils/attachments";
 import { isImeComposingKeyEvent } from "../utils/ime";
@@ -37,6 +38,8 @@ interface HandoffModalProps {
   draft: HandoffDraft;
   clis: DetectedCli[];
   defaultExecutionMode: ExecutionMode;
+  defaultReasoningEffort: ReasoningEffort;
+  composerPrefsBySource: Partial<Record<CliSource, SourceComposerPref>>;
   onConfirm: (params: {
     targetSource: CliSource;
     workspacePath: string | null;
@@ -53,6 +56,8 @@ export function HandoffModal({
   draft,
   clis,
   defaultExecutionMode,
+  defaultReasoningEffort,
+  composerPrefsBySource,
   onConfirm,
   onClose,
 }: HandoffModalProps) {
@@ -63,12 +68,14 @@ export function HandoffModal({
     trackedClis.find((c) => c.installed)?.source ??
     "claude";
 
+  const initialPref = composerPrefsBySource[preferredOther];
   const [targetSource, setTargetSource] = useState<CliSource>(preferredOther);
   const [executionMode, setExecutionMode] =
     useState<ExecutionMode>(defaultExecutionMode);
-  const [reasoningEffort, setReasoningEffort] =
-    useState<ReasoningEffort>("default");
-  const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    initialPref?.reasoningEffort ?? defaultReasoningEffort
+  );
+  const [model, setModel] = useState(initialPref?.model ?? "");
   const [models, setModels] = useState<CliModelOption[]>([]);
   const [prompt, setPrompt] = useState(draft.prompt);
   const [includePointer, setIncludePointer] = useState(
@@ -79,9 +86,16 @@ export function HandoffModal({
   const [isAiSummary, setIsAiSummary] = useState(false);
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
+  const didMountSourceRef = useRef(false);
 
   useEffect(() => {
-    setModel("");
+    if (didMountSourceRef.current) {
+      const saved = composerPrefsBySource[targetSource];
+      setModel(saved?.model ?? "");
+      setReasoningEffort(saved?.reasoningEffort ?? defaultReasoningEffort);
+    } else {
+      didMountSourceRef.current = true;
+    }
     let cancelled = false;
     api
       .listCliModels(targetSource)
@@ -94,12 +108,14 @@ export function HandoffModal({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetSource]);
 
   useEffect(() => {
-    const allowed = filterEffortOptions(models, model, locale);
-    if (!allowed.some((o) => o.value === reasoningEffort)) {
-      setReasoningEffort("default");
+    if (models.length === 0) return;
+    const clamped = clampEffortToModel(models, model, reasoningEffort, locale);
+    if (clamped !== reasoningEffort) {
+      setReasoningEffort(clamped);
     }
   }, [models, model, locale, reasoningEffort]);
 

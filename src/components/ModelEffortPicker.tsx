@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { filterEffortOptions, resolveEffectiveModelId } from "../api";
+import { clampEffortToModel, filterEffortOptions, resolveEffectiveModelId } from "../api";
 import { useI18n } from "../i18n";
 import type { CliModelOption, ReasoningEffort } from "../types";
 
@@ -128,9 +128,9 @@ export function ModelEffortPicker({
 
   const handleSelectModel = (nextModelId: string) => {
     onChangeModel(nextModelId);
-    const allowed = filterEffortOptions(models, nextModelId, locale);
-    if (!allowed.some((o) => o.value === reasoningEffort)) {
-      onChangeEffort("default");
+    const clamped = clampEffortToModel(models, nextModelId, reasoningEffort, locale);
+    if (clamped !== reasoningEffort) {
+      onChangeEffort(clamped);
     }
     setView("slider");
   };

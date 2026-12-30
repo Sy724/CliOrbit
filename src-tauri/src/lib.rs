@@ -33,9 +33,9 @@ use session_hub_core::{
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
     agy_cli_has_trajectory, build_ai_handoff_synthesis_prompt, build_handoff_draft,
-    build_handoff_draft_with_transcript, codex_thread_has_active_writer, wrap_ai_handoff_result,
-    discover_models_for_source, extract_touched_files, ChatManager, ChatRequest, ChatStreamEvent,
-    CliModelOption, HandoffDraft,
+    build_handoff_draft_with_transcript, build_rewrite_context, codex_thread_has_active_writer,
+    wrap_ai_handoff_result, discover_models_for_source, extract_touched_files, ChatManager,
+    ChatRequest, ChatStreamEvent, CliModelOption, HandoffDraft,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -285,6 +285,7 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
     if let Ok(Some((_target_sid, target_native_id, target_file_opt))) =
         index.get_continuation(id)
     {
+        let rewrite_prefix_opt = index.get_continuation_prefix(id).ok().flatten();
         let target_path = target_file_opt.or_else(|| match summary.source {
             CliSource::Agy => dirs::home_dir().map(|h| {
                 h.join(".gemini/antigravity-cli/brain")
@@ -300,13 +301,23 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
             let p = Path::new(tp);
             if p.is_file() {
                 if let Ok(cont_msgs) = adapter.parse_messages(p) {
-                    let norm_origin = summary.file_path.replace('\\', "/");
-                    let norm_target = tp.replace('\\', "/");
-                    let is_agy_desktop_to_cli = summary.source == CliSource::Agy
-                        && norm_origin.contains("/.gemini/antigravity/")
-                        && norm_target.contains("/.gemini/antigravity-cli/");
-                    messages =
-                        merge_continuation_messages(messages, cont_msgs, is_agy_desktop_to_cli);
+                    if let Some(prefix_json) = rewrite_prefix_opt {
+                        let mut combined: Vec<SessionMessage> =
+                            serde_json::from_str(&prefix_json).unwrap_or_default();
+                        for (idx, mut m) in cont_msgs.into_iter().enumerate() {
+                            m.id = format!("rw-{idx}-{}", m.id);
+                            combined.push(m);
+                        }
+                        messages = combined;
+                    } else {
+                        let norm_origin = summary.file_path.replace('\\', "/");
+                        let norm_target = tp.replace('\\', "/");
+                        let is_agy_desktop_to_cli = summary.source == CliSource::Agy
+                            && norm_origin.contains("/.gemini/antigravity/")
+                            && norm_target.contains("/.gemini/antigravity-cli/");
+                        messages =
+                            merge_continuation_messages(messages, cont_msgs, is_agy_desktop_to_cli);
+                    }
                 }
             }
         }
@@ -405,6 +416,7 @@ async fn ai_summarize_handoff(
         reasoning_effort: session_hub_core::ReasoningEffort::Low,
         fork_session: false,
         max_turns: Some(1),
+        rewrite_from_message_index: None,
         attachments: Vec::new(),
         prompt: synthesis_prompt,
     };
@@ -533,8 +545,70 @@ async fn send_chat_message(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|nid| format!("{}:{nid}", request.source.as_str()));
+        let mut rewrite_prefix_json: Option<String> = None;
 
-        if request.source == CliSource::Agy {
+        if let Some(cutoff) = request.rewrite_from_message_index {
+            let Some(origin_id) = fallback_origin_id.clone() else {
+                let _ = app.emit(
+                    "chat-stream",
+                    &ChatStreamEvent::Completed {
+                        run_id,
+                        exit_code: -1,
+                        native_session_id: None,
+                        session_id: None,
+                        error: Some("重写消息缺少原会话标识".to_string()),
+                    },
+                );
+                return;
+            };
+            linked_origin_session_id = Some(origin_id.clone());
+
+            let idx_for_load = index.clone();
+            let origin_for_load = origin_id.clone();
+            let detail_res = tokio::task::spawn_blocking(move || {
+                load_detail(&idx_for_load, &origin_for_load)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+
+            let detail = match detail_res {
+                Ok(d) => d,
+                Err(err) => {
+                    let _ = app.emit(
+                        "chat-stream",
+                        &ChatStreamEvent::Completed {
+                            run_id,
+                            exit_code: -1,
+                            native_session_id: None,
+                            session_id: Some(origin_id),
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+            };
+
+            let end = cutoff.min(detail.messages.len());
+            let prefix = detail.messages[..end].to_vec();
+            let prefix_json =
+                serde_json::to_string(&prefix).unwrap_or_else(|_| "[]".to_string());
+            rewrite_prefix_json = Some(prefix_json);
+
+            if !prefix.is_empty() {
+                let context_body = build_rewrite_context(
+                    &prefix,
+                    detail.summary.workspace_path.as_deref(),
+                    &detail.summary.title,
+                );
+                request.prompt = format!(
+                    "[CLIORBIT_CONTINUATION_CONTEXT]\n{context_body}\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\n{}",
+                    request.prompt.trim()
+                );
+            }
+            request.native_session_id = None;
+            request.fork_session = false;
+        } else if request.source == CliSource::Agy {
             if let Some(native_id) = request.native_session_id.clone() {
                 if !native_id.trim().is_empty() {
                     let origin_id = format!("agy:{native_id}");
@@ -647,6 +721,7 @@ async fn send_chat_message(
         let index_for_emit = index.clone();
         let origin_for_emit = linked_origin_session_id.clone();
         let fallback_for_emit = fallback_origin_id.clone();
+        let rewrite_prefix_for_emit = rewrite_prefix_json.clone();
         let res = chat_manager
             .run_turn(request, move |mut ev| {
                 if let ChatStreamEvent::Completed {
@@ -659,42 +734,73 @@ async fn send_chat_message(
                 }
                 let effective_origin = origin_for_emit.as_ref().or(fallback_for_emit.as_ref());
                 if let Some(origin_id) = effective_origin {
-                    match &mut ev {
-                        ChatStreamEvent::SessionResolved {
-                            native_session_id,
-                            session_id,
-                            ..
-                        } => {
-                            if origin_for_emit.is_some() || session_id != origin_id {
-                                let _ = index_for_emit.set_continuation(
-                                    origin_id,
-                                    session_id,
-                                    native_session_id,
-                                );
+                    if let Some(ref prefix_json) = rewrite_prefix_for_emit {
+                        match &mut ev {
+                            ChatStreamEvent::SessionResolved { session_id, .. } => {
+                                // Do not commit rewrite continuation yet — keep original session intact on cancel/error
                                 *session_id = origin_id.clone();
                             }
-                        }
-                        ChatStreamEvent::Completed {
-                            native_session_id,
-                            session_id,
-                            ..
-                        } => {
-                            let should_link = origin_for_emit.is_some()
-                                || session_id.as_deref().is_some_and(|sid| sid != origin_id);
-                            if should_link {
-                                if let (Some(target_nid), Some(target_sid)) =
-                                    (native_session_id.as_ref(), session_id.as_ref())
-                                {
-                                    let _ = index_for_emit.set_continuation(
-                                        origin_id,
-                                        target_sid,
-                                        target_nid,
-                                    );
+                            ChatStreamEvent::Completed {
+                                exit_code,
+                                error,
+                                native_session_id,
+                                session_id,
+                                ..
+                            } => {
+                                if *exit_code == 0 && error.is_none() {
+                                    if let (Some(target_nid), Some(target_sid)) =
+                                        (native_session_id.as_ref(), session_id.as_ref())
+                                    {
+                                        let _ = index_for_emit.set_rewrite_continuation(
+                                            origin_id,
+                                            target_sid,
+                                            target_nid,
+                                            prefix_json,
+                                        );
+                                    }
                                 }
                                 *session_id = Some(origin_id.clone());
                             }
+                            _ => {}
                         }
-                        _ => {}
+                    } else {
+                        match &mut ev {
+                            ChatStreamEvent::SessionResolved {
+                                native_session_id,
+                                session_id,
+                                ..
+                            } => {
+                                if origin_for_emit.is_some() || session_id != origin_id {
+                                    let _ = index_for_emit.set_continuation(
+                                        origin_id,
+                                        session_id,
+                                        native_session_id,
+                                    );
+                                    *session_id = origin_id.clone();
+                                }
+                            }
+                            ChatStreamEvent::Completed {
+                                native_session_id,
+                                session_id,
+                                ..
+                            } => {
+                                let should_link = origin_for_emit.is_some()
+                                    || session_id.as_deref().is_some_and(|sid| sid != origin_id);
+                                if should_link {
+                                    if let (Some(target_nid), Some(target_sid)) =
+                                        (native_session_id.as_ref(), session_id.as_ref())
+                                    {
+                                        let _ = index_for_emit.set_continuation(
+                                            origin_id,
+                                            target_sid,
+                                            target_nid,
+                                        );
+                                    }
+                                    *session_id = Some(origin_id.clone());
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 let _ = app_emit.emit("chat-stream", &ev);

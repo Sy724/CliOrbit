@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Loader2, Paperclip, Shield, Slash, Square } from "lucide-react";
 import {
   api,
-  filterEffortOptions,
+  clampEffortToModel,
   getExecutionModeOptions,
 } from "../api";
 import { useI18n } from "../i18n";
@@ -150,18 +150,16 @@ export function ChatComposer({
     };
   }, [source]);
 
-  const availableEfforts = useMemo(
-    () => filterEffortOptions(models, model, locale),
-    [models, model, locale]
-  );
   const modeOptions = useMemo(() => getExecutionModeOptions(locale), [locale]);
 
-  // If switching to a model that doesn't support current effort (e.g. xhigh on Claude), reset to default
+  // If switching to a model that doesn't support current effort, clamp to the nearest supported stop
   useEffect(() => {
-    if (!availableEfforts.some((o) => o.value === reasoningEffort)) {
-      onChangeEffort("default");
+    if (models.length === 0) return;
+    const clamped = clampEffortToModel(models, model, reasoningEffort, locale);
+    if (clamped !== reasoningEffort) {
+      onChangeEffort(clamped);
     }
-  }, [availableEfforts, reasoningEffort, onChangeEffort]);
+  }, [models, model, reasoningEffort, locale, onChangeEffort]);
 
   const slashQuery = useMemo(() => {
     if (!text.startsWith("/")) return null;

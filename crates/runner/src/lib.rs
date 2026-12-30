@@ -23,7 +23,7 @@ use tokio::sync::{oneshot, RwLock};
 
 pub use handoff::{
     build_ai_handoff_synthesis_prompt, build_handoff_draft, build_handoff_draft_with_transcript,
-    extract_touched_files, wrap_ai_handoff_result, HandoffDraft,
+    build_rewrite_context, extract_touched_files, wrap_ai_handoff_result, HandoffDraft,
 };
 
 /// Returns true if `agy` CLI's own store (`~/.gemini/antigravity-cli`) contains
@@ -158,6 +158,8 @@ pub struct ChatRequest {
     pub fork_session: bool,
     #[serde(default)]
     pub max_turns: Option<u32>,
+    #[serde(default)]
+    pub rewrite_from_message_index: Option<usize>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachment>,
     pub prompt: String,
@@ -1591,6 +1593,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::High,
             fork_session: false,
             max_turns: Some(1),
+            rewrite_from_message_index: None,
             attachments: Vec::new(),
             prompt: "hello".into(),
         };
@@ -1613,6 +1616,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Xhigh,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: Vec::new(),
             prompt: "hi".into(),
         };
@@ -1631,6 +1635,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: true,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: Vec::new(),
             prompt: "continue".into(),
         };
@@ -1654,6 +1659,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Medium,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: Vec::new(),
             prompt: "你好".into(),
         };
@@ -1851,6 +1857,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: attachments.clone(),
             prompt: prompt_with_block.clone(),
         });
@@ -1876,6 +1883,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: attachments.clone(),
             prompt: "Review".into(),
         });
@@ -1901,6 +1909,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: attachments.clone(),
             prompt: "Follow up".into(),
         });
@@ -1921,6 +1930,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: true,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments: attachments.clone(),
             prompt: "Fork".into(),
         });
@@ -1941,6 +1951,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::Default,
             fork_session: false,
             max_turns: None,
+            rewrite_from_message_index: None,
             attachments,
             prompt: "Check".into(),
         });

@@ -10,7 +10,6 @@ import {
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Activity,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -18,14 +17,17 @@ import {
   ArrowUp,
   Bot,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileDiff,
   GitBranch,
   List,
   ListFilter,
   PanelLeftOpen,
   PanelRight,
+  Pencil,
   Pin,
   Plus,
   Terminal,
@@ -41,6 +43,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { pathBasename } from "../utils/path";
+import { isImeComposingKeyEvent } from "../utils/ime";
 import { Tooltip } from "./Tooltip";
 import type {
   ActiveChatTurn,
@@ -56,7 +59,10 @@ import type {
   SessionMessage,
   SessionSummary,
 } from "../types";
-import { parsePromptAttachments } from "../utils/attachments";
+import {
+  buildPromptWithAttachments,
+  parsePromptAttachments,
+} from "../utils/attachments";
 import { MessageAttachmentList } from "./AttachmentStrip";
 import { ChatComposer } from "./ChatComposer";
 import {
@@ -68,6 +74,12 @@ import { SummaryCard } from "./SummaryCard";
 import { TurnMinimap, type TurnNode } from "./TurnMinimap";
 import type { ConversationTurn } from "../turnChanges";
 import { dragRegionAttr, titlebarDragProps } from "../windowDrag";
+
+type TurnProcessItem =
+  | { kind: "thinking"; text: string }
+  | { kind: "commentary"; text: string }
+  | { kind: "tool_call"; block: Extract<ContentBlock, { type: "tool_call" }> }
+  | { kind: "tool_result"; block: Extract<ContentBlock, { type: "tool_result" }> };
 
 interface ConversationViewProps {
   detail: SessionDetail | null;
@@ -102,6 +114,11 @@ interface ConversationViewProps {
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
   onSendFollowUp: (prompt: string, attachments?: FileAttachment[]) => void;
+  onRewriteMessage?: (
+    rawMessageIndex: number,
+    prompt: string,
+    attachments?: FileAttachment[]
+  ) => void;
   onStartComposedChat: (prompt: string, attachments?: FileAttachment[]) => void;
   onCancelTurn: (runId: string) => void;
   onRetryTurn: (turn: ActiveChatTurn) => void;
@@ -148,6 +165,7 @@ export function ConversationView({
   onChangeMode,
   onChangeEffort,
   onSendFollowUp,
+  onRewriteMessage,
   onStartComposedChat,
   onCancelTurn,
   onRetryTurn,
@@ -162,6 +180,7 @@ export function ConversationView({
 }: ConversationViewProps) {
   const { t } = useI18n();
   const [showTools, setShowTools] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const titleMenuRef = useRef<HTMLDivElement>(null);
   const summaryBtnRef = useRef<HTMLButtonElement>(null);
@@ -187,8 +206,16 @@ export function ConversationView({
     setJumpedIndex(null);
     setTitleMenuOpen(false);
     setActiveMessageIndex(0);
+    setEditingMessageId(null);
     jumpLockUntilRef.current = 0;
   }, [detail?.summary.id]);
+
+  // Exit inline rewrite editing when a new turn starts
+  useEffect(() => {
+    if (activeTurn) {
+      setEditingMessageId(null);
+    }
+  }, [activeTurn?.runId]);
 
   // Close title action menu on outside click / Escape
   useEffect(() => {
@@ -333,45 +360,69 @@ export function ConversationView({
 
   // conversationTurns and inferredProjectRoot are computed in App.tsx and shared with WorkspaceTabDrawer
 
-  // Collect runtime blocks (thinking / tool_call / tool_result) per turn so clean mode
-  // can offer an inline one-click "Runtime · N steps" expandable drawer per turn.
-  const turnRuntimeByTurn = useMemo(() => {
+  // Collect chronological intermediate process items (thinking / commentary / tool_call / tool_result)
+  // per turn so clean mode folds everything before the final answer into one collapsible drawer.
+  const turnProcessByTurn = useMemo(() => {
     const map = new Map<
       number,
-      { blocks: ContentBlock[]; stepCount: number; lastAssistantMsgId: string | null; hasAssistantText: boolean }
+      {
+        items: TurnProcessItem[];
+        thinkingChars: number;
+        toolCallCount: number;
+        stepCount: number;
+        finalAssistantMsgId: string | null;
+        hasAssistantText: boolean;
+      }
     >();
     if (!detail) return map;
     for (const turn of conversationTurns) {
-      const blocks: ContentBlock[] = [];
-      let toolCalls = 0;
-      let thinkingBlocks = 0;
-      let lastAssistantMsgId: string | null = null;
-      let hasAssistantText = false;
+      let lastAssistantWithText: string | null = null;
+      let lastAssistantAny: string | null = null;
+      for (let i = turn.startIndex; i <= turn.endIndex; i++) {
+        const m = effectiveMessages[i];
+        if (!m || m.role !== "assistant") continue;
+        lastAssistantAny = m.id;
+        if (m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) {
+          lastAssistantWithText = m.id;
+        }
+      }
+      const finalAssistantMsgId = lastAssistantWithText ?? lastAssistantAny;
+      const hasAssistantText = lastAssistantWithText !== null;
+
+      const items: TurnProcessItem[] = [];
+      let thinkingCount = 0;
+      let thinkingChars = 0;
+      let commentaryCount = 0;
+      let toolCallCount = 0;
+
       for (let i = turn.startIndex; i <= turn.endIndex; i++) {
         const m = effectiveMessages[i];
         if (!m || m.role === "user") continue;
-        if (m.role === "assistant") {
-          lastAssistantMsgId = m.id;
-          if (m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) {
-            hasAssistantText = true;
-          }
-        }
+        const isFinal = m.id === finalAssistantMsgId;
         for (const b of m.blocks) {
-          if (b.type === "tool_call") {
-            toolCalls += 1;
-            blocks.push(b);
+          if (b.type === "thinking" && b.text.trim().length > 0) {
+            thinkingCount += 1;
+            thinkingChars += b.text.length;
+            items.push({ kind: "thinking", text: b.text });
+          } else if (!isFinal && b.type === "text" && b.text.trim().length > 0) {
+            commentaryCount += 1;
+            items.push({ kind: "commentary", text: b.text });
+          } else if (b.type === "tool_call") {
+            toolCallCount += 1;
+            items.push({ kind: "tool_call", block: b });
           } else if (b.type === "tool_result") {
-            blocks.push(b);
-          } else if (b.type === "thinking" && b.text.trim().length > 0) {
-            thinkingBlocks += 1;
-            blocks.push(b);
+            items.push({ kind: "tool_result", block: b });
           }
         }
       }
+
+      const rawStepCount = thinkingCount + commentaryCount + toolCallCount;
       map.set(turn.turnNumber, {
-        blocks,
-        stepCount: toolCalls > 0 ? toolCalls : thinkingBlocks,
-        lastAssistantMsgId,
+        items,
+        thinkingChars,
+        toolCallCount,
+        stepCount: rawStepCount > 0 ? rawStepCount : items.length,
+        finalAssistantMsgId,
         hasAssistantText,
       });
     }
@@ -381,20 +432,45 @@ export function ConversationView({
   const visibleMessages = useMemo(() => {
     if (!detail) return [];
     if (showTools) return effectiveMessages;
-    // Also preserve the last assistant card of any turn that only has runtime/tool steps (no text reply yet)
-    const runtimeOnlyFallbackIds = new Set<string>();
-    for (const info of turnRuntimeByTurn.values()) {
-      if (!info.hasAssistantText && info.stepCount > 0 && info.lastAssistantMsgId) {
-        runtimeOnlyFallbackIds.add(info.lastAssistantMsgId);
+    const turnFinalAssistantIds = new Set<string>();
+    for (const info of turnProcessByTurn.values()) {
+      if (info.finalAssistantMsgId) {
+        turnFinalAssistantIds.add(info.finalAssistantMsgId);
       }
     }
-    return effectiveMessages.filter(
-      (m) =>
-        (m.role !== "tool" &&
-          m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)) ||
-        runtimeOnlyFallbackIds.has(m.id)
-    );
-  }, [detail, effectiveMessages, showTools, turnRuntimeByTurn]);
+    const turnRawIds = new Set<string>();
+    for (const turn of conversationTurns) {
+      for (let i = turn.startIndex; i <= turn.endIndex; i++) {
+        const rawMsg = effectiveMessages[i];
+        if (rawMsg) turnRawIds.add(rawMsg.id);
+      }
+    }
+    return effectiveMessages.filter((m) => {
+      if (m.role === "user") {
+        return m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0);
+      }
+      if (turnFinalAssistantIds.has(m.id)) {
+        return true;
+      }
+      if (
+        !turnRawIds.has(m.id) &&
+        m.role !== "tool" &&
+        m.blocks.some((b) => b.type === "text" && b.text.trim().length > 0)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [detail, effectiveMessages, showTools, turnProcessByTurn, conversationTurns]);
+
+  // Map message ID -> raw 0-based index in effectiveMessages (detail.messages) for rewrite cutoff
+  const rawIndexByMsgId = useMemo(() => {
+    const map = new Map<string, number>();
+    effectiveMessages.forEach((m, idx) => {
+      map.set(m.id, idx);
+    });
+    return map;
+  }, [effectiveMessages]);
 
   // Map visible message index -> ConversationTurn for instant click linkage
   const turnByMsgIndex = useMemo(() => {
@@ -1144,39 +1220,61 @@ export function ConversationView({
                       (() => {
                         const turnForMsg = turnForRow;
                         const isSummary = summaryMsgIndices.has(vRow.index);
-                        const turnRuntime = turnForMsg
-                          ? turnRuntimeByTurn.get(turnForMsg.turnNumber)
+                        const turnProcess = turnForMsg
+                          ? turnProcessByTurn.get(turnForMsg.turnNumber)
                           : undefined;
                         const isTurnActive =
                           selectedTurnNumber !== null &&
                           turnForMsg?.turnNumber === selectedTurnNumber &&
                           (msg!.role === "user" || isSummary);
+                        const rawIdx = rawIndexByMsgId.get(msg!.id) ?? null;
                         return (
                           <MessageCard
                             message={msg!}
                             msgIndex={vRow.index}
+                            rawMessageIndex={rawIdx}
                             highlighted={isHighlighted}
                             turnSelected={isTurnActive}
                             isTurnSummary={isSummary}
                             turnChangeCount={turnForMsg?.changes.length ?? 0}
                             turnNumber={turnForMsg?.turnNumber ?? null}
-                            turnRuntimeBlocks={
+                            turnProcessItems={
                               !showTools && isSummary
-                                ? turnRuntime?.blocks ?? []
+                                ? turnProcess?.items ?? []
                                 : []
                             }
-                            turnRuntimeStepCount={
+                            turnThinkingChars={
                               !showTools && isSummary
-                                ? turnRuntime?.stepCount ?? 0
+                                ? turnProcess?.thinkingChars ?? 0
+                                : 0
+                            }
+                            turnToolCount={
+                              !showTools && isSummary
+                                ? turnProcess?.toolCallCount ?? 0
+                                : 0
+                            }
+                            turnStepCount={
+                              !showTools && isSummary
+                                ? turnProcess?.stepCount ?? 0
                                 : 0
                             }
                             showTools={showTools}
                             workspacePath={
                               inferredProjectRoot ?? summary.workspacePath
                             }
+                            isEditing={editingMessageId === msg!.id}
+                            isTurnRunning={activeTurn?.status === "running"}
+                            canRewrite={Boolean(onRewriteMessage && rawIdx !== null)}
                             onOpenFile={handleOpenFileInDrawer}
                             onSelectMessage={handleMessageClick}
                             onOpenTurnChanges={openTurnChangesInDrawer}
+                            onStartEdit={() => setEditingMessageId(msg!.id)}
+                            onCancelEdit={() => setEditingMessageId(null)}
+                            onSubmitRewrite={(idx, prompt, attachments) => {
+                              setEditingMessageId(null);
+                              onRewriteMessage?.(idx, prompt, attachments);
+                            }}
+                            onNotify={onNotify}
                           />
                         );
                       })()
@@ -1242,55 +1340,178 @@ export function ConversationView({
 const MessageCard = memo(function MessageCard({
   message,
   msgIndex,
+  rawMessageIndex,
   highlighted,
   turnSelected,
   isTurnSummary,
   turnChangeCount,
   turnNumber,
-  turnRuntimeBlocks,
-  turnRuntimeStepCount,
+  turnProcessItems,
+  turnThinkingChars,
+  turnToolCount,
+  turnStepCount,
   showTools,
   workspacePath,
+  isEditing,
+  isTurnRunning,
+  canRewrite,
   onOpenFile,
   onSelectMessage,
   onOpenTurnChanges,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitRewrite,
+  onNotify,
 }: {
   message: SessionMessage;
   msgIndex: number;
+  rawMessageIndex: number | null;
   highlighted?: boolean;
   turnSelected?: boolean;
   isTurnSummary?: boolean;
   turnChangeCount: number;
   turnNumber: number | null;
-  turnRuntimeBlocks: ContentBlock[];
-  turnRuntimeStepCount: number;
+  turnProcessItems: TurnProcessItem[];
+  turnThinkingChars: number;
+  turnToolCount: number;
+  turnStepCount: number;
   showTools: boolean;
   workspacePath: string | null;
+  isEditing: boolean;
+  isTurnRunning: boolean;
+  canRewrite: boolean;
   onOpenFile: (target: FilePreviewTarget) => void;
   onSelectMessage: (idx: number, role: SessionMessage["role"]) => void;
   onOpenTurnChanges: (turnNumber: number) => void;
+  onStartEdit: () => void;
+  onCancelEdit: () => void;
+  onSubmitRewrite: (
+    rawMessageIndex: number,
+    prompt: string,
+    attachments?: FileAttachment[]
+  ) => void;
+  onNotify: (msg: string) => void;
 }) {
   const { locale, t } = useI18n();
-  const [showTurnRuntime, setShowTurnRuntime] = useState(false);
+  const [showTurnProcess, setShowTurnProcess] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [draftText, setDraftText] = useState("");
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
+
   const isUser = message.role === "user";
   const isTool = message.role === "tool";
   const isAssistant = !isUser && !isTool;
+
+  const userRawText = useMemo(() => {
+    if (!isUser) return "";
+    return message.blocks
+      .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
+      .map((b) => b.text)
+      .join("\n\n");
+  }, [isUser, message.blocks]);
+
+  const parsedUser = useMemo(
+    () => (isUser ? parsePromptAttachments(userRawText) : { paths: [], text: "" }),
+    [isUser, userRawText]
+  );
+
+  useEffect(() => {
+    if (isEditing) {
+      setDraftText(parsedUser.text || userRawText);
+      requestAnimationFrame(() => {
+        const el = editTextareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+    }
+  }, [isEditing, parsedUser.text, userRawText]);
+
+  const hasProcessDrawer =
+    !showTools && Boolean(isTurnSummary) && turnProcessItems.length > 0;
+
   const visibleBlocks = message.blocks.filter(
     (block) =>
       showTools ||
       (block.type !== "tool_call" &&
         block.type !== "tool_result" &&
-        !(turnRuntimeStepCount > 0 && block.type === "thinking"))
+        !(hasProcessDrawer && block.type === "thinking"))
   );
   const hasVisibleText = visibleBlocks.some(
     (block) => block.type === "text" && block.text.trim().length > 0
   );
 
+  const copyText = useMemo(() => {
+    if (isUser) {
+      return (parsedUser.text || userRawText).trim();
+    }
+    return visibleBlocks
+      .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
+      .map((b) => b.text)
+      .join("\n\n")
+      .trim();
+  }, [isUser, parsedUser.text, userRawText, visibleBlocks]);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!copyText) return;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleConfirmRewrite = () => {
+    if (rawMessageIndex === null) return;
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    const attachmentStubs: FileAttachment[] = parsedUser.paths.map((p) => ({
+      path: p,
+      name: pathBasename(p),
+      size: 0,
+      isImage: false,
+    }));
+    const composed = buildPromptWithAttachments(trimmed, attachmentStubs);
+    onSubmitRewrite(
+      rawMessageIndex,
+      composed,
+      attachmentStubs.length > 0 ? attachmentStubs : undefined
+    );
+  };
+
+  const processMetaParts = useMemo(() => {
+    const parts: string[] = [];
+    if (turnToolCount > 0) {
+      parts.push(t("conv.thinkingProcessTools", { count: turnToolCount }));
+    } else if (turnStepCount > 0) {
+      parts.push(t("conv.thinkingProcessSteps", { count: turnStepCount }));
+    }
+    if (turnThinkingChars > 0) {
+      parts.push(t("conv.thinkingChars", { count: turnThinkingChars }));
+    }
+    return parts.join(" · ");
+  }, [turnToolCount, turnStepCount, turnThinkingChars, t]);
+
+  const timestampStr = message.timestamp
+    ? formatTimestamp(message.timestamp, locale)
+    : "";
+
   return (
     <div className={`flex w-full ${isUser ? "justify-end" : "justify-start"}`}>
-      <div className="group/msg relative w-fit max-w-full min-w-0">
+      <div
+        className={`group/msg relative min-w-0 ${
+          isEditing ? "w-full max-w-2xl" : "w-fit max-w-full"
+        }`}
+      >
         <div
           onClick={(e) => {
+            if (isEditing) return;
             const sel = window.getSelection();
             if (sel && sel.toString().length > 0) return;
             const targetEl = e.target as HTMLElement | null;
@@ -1300,7 +1521,9 @@ const MessageCard = memo(function MessageCard({
           className={`rounded-2xl border px-4 py-3 transition ${
             isUser ? "rounded-tr-sm" : "rounded-tl-sm"
           } ${isAssistant ? "cursor-pointer" : ""} ${
-            highlighted
+            isEditing
+              ? "msg-user-card border-indigo-400/70 ring-1 ring-indigo-500/30"
+              : highlighted
               ? "border-amber-400 ring-2 ring-amber-400/35 bg-amber-950/15"
               : turnSelected
               ? "msg-card-selected border-indigo-400/70 ring-1 ring-indigo-500/30"
@@ -1332,29 +1555,6 @@ const MessageCard = memo(function MessageCard({
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2 text-zinc-500">
-                {!showTools && isTurnSummary && turnRuntimeStepCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowTurnRuntime((v) => !v);
-                    }}
-                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-medium transition ${
-                      showTurnRuntime
-                        ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
-                        : "border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-200"
-                    }`}
-                  >
-                    <Activity className="h-3 w-3" />
-                    <span>
-                      {showTurnRuntime
-                        ? t("conv.turnRuntimeHide")
-                        : t("conv.turnRuntimeBadge", {
-                            count: turnRuntimeStepCount,
-                          })}
-                    </span>
-                  </button>
-                )}
                 {isTurnSummary && turnNumber !== null && turnChangeCount > 0 && (
                   <Tooltip content={t("conv.turnChangesTooltip")} side="top">
                     <button
@@ -1385,77 +1585,249 @@ const MessageCard = memo(function MessageCard({
             </div>
           )}
 
-          <div className="min-w-0 space-y-2.5">
-            {!showTools && showTurnRuntime && turnRuntimeBlocks.length > 0 && (
-              <div className="space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-                {turnRuntimeBlocks.map((block, idx) => (
+          {isUser && isEditing ? (
+            <div className="space-y-2.5">
+              {parsedUser.paths.length > 0 && (
+                <MessageAttachmentList
+                  paths={parsedUser.paths}
+                  onOpenFile={onOpenFile}
+                />
+              )}
+              <textarea
+                ref={editTextareaRef}
+                value={draftText}
+                onChange={(e) => setDraftText(e.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                  lastCompositionEndRef.current = performance.now();
+                }}
+                onKeyDown={(e) => {
+                  const imeActive = isImeComposingKeyEvent(
+                    e,
+                    composingRef.current,
+                    lastCompositionEndRef.current
+                  );
+                  if (e.key === "Escape" && !imeActive) {
+                    e.preventDefault();
+                    onCancelEdit();
+                    return;
+                  }
+                  if (
+                    (e.metaKey || e.ctrlKey) &&
+                    e.key === "Enter" &&
+                    !imeActive
+                  ) {
+                    e.preventDefault();
+                    handleConfirmRewrite();
+                  }
+                }}
+                rows={Math.min(10, Math.max(3, draftText.split("\n").length + 1))}
+                placeholder={t("conv.rewritePlaceholder")}
+                style={{ fontSize: "var(--hub-font-size)" }}
+                className="w-full resize-y rounded-lg border border-zinc-700/80 bg-zinc-950/80 px-3 py-2 leading-relaxed text-zinc-100 placeholder-zinc-500 outline-none focus:border-indigo-500/70"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-zinc-400">
+                <span>{t("conv.rewriteHint")}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onCancelEdit}
+                    className="rounded-lg border border-zinc-700/80 bg-zinc-800/70 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-700 hover:text-zinc-100"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!draftText.trim() || isTurnRunning}
+                    onClick={handleConfirmRewrite}
+                    className="rounded-lg bg-indigo-500 px-3 py-1 text-xs font-medium text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {t("conv.rewriteSubmit")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-0 space-y-2.5">
+              {/* Single collapsed-by-default disclosure bar for intermediate thinking, commentary, and tool steps */}
+              {hasProcessDrawer && (
+                <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowTurnProcess((v) => !v);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-caption text-zinc-400 transition hover:text-zinc-200"
+                  >
+                    {showTurnProcess ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <Brain className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                    <span>{t("conv.thinkingProcessLabel")}</span>
+                    {processMetaParts && (
+                      <span className="ml-auto shrink-0 font-mono text-micro text-zinc-500">
+                        {processMetaParts}
+                      </span>
+                    )}
+                  </button>
+                  {showTurnProcess && (
+                    <div className="space-y-2 border-t border-zinc-800/70 px-3 py-2.5">
+                      {turnProcessItems.map((item, idx) => {
+                        if (item.kind === "thinking") {
+                          return (
+                            <pre
+                              key={`proc-${idx}`}
+                              className="max-h-80 overflow-auto rounded-md border border-purple-500/20 bg-purple-950/10 px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-zinc-400"
+                            >
+                              {item.text}
+                            </pre>
+                          );
+                        }
+                        if (item.kind === "commentary") {
+                          return (
+                            <div
+                              key={`proc-${idx}`}
+                              className="rounded-md border border-zinc-800/70 bg-zinc-900/50 px-2.5 py-1.5 text-caption text-zinc-400"
+                            >
+                              <MarkdownRenderer
+                                content={item.text}
+                                workspacePath={workspacePath}
+                                onOpenFile={onOpenFile}
+                              />
+                            </div>
+                          );
+                        }
+                        return (
+                          <BlockView
+                            key={`proc-${idx}`}
+                            block={item.block}
+                            workspacePath={workspacePath}
+                            onOpenFile={onOpenFile}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+              {!hasVisibleText && hasProcessDrawer && !showTurnProcess && (
+                <div className="text-caption text-zinc-500">
+                  {t("conv.turnRuntimeOnly", { count: turnStepCount })}
+                </div>
+              )}
+              {visibleBlocks.map((block, idx) => {
+                if (isUser && block.type === "text") {
+                  const parsed = parsePromptAttachments(block.text);
+                  if (parsed.paths.length > 0) {
+                    return (
+                      <div key={idx}>
+                        <MessageAttachmentList
+                          paths={parsed.paths}
+                          onOpenFile={onOpenFile}
+                        />
+                        {parsed.text && (
+                          <MarkdownRenderer
+                            content={parsed.text}
+                            workspacePath={workspacePath}
+                            onOpenFile={onOpenFile}
+                          />
+                        )}
+                      </div>
+                    );
+                  }
+                }
+                return (
                   <BlockView
-                    key={`rt-${idx}`}
+                    key={idx}
                     block={block}
                     workspacePath={workspacePath}
                     onOpenFile={onOpenFile}
                   />
-                ))}
-              </div>
-            )}
-            {!hasVisibleText &&
-              !showTools &&
-              turnRuntimeStepCount > 0 &&
-              !showTurnRuntime && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowTurnRuntime(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3 py-2 text-left text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
-                >
-                  <Activity className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>
-                    {t("conv.turnRuntimeOnly", { count: turnRuntimeStepCount })}
-                  </span>
-                </button>
-              )}
-            {visibleBlocks.map((block, idx) => {
-              if (isUser && block.type === "text") {
-                const parsed = parsePromptAttachments(block.text);
-                if (parsed.paths.length > 0) {
-                  return (
-                    <div key={idx}>
-                      <MessageAttachmentList
-                        paths={parsed.paths}
-                        onOpenFile={onOpenFile}
-                      />
-                      {parsed.text && (
-                        <MarkdownRenderer
-                          content={parsed.text}
-                          workspacePath={workspacePath}
-                          onOpenFile={onOpenFile}
-                        />
-                      )}
-                    </div>
-                  );
-                }
-              }
-              return (
-                <BlockView
-                  key={idx}
-                  block={block}
-                  workspacePath={workspacePath}
-                  onOpenFile={onOpenFile}
-                />
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
-        {message.timestamp && (
-          <span
-            className={`pointer-events-none absolute top-full z-10 mt-0.5 select-none whitespace-nowrap px-1.5 text-micro tabular-nums text-zinc-500 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 ${
+
+        {/* Hover action bar: timestamp ALWAYS on inner side, action buttons ALWAYS on outer side */}
+        {!isEditing && (copyText || timestampStr || (isUser && canRewrite)) && (
+          <div
+            className={`pointer-events-none absolute top-full z-10 flex items-center gap-1.5 pt-1 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
               isUser ? "right-0.5" : "left-0.5"
             }`}
           >
-            {formatTimestamp(message.timestamp, locale)}
-          </span>
+            {isUser ? (
+              <>
+                {timestampStr && (
+                  <span className="px-1 text-micro tabular-nums text-zinc-500">
+                    {timestampStr}
+                  </span>
+                )}
+                {copyText && (
+                  <Tooltip content={copied ? t("conv.copiedBlock") : t("conv.copyMessage")} side="bottom">
+                    <button
+                      type="button"
+                      onClick={(e) => void handleCopy(e)}
+                      aria-label={t("conv.copyMessage")}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800/80 hover:text-zinc-200"
+                    >
+                      {copied ? (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
+                  </Tooltip>
+                )}
+                {canRewrite && (
+                  <Tooltip content={t("conv.editMessage")} side="bottom">
+                    <button
+                      type="button"
+                      disabled={isTurnRunning}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onStartEdit();
+                      }}
+                      aria-label={t("conv.editMessage")}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800/80 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </Tooltip>
+                )}
+              </>
+            ) : (
+              <>
+                {copyText && (
+                  <Tooltip content={copied ? t("conv.copiedBlock") : t("conv.copyMessage")} side="bottom">
+                    <button
+                      type="button"
+                      onClick={(e) => void handleCopy(e)}
+                      aria-label={t("conv.copyMessage")}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800/80 hover:text-zinc-200"
+                    >
+                      {copied ? (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
+                  </Tooltip>
+                )}
+                {timestampStr && (
+                  <span className="px-1 text-micro tabular-nums text-zinc-500">
+                    {timestampStr}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>

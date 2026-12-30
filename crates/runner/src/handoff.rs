@@ -610,6 +610,85 @@ fn clip_single_line(s: &str, max_chars: usize) -> String {
     clip(&flat, max_chars)
 }
 
+/// Build a concise prior-conversation context block used when rewriting an earlier user message.
+/// Preserves chronological user/assistant text (prioritizing the most recent turns within ~14,000 chars)
+/// and notes touched files without injecting noisy raw tool output.
+pub fn build_rewrite_context(
+    prefix_messages: &[SessionMessage],
+    workspace_path: Option<&str>,
+    title: &str,
+) -> String {
+    const MAX_TOTAL_CHARS: usize = 14_000;
+    const MAX_ENTRY_CHARS: usize = 3_000;
+
+    let mut touched_files: BTreeSet<String> = BTreeSet::new();
+    let mut entries: Vec<String> = Vec::new();
+
+    for msg in prefix_messages {
+        let mut text_parts: Vec<String> = Vec::new();
+        for block in &msg.blocks {
+            match block {
+                ContentBlock::Text { text } => {
+                    let t = text.trim();
+                    if !t.is_empty() {
+                        text_parts.push(t.to_string());
+                    }
+                }
+                ContentBlock::ToolCall { arguments, .. } => {
+                    extract_file_paths_from_json(arguments, &mut touched_files);
+                }
+                _ => {}
+            }
+        }
+        if text_parts.is_empty() {
+            continue;
+        }
+        let role = match msg.role {
+            MessageRole::User => "USER",
+            MessageRole::Assistant => "ASSISTANT",
+            MessageRole::System => "SYSTEM",
+            MessageRole::Tool => continue,
+        };
+        let joined = collapse_code_fences(&text_parts.join("\n"));
+        entries.push(format!("{role}: {}", clip(&joined, MAX_ENTRY_CHARS)));
+    }
+
+    let mut kept_rev: Vec<String> = Vec::new();
+    let mut used_chars: usize = 0;
+    let mut omitted = 0usize;
+    for entry in entries.into_iter().rev() {
+        let len = entry.chars().count();
+        if !kept_rev.is_empty() && used_chars + len > MAX_TOTAL_CHARS {
+            omitted += 1;
+            continue;
+        }
+        used_chars += len + 2;
+        kept_rev.push(entry);
+    }
+    kept_rev.reverse();
+
+    let mut out = String::new();
+    out.push_str("以下是重写消息之前的历史对话上下文，请直接基于这些背景响应用户紧随其后的新消息（无需复述背景）：\n");
+    if !title.trim().is_empty() {
+        out.push_str(&format!("- 会话主题：{}\n", title.trim()));
+    }
+    if let Some(ws) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("- 工作目录：`{ws}`\n"));
+    }
+    if !touched_files.is_empty() {
+        let files: Vec<String> = touched_files.into_iter().take(20).collect();
+        out.push_str(&format!("- 已涉及文件：{}\n", files.join(", ")));
+    }
+    if omitted > 0 {
+        out.push_str(&format!("\n（较早的 {omitted} 条消息已省略以控制上下文长度）\n"));
+    }
+    if !kept_rev.is_empty() {
+        out.push('\n');
+        out.push_str(&kept_rev.join("\n\n"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,5 +885,43 @@ mod tests {
         assert!(draft.prompt.contains("不要修改数据库表结构"));
         assert!(draft.prompt.contains("最近报错现场"));
         assert!(draft.prompt.contains("error[E0308]"));
+    }
+
+    #[test]
+    fn builds_rewrite_context_prioritizing_recent_turns() {
+        let msgs = vec![
+            SessionMessage {
+                id: "1".into(),
+                role: MessageRole::User,
+                timestamp: None,
+                model: None,
+                usage: None,
+                blocks: vec![ContentBlock::Text {
+                    text: "First question".into(),
+                }],
+            },
+            SessionMessage {
+                id: "2".into(),
+                role: MessageRole::Assistant,
+                timestamp: None,
+                model: None,
+                usage: None,
+                blocks: vec![
+                    ContentBlock::ToolCall {
+                        name: "Edit".into(),
+                        call_id: None,
+                        arguments: r#"{"file_path":"/repo/src/main.rs"}"#.into(),
+                    },
+                    ContentBlock::Text {
+                        text: "First answer".into(),
+                    },
+                ],
+            },
+        ];
+        let ctx = build_rewrite_context(&msgs, Some("/repo"), "Demo");
+        assert!(ctx.contains("Demo"));
+        assert!(ctx.contains("First question"));
+        assert!(ctx.contains("First answer"));
+        assert!(ctx.contains("/repo/src/main.rs"));
     }
 }

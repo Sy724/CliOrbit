@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Bell,
+  Brain,
   Languages,
   Monitor,
   Moon,
@@ -18,7 +19,7 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { api, getExecutionModeOptions } from "../api";
+import { api, getExecutionModeOptions, getReasoningEffortOptions } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { SelectField } from "./SelectField";
 import type { UpdaterUiState } from "./UpdateModal";
@@ -29,7 +30,12 @@ import type {
   ThemeMode,
   UiFontOption,
 } from "../settings";
-import type { ExecutionMode, PromptTemplate, TerminalApp } from "../types";
+import type {
+  ExecutionMode,
+  PromptTemplate,
+  ReasoningEffort,
+  TerminalApp,
+} from "../types";
 import { getTerminalAppOptions, isWindows } from "../utils/platform";
 
 interface SettingsModalProps {
@@ -355,7 +361,7 @@ export function SettingsModal({
               <Terminal className="h-3.5 w-3.5" />
               {locale === "en" ? "Terminal & Permissions" : "终端与执行权限"}
             </h3>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="mb-1.5 block text-caption text-zinc-400">
                   {t("settings.terminal")}
@@ -394,7 +400,31 @@ export function SettingsModal({
                   ))}
                 </SelectField>
               </div>
+              <div>
+                <label className="mb-1.5 flex items-center gap-1 text-caption text-zinc-400">
+                  <Brain className="h-3 w-3" />
+                  {t("settings.defaultEffort")}
+                </label>
+                <SelectField
+                  value={settings.defaultReasoningEffort}
+                  onChange={(e) =>
+                    patch(
+                      "defaultReasoningEffort",
+                      e.target.value as ReasoningEffort
+                    )
+                  }
+                >
+                  {getReasoningEffortOptions(locale).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.shortLabel}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
             </div>
+            <p className="text-caption text-zinc-500">
+              {t("settings.defaultEffortHint")}
+            </p>
           </section>
           )}
 

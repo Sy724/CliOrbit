@@ -398,6 +398,38 @@
   box-shadow: inset 0 0 0 1px rgba(180, 83, 9, 0.85);
 }
 
+/* Inline diff rows inside file preview (4-theme + Windows 1x DPI compatible) */
+.preview-diff-added {
+  background: rgba(16, 185, 129, 0.13);
+  box-shadow: inset 2px 0 0 rgba(52, 211, 153, 0.75);
+}
+.preview-diff-removed {
+  background: rgba(244, 63, 94, 0.14);
+  box-shadow: inset 2px 0 0 rgba(251, 113, 133, 0.75);
+  color: rgba(254, 205, 211, 0.88);
+}
+.preview-diff-sign-add {
+  color: #34d399;
+}
+.preview-diff-sign-del {
+  color: #fb7185;
+}
+:root[data-theme="light"] .preview-diff-added {
+  background: rgba(16, 185, 129, 0.14);
+  box-shadow: inset 2px 0 0 rgba(5, 150, 105, 0.72);
+}
+:root[data-theme="light"] .preview-diff-removed {
+  background: rgba(244, 63, 94, 0.11);
+  box-shadow: inset 2px 0 0 rgba(225, 29, 72, 0.7);
+  color: #9f1239;
+}
+:root[data-theme="light"] .preview-diff-sign-add {
+  color: #059669;
+}
+:root[data-theme="light"] .preview-diff-sign-del {
+  color: #e11d48;
+}
+
 /* ================= Apple design layer ================= */
 @theme inline {
   --text-micro: 10.5px;

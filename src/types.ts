@@ -274,6 +274,7 @@ export interface ChatRequest {
   model: string | null;
   executionMode: ExecutionMode;
   reasoningEffort: ReasoningEffort;
+  rewriteFromMessageIndex?: number | null;
   attachments?: FileAttachment[];
   prompt: string;
 }
@@ -368,6 +369,7 @@ export interface ActiveChatTurn {
   error: string | null;
   resolvedSessionId: string | null;
   baseMessageCount: number | null;
+  rewriteFromMessageIndex?: number | null;
 }
 
 export interface GitChangedFile {

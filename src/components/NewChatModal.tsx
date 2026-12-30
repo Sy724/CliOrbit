@@ -10,11 +10,12 @@ import {
 } from "lucide-react";
 import {
   api,
-  filterEffortOptions,
+  clampEffortToModel,
   getExecutionModeOptions,
   SOURCE_META,
 } from "../api";
 import { useI18n } from "../i18n";
+import type { SourceComposerPref } from "../settings";
 import { isImeComposingKeyEvent } from "../utils/ime";
 import { isWindows } from "../utils/platform";
 import { ModelEffortPicker } from "./ModelEffortPicker";
@@ -34,6 +35,8 @@ interface NewChatModalProps {
   defaultSource?: CliSource | null;
   defaultWorkspace: string | null;
   defaultExecutionMode: ExecutionMode;
+  defaultReasoningEffort: ReasoningEffort;
+  composerPrefsBySource: Partial<Record<CliSource, SourceComposerPref>>;
   onStart: (params: {
     source: CliSource;
     workspacePath: string;
@@ -51,6 +54,8 @@ export function NewChatModal({
   defaultSource,
   defaultWorkspace,
   defaultExecutionMode,
+  defaultReasoningEffort,
+  composerPrefsBySource,
   onStart,
   onClose,
 }: NewChatModalProps) {
@@ -62,20 +67,23 @@ export function NewChatModal({
       ? defaultSource
       : trackedClis.find((c) => c.installed)?.source ?? "claude";
 
+  const initialPref = composerPrefsBySource[preferredDefault];
   const [source, setSource] = useState<CliSource>(preferredDefault);
   const [workspacePath, setWorkspacePath] = useState(
     defaultWorkspace ?? workspaces[0]?.workspacePath ?? ""
   );
   const [executionMode, setExecutionMode] =
     useState<ExecutionMode>(defaultExecutionMode);
-  const [reasoningEffort, setReasoningEffort] =
-    useState<ReasoningEffort>("default");
-  const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    initialPref?.reasoningEffort ?? defaultReasoningEffort
+  );
+  const [model, setModel] = useState(initialPref?.model ?? "");
   const [models, setModels] = useState<CliModelOption[]>([]);
   const [prompt, setPrompt] = useState("");
   const [pickingDir, setPickingDir] = useState(false);
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
+  const didMountSourceRef = useRef(false);
 
   const selectedCliInstalled =
     trackedClis.length === 0 ||
@@ -91,7 +99,13 @@ export function NewChatModal({
   }, [trackedClis, source, preferredDefault]);
 
   useEffect(() => {
-    setModel("");
+    if (didMountSourceRef.current) {
+      const saved = composerPrefsBySource[source];
+      setModel(saved?.model ?? "");
+      setReasoningEffort(saved?.reasoningEffort ?? defaultReasoningEffort);
+    } else {
+      didMountSourceRef.current = true;
+    }
     let cancelled = false;
     api
       .listCliModels(source)
@@ -104,12 +118,14 @@ export function NewChatModal({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source]);
 
   useEffect(() => {
-    const allowed = filterEffortOptions(models, model, locale);
-    if (!allowed.some((o) => o.value === reasoningEffort)) {
-      setReasoningEffort("default");
+    if (models.length === 0) return;
+    const clamped = clampEffortToModel(models, model, reasoningEffort, locale);
+    if (clamped !== reasoningEffort) {
+      setReasoningEffort(clamped);
     }
   }, [models, model, locale, reasoningEffort]);
 

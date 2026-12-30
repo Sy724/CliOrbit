@@ -640,6 +640,178 @@ export function splitPlainLineWithMatches(
   return segments;
 }
 
+export interface InlineDiffRow {
+  kind: "context" | "added" | "removed";
+  oldLineNumber: number | null;
+  newLineNumber: number | null;
+  text: string;
+  highlightedHtml: string | null;
+}
+
+export interface InlineDiffResult {
+  rows: InlineDiffRow[];
+  hunkStartIndices: number[];
+  additions: number;
+  deletions: number;
+}
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * Merge a unified git diff (from `git diff HEAD -- <file>`) with the current file's
+ * lines & syntax-highlighted HTML into a flat virtualizable row list.
+ */
+export function buildInlineDiffRows(
+  sourceLines: string[],
+  highlightedLines: string[] | null,
+  unifiedDiff: string,
+  isUntracked: boolean
+): InlineDiffResult {
+  if (isUntracked) {
+    const rows: InlineDiffRow[] = sourceLines.map((text, idx) => ({
+      kind: "added",
+      oldLineNumber: null,
+      newLineNumber: idx + 1,
+      text,
+      highlightedHtml: highlightedLines ? highlightedLines[idx] ?? null : null,
+    }));
+    return {
+      rows,
+      hunkStartIndices: rows.length > 0 ? [0] : [],
+      additions: rows.length,
+      deletions: 0,
+    };
+  }
+
+  const diffLines = unifiedDiff.replace(/\r\n/g, "\n").split("\n");
+  const hunks: Array<{
+    oldStart: number;
+    oldCount: number;
+    newStart: number;
+    newCount: number;
+    body: string[];
+  }> = [];
+
+  let currentHunk: (typeof hunks)[number] | null = null;
+  for (const line of diffLines) {
+    const m = HUNK_HEADER_RE.exec(line);
+    if (m) {
+      currentHunk = {
+        oldStart: Number(m[1]),
+        oldCount: m[2] !== undefined ? Number(m[2]) : 1,
+        newStart: Number(m[3]),
+        newCount: m[4] !== undefined ? Number(m[4]) : 1,
+        body: [],
+      };
+      hunks.push(currentHunk);
+      continue;
+    }
+    if (!currentHunk) continue;
+    if (line.startsWith("\\")) {
+      // "\ No newline at end of file"
+      continue;
+    }
+    if (line.startsWith(" ") || line.startsWith("+") || line.startsWith("-")) {
+      currentHunk.body.push(line);
+    }
+  }
+
+  if (hunks.length === 0) {
+    return { rows: [], hunkStartIndices: [], additions: 0, deletions: 0 };
+  }
+
+  const rows: InlineDiffRow[] = [];
+  let curOld = 1;
+  let curNew = 1;
+  let additions = 0;
+  let deletions = 0;
+
+  for (const hunk of hunks) {
+    const emitUntilNew =
+      hunk.newCount === 0 ? hunk.newStart : Math.max(0, hunk.newStart - 1);
+    while (curNew <= emitUntilNew && curNew <= sourceLines.length) {
+      const idx0 = curNew - 1;
+      rows.push({
+        kind: "context",
+        oldLineNumber: curOld,
+        newLineNumber: curNew,
+        text: sourceLines[idx0] ?? "",
+        highlightedHtml: highlightedLines ? highlightedLines[idx0] ?? null : null,
+      });
+      curOld += 1;
+      curNew += 1;
+    }
+
+    if (hunk.oldStart > 0 && curOld < hunk.oldStart) {
+      curOld = hunk.oldStart;
+    }
+
+    for (const line of hunk.body) {
+      const prefix = line[0];
+      const payload = line.slice(1);
+      if (prefix === " ") {
+        const idx0 = curNew - 1;
+        const hasSource = idx0 >= 0 && idx0 < sourceLines.length;
+        rows.push({
+          kind: "context",
+          oldLineNumber: curOld,
+          newLineNumber: curNew,
+          text: hasSource ? sourceLines[idx0] : payload,
+          highlightedHtml:
+            hasSource && highlightedLines ? highlightedLines[idx0] ?? null : null,
+        });
+        curOld += 1;
+        curNew += 1;
+      } else if (prefix === "-") {
+        rows.push({
+          kind: "removed",
+          oldLineNumber: curOld,
+          newLineNumber: null,
+          text: payload,
+          highlightedHtml: null,
+        });
+        curOld += 1;
+        deletions += 1;
+      } else if (prefix === "+") {
+        const idx0 = curNew - 1;
+        const hasSource = idx0 >= 0 && idx0 < sourceLines.length;
+        rows.push({
+          kind: "added",
+          oldLineNumber: null,
+          newLineNumber: curNew,
+          text: hasSource ? sourceLines[idx0] : payload,
+          highlightedHtml:
+            hasSource && highlightedLines ? highlightedLines[idx0] ?? null : null,
+        });
+        curNew += 1;
+        additions += 1;
+      }
+    }
+  }
+
+  while (curNew <= sourceLines.length) {
+    const idx0 = curNew - 1;
+    rows.push({
+      kind: "context",
+      oldLineNumber: curOld,
+      newLineNumber: curNew,
+      text: sourceLines[idx0] ?? "",
+      highlightedHtml: highlightedLines ? highlightedLines[idx0] ?? null : null,
+    });
+    curOld += 1;
+    curNew += 1;
+  }
+
+  const hunkStartIndices: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].kind !== "context" && (i === 0 || rows[i - 1].kind === "context")) {
+      hunkStartIndices.push(i);
+    }
+  }
+
+  return { rows, hunkStartIndices, additions, deletions };
+}
+
 /**
  * Split single-pass highlight.js HTML into per-line balanced HTML strings,
  * closing open <span> tags at line end and reopening them on the next line.

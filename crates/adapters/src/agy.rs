@@ -2,7 +2,9 @@ use crate::build_resume_command;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use session_hub_core::adapter::{file_stat, parse_timestamp_ms, truncate_text, ParsedSession};
+use session_hub_core::adapter::{
+    file_stat, parse_timestamp_ms, strip_continuation_context_wrapper, truncate_text, ParsedSession,
+};
 use session_hub_core::{
     CliAdapter, CliSource, ContentBlock, MessageRole, SessionMessage, SessionSummary, TokenUsage,
     TurnUsageRecord,
@@ -497,7 +499,7 @@ fn clean_agy_user_content(raw: &str) -> String {
 
     // Desktop Antigravity wraps user messages in <USER_REQUEST>...</USER_REQUEST>
     // followed by <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks.
-    let mut cleaned = if let Some(start) = trimmed.find("<USER_REQUEST>") {
+    let cleaned = if let Some(start) = trimmed.find("<USER_REQUEST>") {
         let after_start = &trimmed[start + "<USER_REQUEST>".len()..];
         if let Some(end) = after_start.find("</USER_REQUEST>") {
             after_start[..end].trim().to_string()
@@ -522,14 +524,7 @@ fn clean_agy_user_content(raw: &str) -> String {
     };
 
     // Strip internal CliOrbit desktop->CLI continuation context wrapper so only the user's real prompt is shown
-    const CTX_OPEN: &str = "[CLIORBIT_CONTINUATION_CONTEXT]";
-    const CTX_CLOSE: &str = "[/CLIORBIT_CONTINUATION_CONTEXT]";
-    if let Some(start) = cleaned.find(CTX_OPEN) {
-        if let Some(rel_end) = cleaned[start..].find(CTX_CLOSE) {
-            cleaned.replace_range(start..start + rel_end + CTX_CLOSE.len(), "");
-            cleaned = cleaned.trim().to_string();
-        }
-    }
+    let mut cleaned = strip_continuation_context_wrapper(&cleaned);
 
     // Also clean legacy automatic continuation wrapper
     const LEGACY_MARKER: &str = "请基于以上历史对话上下文，直接处理以下最新消息：";
@@ -878,5 +873,11 @@ mod tests {
                 Some("/Users/sy/Code/app".to_string())
             );
         }
+    }
+
+    #[test]
+    fn strips_continuation_context_wrapper_in_agy_user_content() {
+        let raw = "[CLIORBIT_CONTINUATION_CONTEXT]\nprior history\n[/CLIORBIT_CONTINUATION_CONTEXT]\n\nRewritten prompt";
+        assert_eq!(clean_agy_user_content(raw), "Rewritten prompt");
     }
 }

@@ -433,6 +433,51 @@ export function filterEffortOptions(
   );
 }
 
+const EFFORT_RANK: Record<Exclude<ReasoningEffort, "default">, number> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  xhigh: 3,
+};
+
+export function clampEffortToModel(
+  models: CliModelOption[],
+  selectedModelId: string,
+  effort: ReasoningEffort,
+  locale: Locale = "zh"
+): ReasoningEffort {
+  if (models.length === 0) return effort;
+  const allowed = filterEffortOptions(models, selectedModelId, locale);
+  if (allowed.some((o) => o.value === effort)) {
+    return effort;
+  }
+  if (effort === "default") {
+    return "default";
+  }
+  const nonDefault = allowed.filter(
+    (o): o is { value: Exclude<ReasoningEffort, "default">; label: string; shortLabel: string } =>
+      o.value !== "default"
+  );
+  if (nonDefault.length === 0) {
+    return "default";
+  }
+  const targetRank = EFFORT_RANK[effort];
+  let best = nonDefault[0];
+  let bestDist = Math.abs(EFFORT_RANK[best.value] - targetRank);
+  for (let i = 1; i < nonDefault.length; i++) {
+    const candidate = nonDefault[i];
+    const dist = Math.abs(EFFORT_RANK[candidate.value] - targetRank);
+    if (
+      dist < bestDist ||
+      (dist === bestDist && EFFORT_RANK[candidate.value] > EFFORT_RANK[best.value])
+    ) {
+      best = candidate;
+      bestDist = dist;
+    }
+  }
+  return best.value;
+}
+
 export const SOURCE_META: Record<
   CliSource,
   { label: string; short: string; badgeClass: string; dotClass: string; color: string }

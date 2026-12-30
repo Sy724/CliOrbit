@@ -31,10 +31,12 @@ import type { UpdaterUiState } from "./components/UpdateModal";
 import { applyWorkflowStreamEvent } from "./components/workflow/workflowStream";
 import {
   applyAppearance,
+  getSavedSourceComposerPref,
   loadSettings,
   resolveEffectiveTheme,
   saveSettings,
   type AppSettings,
+  type SourceComposerPref,
 } from "./settings";
 import type {
   ActiveChatTurn,
@@ -178,8 +180,9 @@ export default function App() {
     () => loadSettings().defaultExecutionMode
   );
   const [selectedModel, setSelectedModel] = useState<string>("");
-  const [reasoningEffort, setReasoningEffort] =
-    useState<ReasoningEffort>("default");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    () => loadSettings().defaultReasoningEffort
+  );
   const composerPrefsRef = useRef<
     Record<
       string,
@@ -190,6 +193,35 @@ export default function App() {
       }
     >
   >({});
+
+  const persistSourceComposerPref = useCallback(
+    (source: CliSource | null | undefined, patch: Partial<SourceComposerPref>) => {
+      if (!source) return;
+      setSettings((prev) => {
+        const cur = getSavedSourceComposerPref(prev, source);
+        const next: SourceComposerPref = {
+          model: patch.model !== undefined ? patch.model.trim() : cur.model,
+          reasoningEffort: patch.reasoningEffort ?? cur.reasoningEffort,
+        };
+        const existing = prev.composerPrefsBySource[source];
+        if (
+          existing &&
+          existing.model === next.model &&
+          existing.reasoningEffort === next.reasoningEffort
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          composerPrefsBySource: {
+            ...prev.composerPrefsBySource,
+            [source]: next,
+          },
+        };
+      });
+    },
+    []
+  );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("sessions");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -893,6 +925,7 @@ export default function App() {
       prompt: string;
       migrateFromTerminalKey?: string;
       baseMessageCount?: number | null;
+      rewriteFromMessageIndex?: number | null;
     }) => {
       const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const turnKey = params.targetSessionId ?? `draft:${runId}`;
@@ -936,6 +969,10 @@ export default function App() {
         reasoningEffort: params.reasoningEffort,
         executionMode: params.executionMode,
       };
+      persistSourceComposerPref(params.source, {
+        model: normalizedModel,
+        reasoningEffort: params.reasoningEffort,
+      });
       setSelectedModel(normalizedModel);
       setReasoningEffort(params.reasoningEffort);
       setExecutionMode(params.executionMode);
@@ -983,6 +1020,7 @@ export default function App() {
         error: null,
         resolvedSessionId: params.targetSessionId,
         baseMessageCount,
+        rewriteFromMessageIndex: params.rewriteFromMessageIndex ?? null,
       };
 
       setTurnsByKey((prev) => ({ ...prev, [turnKey]: newTurn }));
@@ -996,6 +1034,7 @@ export default function App() {
           model: params.model,
           executionMode: params.executionMode,
           reasoningEffort: params.reasoningEffort,
+          rewriteFromMessageIndex: params.rewriteFromMessageIndex ?? null,
           attachments: params.attachments,
           prompt: params.prompt,
         });
@@ -1018,7 +1057,7 @@ export default function App() {
         });
       }
     },
-    [finalizeDraftToSession, setTurnsByKey, clearCompletedNotice]
+    [finalizeDraftToSession, setTurnsByKey, clearCompletedNotice, persistSourceComposerPref]
   );
 
   const handleSendFollowUp = useCallback(
@@ -1057,6 +1096,30 @@ export default function App() {
       }
     },
     [detail, currentTurn, selectedModel, executionMode, reasoningEffort, startChatTurn]
+  );
+
+  const handleRewriteMessage = useCallback(
+    (
+      rawMessageIndex: number,
+      prompt: string,
+      attachments?: import("./types").FileAttachment[]
+    ) => {
+      if (!detail) return;
+      void startChatTurn({
+        source: detail.summary.source,
+        nativeSessionId: detail.summary.nativeId,
+        targetSessionId: detail.summary.id,
+        workspacePath: detail.summary.workspacePath,
+        model: selectedModel.trim() || null,
+        executionMode,
+        reasoningEffort,
+        attachments,
+        prompt,
+        baseMessageCount: rawMessageIndex,
+        rewriteFromMessageIndex: rawMessageIndex,
+      });
+    },
+    [detail, selectedModel, executionMode, reasoningEffort, startChatTurn]
   );
 
   const handleStartComposedChat = useCallback(
@@ -1172,11 +1235,15 @@ export default function App() {
         setShowNewChatModal(true);
         return;
       }
+      const saved = getSavedSourceComposerPref(
+        stateRef.current.settings,
+        selectedSource
+      );
       setActiveTab("sessions");
       setSelectedKey(null);
       setDetail(null);
-      setSelectedModel("");
-      setReasoningEffort("default");
+      setSelectedModel(saved.model);
+      setReasoningEffort(saved.reasoningEffort);
       setExecutionMode(stateRef.current.settings.defaultExecutionMode);
       setComposeTarget({
         source: selectedSource,
@@ -1245,6 +1312,7 @@ export default function App() {
             : turn.targetSessionId === null
             ? 0
             : null),
+        rewriteFromMessageIndex: turn.rewriteFromMessageIndex ?? null,
       });
     },
     [detail, startChatTurn]
@@ -2169,8 +2237,17 @@ export default function App() {
         setReasoningEffort(turnForKey.reasoningEffort);
         setExecutionMode(turnForKey.executionMode);
       } else {
-        setSelectedModel("");
-        setReasoningEffort("default");
+        const prefix = selectedKey.split(":", 1)[0];
+        const sourceFromKey: CliSource | null =
+          prefix === "agy" || prefix === "claude" || prefix === "codex"
+            ? prefix
+            : null;
+        const saved = getSavedSourceComposerPref(
+          stateRef.current.settings,
+          sourceFromKey
+        );
+        setSelectedModel(saved.model);
+        setReasoningEffort(saved.reasoningEffort);
         setExecutionMode(stateRef.current.settings.defaultExecutionMode);
       }
     }
@@ -3190,6 +3267,12 @@ export default function App() {
               onRefreshGit={() => void refreshGitInfo()}
               onChangeModel={(model) => {
                 setSelectedModel(model);
+                const activeSource =
+                  detail?.summary.source ??
+                  currentTurn?.source ??
+                  composeTarget?.source ??
+                  null;
+                persistSourceComposerPref(activeSource, { model });
                 if (selectedKey) {
                   const prev = composerPrefsRef.current[selectedKey];
                   composerPrefsRef.current[selectedKey] = {
@@ -3212,6 +3295,14 @@ export default function App() {
               }}
               onChangeEffort={(effort) => {
                 setReasoningEffort(effort);
+                const activeSource =
+                  detail?.summary.source ??
+                  currentTurn?.source ??
+                  composeTarget?.source ??
+                  null;
+                persistSourceComposerPref(activeSource, {
+                  reasoningEffort: effort,
+                });
                 if (selectedKey) {
                   const prev = composerPrefsRef.current[selectedKey];
                   composerPrefsRef.current[selectedKey] = {
@@ -3222,6 +3313,7 @@ export default function App() {
                 }
               }}
               onSendFollowUp={handleSendFollowUp}
+              onRewriteMessage={handleRewriteMessage}
               onStartComposedChat={handleStartComposedChat}
               onCancelTurn={(id) => void handleCancelTurn(id)}
               onRetryTurn={handleRetryTurn}
@@ -3564,6 +3656,8 @@ export default function App() {
             defaultSource={selectedSource}
             defaultWorkspace={selectedWorkspace}
             defaultExecutionMode={settings.defaultExecutionMode}
+            defaultReasoningEffort={settings.defaultReasoningEffort}
+            composerPrefsBySource={settings.composerPrefsBySource}
             onStart={({
               source,
               workspacePath,
@@ -3593,6 +3687,8 @@ export default function App() {
             draft={handoffDraft}
             clis={clis}
             defaultExecutionMode={settings.defaultExecutionMode}
+            defaultReasoningEffort={settings.defaultReasoningEffort}
+            composerPrefsBySource={settings.composerPrefsBySource}
             onConfirm={({
               targetSource,
               workspacePath,
@@ -3629,8 +3725,23 @@ export default function App() {
             settings={settings}
             updaterState={updaterState}
             onChange={(next) => {
+              const defaultEffortChanged =
+                next.defaultReasoningEffort !== settings.defaultReasoningEffort;
               setSettings(next);
               setExecutionMode(next.defaultExecutionMode);
+              if (defaultEffortChanged) {
+                const activeSource =
+                  detail?.summary.source ??
+                  currentTurn?.source ??
+                  composeTarget?.source ??
+                  null;
+                const hasSourceOverride =
+                  activeSource &&
+                  Boolean(next.composerPrefsBySource[activeSource]);
+                if (!hasSourceOverride) {
+                  setReasoningEffort(next.defaultReasoningEffort);
+                }
+              }
             }}
             onCheckUpdates={() => void runUpdateCheck(false)}
             onOpenUpdater={() => setShowUpdateModal(true)}

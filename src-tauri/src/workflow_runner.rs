@@ -741,6 +741,7 @@ pub async fn ai_generate_workflow_plan(
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
         max_turns: Some(1),
+        rewrite_from_message_index: None,
         attachments: Vec::new(),
         prompt,
     };
@@ -918,6 +919,7 @@ pub async fn ai_generate_commit_message(
         reasoning_effort: ReasoningEffort::Low,
         fork_session: false,
         max_turns: Some(1),
+        rewrite_from_message_index: None,
         attachments: Vec::new(),
         prompt,
     };
@@ -1290,6 +1292,7 @@ async fn execute_workflow_loop(
                     reasoning_effort: stage.reasoning_effort,
                     fork_session,
                     max_turns,
+                    rewrite_from_message_index: None,
                     attachments,
                     prompt: rendered_prompt,
                 };
@@ -1619,6 +1622,7 @@ async fn execute_workflow_loop(
                     reasoning_effort: ReasoningEffort::Low,
                     fork_session: false,
                     max_turns: Some(1),
+                    rewrite_from_message_index: None,
                     attachments: Vec::new(),
                     prompt: "你的上一条审查回复缺少标准结论块。请不要调用工具或复述正文，仅输出如下 JSON 结论块：\n<<<WORKFLOW_VERDICT\n{\"decision\":\"PASS\"|\"REJECT\",\"summary\":\"一句话结论\",\"issues\":[]}\nWORKFLOW_VERDICT>>>".to_string(),
                 };

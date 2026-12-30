@@ -591,7 +591,6 @@ export function WorkspaceTabDrawer({
                 gitInfo={gitInfo}
                 previewFontSize={previewFontSize}
                 onSelectFileInTab={(target) => onUpdateFileTab(activeTab.id, target)}
-                onOpenChangesTab={onOpenChangesTab}
                 onRefreshGit={onRefreshGit}
                 onNotify={onNotify}
               />

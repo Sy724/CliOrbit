@@ -5,8 +5,14 @@ import type {
   CliSource,
   ExecutionMode,
   PromptTemplate,
+  ReasoningEffort,
   TerminalApp,
 } from "./types";
+
+export interface SourceComposerPref {
+  model: string;
+  reasoningEffort: ReasoningEffort;
+}
 
 export interface CustomProject {
   path: string;
@@ -29,6 +35,8 @@ export interface AppSettings {
   monoFont: MonoFontOption;
   terminalApp: TerminalApp;
   defaultExecutionMode: ExecutionMode;
+  defaultReasoningEffort: ReasoningEffort;
+  composerPrefsBySource: Partial<Record<CliSource, SourceComposerPref>>;
   notifyOnComplete: boolean;
   closeToTray: boolean;
   promptTemplates: PromptTemplate[];
@@ -39,6 +47,49 @@ export interface AppSettings {
   drawerWidth: number;
   drawerPreviewWidth: number;
   terminalHeight: number;
+}
+
+const VALID_EFFORTS = new Set<ReasoningEffort>([
+  "default",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
+const VALID_SOURCES = new Set<CliSource>(["agy", "claude", "codex"]);
+
+function isValidEffort(val: unknown): val is ReasoningEffort {
+  return typeof val === "string" && VALID_EFFORTS.has(val as ReasoningEffort);
+}
+
+function sanitizeComposerPrefsBySource(
+  raw: unknown
+): Partial<Record<CliSource, SourceComposerPref>> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Partial<Record<CliSource, SourceComposerPref>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SOURCES.has(k as CliSource)) continue;
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    const obj = v as Record<string, unknown>;
+    const model = typeof obj.model === "string" ? obj.model.trim() : "";
+    const reasoningEffort = isValidEffort(obj.reasoningEffort)
+      ? obj.reasoningEffort
+      : "medium";
+    result[k as CliSource] = { model, reasoningEffort };
+  }
+  return result;
+}
+
+export function getSavedSourceComposerPref(
+  settings: AppSettings,
+  source: CliSource | null | undefined
+): SourceComposerPref {
+  const saved = source ? settings.composerPrefsBySource[source] : undefined;
+  return {
+    model: saved?.model ?? "",
+    reasoningEffort: saved?.reasoningEffort ?? settings.defaultReasoningEffort,
+  };
 }
 
 const STORAGE_KEY = "cli-orbit-settings-v1";
@@ -92,6 +143,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   monoFont: "sf-mono",
   terminalApp: getDefaultTerminalApp(),
   defaultExecutionMode: "default",
+  defaultReasoningEffort: "medium",
+  composerPrefsBySource: {},
   notifyOnComplete: true,
   closeToTray: true,
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
@@ -123,6 +176,12 @@ export function loadSettings(): AppSettings {
       ...parsed,
       locale: parsed.locale === "en" ? "en" : "zh",
       terminalApp: coerceTerminalApp(parsed.terminalApp),
+      defaultReasoningEffort: isValidEffort(parsed.defaultReasoningEffort)
+        ? parsed.defaultReasoningEffort
+        : DEFAULT_SETTINGS.defaultReasoningEffort,
+      composerPrefsBySource: sanitizeComposerPrefsBySource(
+        parsed.composerPrefsBySource
+      ),
       fontSize: validFontSize,
       previewFontSize:
         typeof parsed.previewFontSize === "number" &&

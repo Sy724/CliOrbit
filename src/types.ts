@@ -162,6 +162,7 @@ export interface SessionDetail {
   messages: SessionMessage[];
   resumeCommand: string | null;
   touchedFiles: TouchedFile[];
+  estimatedCostUsd?: number;
 }
 
 export interface HandoffDraft {
@@ -621,6 +622,7 @@ export interface WorkflowCostSummary {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  reasoningTokens?: number;
   cacheHitRate: number;
   estimatedCostUsd: number;
 }

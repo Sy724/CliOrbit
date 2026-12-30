@@ -33,6 +33,7 @@ interface ChatComposerProps {
   disabled?: boolean;
   placeholder?: string;
   hasMinimap?: boolean;
+  suppressAutoClamp?: boolean;
   onChangeModel: (model: string) => void;
   onChangeMode: (mode: ExecutionMode) => void;
   onChangeEffort: (effort: ReasoningEffort) => void;
@@ -52,6 +53,7 @@ export function ChatComposer({
   disabled,
   placeholder,
   hasMinimap = false,
+  suppressAutoClamp = false,
   onChangeModel,
   onChangeMode,
   onChangeEffort,
@@ -63,7 +65,14 @@ export function ChatComposer({
   const { locale, t } = useI18n();
   const [text, setText] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
-  const [models, setModels] = useState<CliModelOption[]>([]);
+  const [modelsState, setModelsState] = useState<{
+    source: CliSource | null;
+    list: CliModelOption[];
+  }>({ source: null, list: [] });
+  const models = useMemo(
+    () => (modelsState.source === source ? modelsState.list : []),
+    [modelsState, source]
+  );
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -140,10 +149,10 @@ export function ChatComposer({
     api
       .listCliModels(source)
       .then((list) => {
-        if (!cancelled) setModels(list);
+        if (!cancelled) setModelsState({ source, list });
       })
       .catch(() => {
-        if (!cancelled) setModels([]);
+        if (!cancelled) setModelsState({ source, list: [] });
       });
     return () => {
       cancelled = true;
@@ -154,12 +163,23 @@ export function ChatComposer({
 
   // If switching to a model that doesn't support current effort, clamp to the nearest supported stop
   useEffect(() => {
-    if (models.length === 0) return;
-    const clamped = clampEffortToModel(models, model, reasoningEffort, locale);
+    if (
+      suppressAutoClamp ||
+      modelsState.source !== source ||
+      modelsState.list.length === 0
+    ) {
+      return;
+    }
+    const clamped = clampEffortToModel(
+      modelsState.list,
+      model,
+      reasoningEffort,
+      locale
+    );
     if (clamped !== reasoningEffort) {
       onChangeEffort(clamped);
     }
-  }, [models, model, reasoningEffort, locale, onChangeEffort]);
+  }, [suppressAutoClamp, modelsState, source, model, reasoningEffort, locale, onChangeEffort]);
 
   const slashQuery = useMemo(() => {
     if (!text.startsWith("/")) return null;

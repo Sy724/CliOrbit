@@ -32,10 +32,13 @@ import { applyWorkflowStreamEvent } from "./components/workflow/workflowStream";
 import {
   applyAppearance,
   getSavedSourceComposerPref,
+  loadSessionComposerPrefs,
   loadSettings,
   resolveEffectiveTheme,
+  saveSessionComposerPrefs,
   saveSettings,
   type AppSettings,
+  type SessionComposerPref,
   type SourceComposerPref,
 } from "./settings";
 import type {
@@ -130,6 +133,16 @@ function normalizeWorkspacePath(p: string | null | undefined): string {
   return normalizeWorkspacePathUtil(p);
 }
 
+function sourceFromSessionKey(
+  key: string | null | undefined
+): CliSource | null {
+  if (!key) return null;
+  const prefix = key.split(":", 1)[0];
+  return prefix === "agy" || prefix === "claude" || prefix === "codex"
+    ? prefix
+    : null;
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   // Enable width transitions only briefly around collapse toggles so that
@@ -183,16 +196,71 @@ export default function App() {
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     () => loadSettings().defaultReasoningEffort
   );
-  const composerPrefsRef = useRef<
-    Record<
-      string,
-      {
+  const composerPrefsRef = useRef<Record<string, SessionComposerPref> | null>(
+    null
+  );
+  if (composerPrefsRef.current === null) {
+    composerPrefsRef.current = loadSessionComposerPrefs();
+  }
+
+  const getSessionComposerPref = useCallback(
+    (key: string | null | undefined): SessionComposerPref | undefined => {
+      if (!key) return undefined;
+      return composerPrefsRef.current?.[key];
+    },
+    []
+  );
+
+  const setSessionComposerPref = useCallback(
+    (
+      key: string,
+      pref: {
         model: string;
         reasoningEffort: ReasoningEffort;
         executionMode: ExecutionMode;
       }
-    >
-  >({});
+    ) => {
+      if (!key) return;
+      const store = composerPrefsRef.current ?? (composerPrefsRef.current = {});
+      store[key] = {
+        model: pref.model.trim(),
+        reasoningEffort: pref.reasoningEffort,
+        executionMode: pref.executionMode,
+        updatedAt: Date.now(),
+      };
+      if (!key.startsWith("draft:")) {
+        saveSessionComposerPrefs(store);
+      }
+    },
+    []
+  );
+
+  const migrateSessionComposerPref = useCallback(
+    (fromKey: string, toSessionId: string, deleteFrom = false) => {
+      if (!fromKey || !toSessionId || fromKey === toSessionId) return;
+      const store = composerPrefsRef.current ?? (composerPrefsRef.current = {});
+      const draftPref = store[fromKey];
+      if (!draftPref) return;
+      store[toSessionId] = {
+        ...draftPref,
+        updatedAt: Date.now(),
+      };
+      if (deleteFrom) {
+        delete store[fromKey];
+      }
+      if (!toSessionId.startsWith("draft:")) {
+        saveSessionComposerPrefs(store);
+      }
+    },
+    []
+  );
+
+  const removeSessionComposerPref = useCallback((sessionId: string) => {
+    const store = composerPrefsRef.current;
+    if (!store || !(sessionId in store)) return;
+    delete store[sessionId];
+    saveSessionComposerPrefs(store);
+  }, []);
 
   const persistSourceComposerPref = useCallback(
     (source: CliSource | null | undefined, patch: Partial<SourceComposerPref>) => {
@@ -878,11 +946,7 @@ export default function App() {
   const finalizeDraftToSession = useCallback(
     (oldKey: string, sessionId: string) => {
       if (!oldKey || !sessionId || oldKey === sessionId) return;
-      const draftPref = composerPrefsRef.current[oldKey];
-      if (draftPref) {
-        composerPrefsRef.current[sessionId] = draftPref;
-        delete composerPrefsRef.current[oldKey];
-      }
+      migrateSessionComposerPref(oldKey, sessionId, true);
       setMigratedTerminalSession({ from: oldKey, to: sessionId });
       setDrawerStateBySession((prev) => {
         if (!(oldKey in prev)) return prev;
@@ -909,7 +973,7 @@ export default function App() {
         prev?.sessionId === oldKey ? { ...prev, sessionId } : prev
       );
     },
-    []
+    [migrateSessionComposerPref]
   );
 
   const startChatTurn = useCallback(
@@ -963,12 +1027,12 @@ export default function App() {
         }
       }
 
-      // Persist chosen model/effort/mode immediately so the new conversation composer inherits them
-      composerPrefsRef.current[turnKey] = {
+      // Persist chosen model/effort/mode immediately so the conversation composer inherits them
+      setSessionComposerPref(turnKey, {
         model: normalizedModel,
         reasoningEffort: params.reasoningEffort,
         executionMode: params.executionMode,
-      };
+      });
       persistSourceComposerPref(params.source, {
         model: normalizedModel,
         reasoningEffort: params.reasoningEffort,
@@ -1057,7 +1121,13 @@ export default function App() {
         });
       }
     },
-    [finalizeDraftToSession, setTurnsByKey, clearCompletedNotice, persistSourceComposerPref]
+    [
+      finalizeDraftToSession,
+      setTurnsByKey,
+      clearCompletedNotice,
+      persistSourceComposerPref,
+      setSessionComposerPref,
+    ]
   );
 
   const handleSendFollowUp = useCallback(
@@ -1402,6 +1472,7 @@ export default function App() {
     setDeletingSession(true);
     try {
       await api.deleteArchivedSession(target.id);
+      removeSessionComposerPref(target.id);
       setDeleteTarget(null);
       setDeletedTerminalSessionId(target.id);
       setDrawerStateBySession((prev) => {
@@ -1446,7 +1517,14 @@ export default function App() {
     } finally {
       setDeletingSession(false);
     }
-  }, [deleteTarget, deletingSession, loadSessions, notify, refreshTraySummary]);
+  }, [
+    deleteTarget,
+    deletingSession,
+    loadSessions,
+    notify,
+    refreshTraySummary,
+    removeSessionComposerPref,
+  ]);
 
   useEffect(() => {
     if (!deleteTarget) return;
@@ -1738,10 +1816,7 @@ export default function App() {
             };
             break;
           case "session_resolved": {
-            const draftPref = composerPrefsRef.current[k];
-            if (draftPref && k !== ev.sessionId) {
-              composerPrefsRef.current[ev.sessionId] = draftPref;
-            }
+            migrateSessionComposerPref(k, ev.sessionId, false);
             updated = {
               ...t,
               resolvedSessionId: ev.sessionId,
@@ -1932,10 +2007,7 @@ export default function App() {
       if (ev.type === "completed") {
         const resolvedSid = ev.sessionId ?? origTurn?.resolvedSessionId ?? null;
         if (origTurnKey && resolvedSid && origTurnKey !== resolvedSid) {
-          const draftPref = composerPrefsRef.current[origTurnKey];
-          if (draftPref) {
-            composerPrefsRef.current[resolvedSid] = draftPref;
-          }
+          migrateSessionComposerPref(origTurnKey, resolvedSid, false);
         }
         const targetNoticeId =
           resolvedSid ?? origTurn?.targetSessionId ?? origTurnKey;
@@ -2163,6 +2235,7 @@ export default function App() {
     notify,
     refreshTraySummary,
     finalizeDraftToSession,
+    migrateSessionComposerPref,
     setTurnsByKey,
     showCompletionToast,
   ]);
@@ -2215,7 +2288,7 @@ export default function App() {
       return;
     }
 
-    const savedPref = composerPrefsRef.current[selectedKey];
+    const savedPref = getSessionComposerPref(selectedKey);
     if (savedPref) {
       setSelectedModel(savedPref.model);
       setReasoningEffort(savedPref.reasoningEffort);
@@ -2228,23 +2301,18 @@ export default function App() {
         );
       if (turnForKey) {
         const model = turnForKey.model ?? "";
-        composerPrefsRef.current[selectedKey] = {
+        setSessionComposerPref(selectedKey, {
           model,
           reasoningEffort: turnForKey.reasoningEffort,
           executionMode: turnForKey.executionMode,
-        };
+        });
         setSelectedModel(model);
         setReasoningEffort(turnForKey.reasoningEffort);
         setExecutionMode(turnForKey.executionMode);
       } else {
-        const prefix = selectedKey.split(":", 1)[0];
-        const sourceFromKey: CliSource | null =
-          prefix === "agy" || prefix === "claude" || prefix === "codex"
-            ? prefix
-            : null;
         const saved = getSavedSourceComposerPref(
           stateRef.current.settings,
-          sourceFromKey
+          sourceFromSessionKey(selectedKey)
         );
         setSelectedModel(saved.model);
         setReasoningEffort(saved.reasoningEffort);
@@ -2272,7 +2340,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedKey]);
+  }, [selectedKey, getSessionComposerPref, setSessionComposerPref]);
 
   const activeTerminalSessionKey =
     detail?.summary.id ??
@@ -3022,7 +3090,12 @@ export default function App() {
     async (sessionId: string) => {
       try {
         const draft = await api.buildHandoffPrompt(sessionId);
-        const tpl = workflowTemplates[0];
+        let availableTemplates = workflowTemplates;
+        if (availableTemplates.length === 0) {
+          availableTemplates = await api.listWorkflowTemplates();
+          setWorkflowTemplates(availableTemplates);
+        }
+        const tpl = availableTemplates[0];
         if (!tpl) {
           notify("未找到可用工作流模板");
           return;
@@ -3268,48 +3341,52 @@ export default function App() {
               onChangeModel={(model) => {
                 setSelectedModel(model);
                 const activeSource =
-                  detail?.summary.source ??
+                  (detail && detail.summary.id === selectedKey
+                    ? detail.summary.source
+                    : null) ??
                   currentTurn?.source ??
                   composeTarget?.source ??
-                  null;
+                  sourceFromSessionKey(selectedKey);
                 persistSourceComposerPref(activeSource, { model });
                 if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
+                  const prev = getSessionComposerPref(selectedKey);
+                  setSessionComposerPref(selectedKey, {
                     model,
                     reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
                     executionMode: prev?.executionMode ?? executionMode,
-                  };
+                  });
                 }
               }}
               onChangeMode={(mode) => {
                 setExecutionMode(mode);
                 if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
+                  const prev = getSessionComposerPref(selectedKey);
+                  setSessionComposerPref(selectedKey, {
                     model: prev?.model ?? selectedModel,
                     reasoningEffort: prev?.reasoningEffort ?? reasoningEffort,
                     executionMode: mode,
-                  };
+                  });
                 }
               }}
               onChangeEffort={(effort) => {
                 setReasoningEffort(effort);
                 const activeSource =
-                  detail?.summary.source ??
+                  (detail && detail.summary.id === selectedKey
+                    ? detail.summary.source
+                    : null) ??
                   currentTurn?.source ??
                   composeTarget?.source ??
-                  null;
+                  sourceFromSessionKey(selectedKey);
                 persistSourceComposerPref(activeSource, {
                   reasoningEffort: effort,
                 });
                 if (selectedKey) {
-                  const prev = composerPrefsRef.current[selectedKey];
-                  composerPrefsRef.current[selectedKey] = {
+                  const prev = getSessionComposerPref(selectedKey);
+                  setSessionComposerPref(selectedKey, {
                     model: prev?.model ?? selectedModel,
                     reasoningEffort: effort,
                     executionMode: prev?.executionMode ?? executionMode,
-                  };
+                  });
                 }
               }}
               onSendFollowUp={handleSendFollowUp}
@@ -3622,6 +3699,7 @@ export default function App() {
         {launchingWorkflowTemplate && (
           <WorkflowLaunchModal
             template={launchingWorkflowTemplate}
+            templates={workflowTemplates}
             clis={clis}
             workspaces={mergedWorkspaces}
             defaultWorkspace={launchWorkflowDefaultWs ?? selectedWorkspace}
@@ -3727,14 +3805,23 @@ export default function App() {
             onChange={(next) => {
               const defaultEffortChanged =
                 next.defaultReasoningEffort !== settings.defaultReasoningEffort;
+              const defaultModeChanged =
+                next.defaultExecutionMode !== settings.defaultExecutionMode;
+              const hasSessionPref = Boolean(
+                selectedKey && getSessionComposerPref(selectedKey)
+              );
               setSettings(next);
-              setExecutionMode(next.defaultExecutionMode);
-              if (defaultEffortChanged) {
+              if (defaultModeChanged && !hasSessionPref) {
+                setExecutionMode(next.defaultExecutionMode);
+              }
+              if (defaultEffortChanged && !hasSessionPref) {
                 const activeSource =
-                  detail?.summary.source ??
+                  (detail && detail.summary.id === selectedKey
+                    ? detail.summary.source
+                    : null) ??
                   currentTurn?.source ??
                   composeTarget?.source ??
-                  null;
+                  sourceFromSessionKey(selectedKey);
                 const hasSourceOverride =
                   activeSource &&
                   Boolean(next.composerPrefsBySource[activeSource]);

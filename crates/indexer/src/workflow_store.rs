@@ -419,6 +419,7 @@ impl SessionIndex {
             output_tokens: total_usage.output_tokens,
             cache_read_tokens: total_usage.cache_read_tokens,
             cache_write_tokens: total_usage.cache_write_tokens,
+            reasoning_tokens: total_usage.reasoning_tokens,
             cache_hit_rate,
             estimated_cost_usd: cost_usd,
         }))

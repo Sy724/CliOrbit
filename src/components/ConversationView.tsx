@@ -71,6 +71,10 @@ import {
 } from "./MarkdownRenderer";
 import { StreamingTurnCard } from "./StreamingTurnCard";
 import { SummaryCard } from "./SummaryCard";
+import {
+  TokenUsagePopover,
+  type TokenUsageSummaryData,
+} from "./TokenUsagePopover";
 import { TurnMinimap, type TurnNode } from "./TurnMinimap";
 import type { ConversationTurn } from "../turnChanges";
 import { dragRegionAttr, titlebarDragProps } from "../windowDrag";
@@ -530,6 +534,46 @@ export function ConversationView({
       })
       .filter((n): n is TurnNode => n !== null);
   }, [conversationTurns, visibleMessages, turnByMsgIndex]);
+
+  const sessionTokenUsage = useMemo<TokenUsageSummaryData | null>(() => {
+    if (!detail) return null;
+    const sUsage = detail.summary.usage;
+    let inputTokens = sUsage.inputTokens;
+    let outputTokens = sUsage.outputTokens;
+    let cacheReadTokens = sUsage.cacheReadTokens;
+    let cacheWriteTokens = sUsage.cacheWriteTokens;
+    let reasoningTokens = sUsage.reasoningTokens;
+    if (totalTokens(sUsage) === 0) {
+      for (const m of detail.messages) {
+        if (!m.usage) continue;
+        inputTokens += m.usage.inputTokens;
+        outputTokens += m.usage.outputTokens;
+        cacheReadTokens += m.usage.cacheReadTokens;
+        cacheWriteTokens += m.usage.cacheWriteTokens;
+        reasoningTokens += m.usage.reasoningTokens;
+      }
+    }
+    const total =
+      inputTokens +
+      outputTokens +
+      cacheReadTokens +
+      cacheWriteTokens +
+      reasoningTokens;
+    const estimatedCostUsd =
+      detail.estimatedCostUsd !== undefined ? detail.estimatedCostUsd : null;
+    if (total <= 0 && !(estimatedCostUsd !== null && estimatedCostUsd > 0)) {
+      return null;
+    }
+    return {
+      totalTokens: total,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      reasoningTokens,
+      estimatedCostUsd,
+    };
+  }, [detail]);
 
   const totalCount = visibleMessages.length + (activeTurn ? 1 : 0);
 
@@ -1149,7 +1193,22 @@ export function ConversationView({
             </div>
           </div>
 
-          {renderRightPanelButtons(inferredProjectRoot ?? summary.workspacePath)}
+          <div className="flex shrink-0 items-center gap-1">
+            {sessionTokenUsage && (
+              <TokenUsagePopover
+                usage={sessionTokenUsage}
+                models={summary.models}
+                metaLabel={
+                  conversationTurns.length > 0
+                    ? t("tokenCard.turnsCount", {
+                        count: conversationTurns.length,
+                      })
+                    : undefined
+                }
+              />
+            )}
+            {renderRightPanelButtons(inferredProjectRoot ?? summary.workspacePath)}
+          </div>
         </header>
 
         {/* Body: Left Turn Node Rail + Virtualized Messages */}
@@ -1188,19 +1247,19 @@ export function ConversationView({
                     ? turnByMsgIndex.get(vRow.index + 1)
                     : undefined;
                 const rowGapClass = isLastRow
-                  ? "pb-6"
+                  ? "pb-10"
                   : nextIsStream ||
                     (turnForRow &&
                       nextTurnForRow &&
                       turnForRow.turnNumber !== nextTurnForRow.turnNumber)
-                  ? "pb-7"
-                  : "pb-5";
+                  ? "pb-10"
+                  : "pb-9";
                 return (
                   <div
                     key={isStreamRow ? activeTurn!.runId : msg!.id}
                     data-index={vRow.index}
                     ref={virtualizer.measureElement}
-                    className={rowGapClass}
+                    className={`${rowGapClass} hover:z-20 focus-within:z-20`}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -1321,6 +1380,7 @@ export function ConversationView({
               reasoningEffort={reasoningEffort}
               promptTemplates={promptTemplates}
               hasMinimap={turnNodes.length > 0}
+              suppressAutoClamp={loading}
               isRunning={activeTurn?.status === "running"}
               onChangeModel={onChangeModel}
               onChangeMode={onChangeMode}
@@ -1758,7 +1818,7 @@ const MessageCard = memo(function MessageCard({
         {/* Hover action bar: timestamp ALWAYS on inner side, action buttons ALWAYS on outer side */}
         {!isEditing && (copyText || timestampStr || (isUser && canRewrite)) && (
           <div
-            className={`pointer-events-none absolute top-full z-10 flex items-center gap-1.5 pt-1 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
+            className={`pointer-events-none absolute top-full z-10 flex items-center gap-1.5 pt-1.5 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
               isUser ? "right-0.5" : "left-0.5"
             }`}
           >

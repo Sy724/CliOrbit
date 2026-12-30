@@ -217,6 +217,8 @@ pub struct SessionDetail {
     pub resume_command: Option<String>,
     #[serde(default)]
     pub touched_files: Vec<TouchedFile>,
+    #[serde(default)]
+    pub estimated_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

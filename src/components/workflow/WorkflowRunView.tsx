@@ -40,8 +40,6 @@ import {
 import {
   api,
   formatTimestamp,
-  formatTokens,
-  formatUsd,
   SOURCE_META,
 } from "../../api";
 import { useI18n } from "../../i18n";
@@ -64,6 +62,7 @@ import {
 import { SelectField } from "../SelectField";
 import { StreamingTurnCard } from "../StreamingTurnCard";
 import type { SessionTerminalStats } from "../TerminalPanel";
+import { TokenUsagePopover } from "../TokenUsagePopover";
 import { WorkflowDeliveryModal } from "./WorkflowDeliveryModal";
 import {
   stripVerdictBlock,
@@ -1235,25 +1234,24 @@ export function WorkflowRunView({
 
           <div className="flex shrink-0 items-center gap-1">
             {detail?.costSummary && (
-              <Tooltip
-                content={t("wf.costSummaryTooltip", {
-                  in: formatTokens(detail.costSummary.inputTokens),
-                  out: formatTokens(detail.costSummary.outputTokens),
-                  cache: formatTokens(detail.costSummary.cacheReadTokens),
-                  cost: formatUsd(detail.costSummary.estimatedCostUsd),
-                })}
-              >
-                <span className="hidden items-center gap-1.5 px-2 font-mono text-micro tabular-nums text-zinc-400 sm:inline-flex">
-                  <span>{formatTokens(detail.costSummary.totalTokens)}</span>
-                  <span className="text-zinc-500/60">·</span>
-                  <span className="text-amber-300">
-                    {formatUsd(detail.costSummary.estimatedCostUsd)}
-                    {run.maxBudgetUsd
-                      ? ` / ${formatUsd(run.maxBudgetUsd)}`
-                      : ""}
-                  </span>
-                </span>
-              </Tooltip>
+              <TokenUsagePopover
+                usage={detail.costSummary}
+                maxBudgetUsd={run.maxBudgetUsd}
+                models={Array.from(
+                  new Set(
+                    detail.stageRuns
+                      .map((sr) => sr.model?.trim() ?? "")
+                      .filter(Boolean)
+                  )
+                )}
+                metaLabel={
+                  detail.stageRuns.length > 0
+                    ? t("tokenCard.stagesCount", {
+                        count: detail.stageRuns.length,
+                      })
+                    : undefined
+                }
+              />
             )}
             {run.status === "running" && (
               <Tooltip content={t("wf.interruptTooltip")}>

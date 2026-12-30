@@ -26,9 +26,10 @@ use session_hub_adapters::{
     promote_codex_exec_thread_to_interactive, supersede_codex_fork_parent,
 };
 use session_hub_core::{
-    clear_cli_version_cache, discover_all_clis, invalidate_path_cache, load_cached_cli_scan,
-    CliAdapter, CliScanResult, CliSource, ContentBlock, DetectedCli, MessageRole, SessionDetail,
-    SessionMessage, SessionQuery, SessionSummary, SyncReport, TokenStatsReport, WorkspaceStat,
+    clear_cli_version_cache, discover_all_clis, estimate_cost_usd, invalidate_path_cache,
+    load_cached_cli_scan, CliAdapter, CliScanResult, CliSource, ContentBlock, DetectedCli,
+    MessageRole, SessionDetail, SessionMessage, SessionQuery, SessionSummary, SyncReport,
+    TokenStatsReport, WorkspaceStat,
 };
 use session_hub_indexer::SessionIndex;
 use session_hub_runner::{
@@ -327,11 +328,27 @@ fn load_detail(index: &SessionIndex, id: &str) -> Result<SessionDetail, String> 
     let resume_command =
         adapter.resume_command(&resume_native_id, summary.workspace_path.as_deref());
     let touched_files = extract_touched_files(&messages, summary.workspace_path.as_deref());
+    let fallback_model = summary.models.first().map(String::as_str);
+    let mut has_msg_usage = false;
+    let mut estimated_cost_usd = 0.0_f64;
+    for m in &messages {
+        if let Some(ref u) = m.usage {
+            if u.total_tokens() > 0 {
+                has_msg_usage = true;
+                estimated_cost_usd +=
+                    estimate_cost_usd(m.model.as_deref().or(fallback_model), u);
+            }
+        }
+    }
+    if !has_msg_usage && summary.usage.total_tokens() > 0 {
+        estimated_cost_usd = estimate_cost_usd(fallback_model, &summary.usage);
+    }
     Ok(SessionDetail {
         summary,
         messages,
         resume_command,
         touched_files,
+        estimated_cost_usd,
     })
 }
 

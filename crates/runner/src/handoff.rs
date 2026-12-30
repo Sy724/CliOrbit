@@ -749,6 +749,7 @@ mod tests {
             ],
             resume_command: None,
             touched_files: vec![],
+            estimated_cost_usd: 0.0,
         };
 
         let draft = build_handoff_draft(&detail);
@@ -803,6 +804,7 @@ mod tests {
             }],
             resume_command: None,
             touched_files: vec![],
+            estimated_cost_usd: 0.0,
         };
 
         let draft = build_handoff_draft(&detail);
@@ -873,6 +875,7 @@ mod tests {
             ],
             resume_command: None,
             touched_files: vec![],
+            estimated_cost_usd: 0.0,
         };
 
         let tp = "/Users/sy/.cli-orbit/handoffs/test.md";

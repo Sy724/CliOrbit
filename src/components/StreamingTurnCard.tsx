@@ -520,7 +520,7 @@ export function StreamingTurnCard({
   );
 
   return (
-    <div className={isChat ? "space-y-5" : "space-y-2.5"}>
+    <div className={isChat ? "space-y-9" : "space-y-2.5"}>
       {/* User's just-sent prompt */}
       {turn.prompt.trim() && (() => {
         const parsedPrompt = parsePromptAttachments(turn.prompt);
@@ -542,7 +542,7 @@ export function StreamingTurnCard({
                   />
                 )}
               </div>
-              <div className="pointer-events-none absolute top-full right-0.5 z-10 flex items-center gap-1.5 pt-1 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+              <div className="pointer-events-none absolute top-full right-0.5 z-10 flex items-center gap-1.5 pt-1.5 whitespace-nowrap select-none opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
                 <span className="px-1 text-micro tabular-nums text-zinc-500">
                   {t("common.justNow")}
                 </span>

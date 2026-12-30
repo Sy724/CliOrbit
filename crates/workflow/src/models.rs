@@ -264,6 +264,8 @@ pub struct WorkflowCostSummary {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
     pub cache_hit_rate: f64,
     pub estimated_cost_usd: f64,
 }

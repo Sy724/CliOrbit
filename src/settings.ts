@@ -14,6 +14,13 @@ export interface SourceComposerPref {
   reasoningEffort: ReasoningEffort;
 }
 
+export interface SessionComposerPref {
+  model: string;
+  reasoningEffort: ReasoningEffort;
+  executionMode: ExecutionMode;
+  updatedAt: number;
+}
+
 export interface CustomProject {
   path: string;
   /** Empty means visible under all CLIs; non-empty restricts to listed CLIs (+ All Sessions view). */
@@ -57,10 +64,23 @@ const VALID_EFFORTS = new Set<ReasoningEffort>([
   "xhigh",
 ]);
 
+const VALID_EXECUTION_MODES = new Set<ExecutionMode>([
+  "default",
+  "plan",
+  "acceptEdits",
+  "auto",
+]);
+
 const VALID_SOURCES = new Set<CliSource>(["agy", "claude", "codex"]);
 
 function isValidEffort(val: unknown): val is ReasoningEffort {
   return typeof val === "string" && VALID_EFFORTS.has(val as ReasoningEffort);
+}
+
+function isValidExecutionMode(val: unknown): val is ExecutionMode {
+  return (
+    typeof val === "string" && VALID_EXECUTION_MODES.has(val as ExecutionMode)
+  );
 }
 
 function sanitizeComposerPrefsBySource(
@@ -94,6 +114,63 @@ export function getSavedSourceComposerPref(
 
 const STORAGE_KEY = "cli-orbit-settings-v1";
 const LEGACY_STORAGE_KEY = "cli-hub-settings-v1";
+const SESSION_COMPOSER_PREFS_KEY = "cli-orbit-session-composer-prefs-v1";
+const MAX_SESSION_COMPOSER_PREFS = 500;
+
+export function loadSessionComposerPrefs(): Record<string, SessionComposerPref> {
+  try {
+    const raw = localStorage.getItem(SESSION_COMPOSER_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, SessionComposerPref> = {};
+    for (const [key, value] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (!key || key.startsWith("draft:")) continue;
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const obj = value as Record<string, unknown>;
+      const model = typeof obj.model === "string" ? obj.model.trim() : "";
+      const reasoningEffort = isValidEffort(obj.reasoningEffort)
+        ? obj.reasoningEffort
+        : "medium";
+      const executionMode = isValidExecutionMode(obj.executionMode)
+        ? obj.executionMode
+        : "default";
+      const updatedAt =
+        typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
+          ? obj.updatedAt
+          : 0;
+      result[key] = { model, reasoningEffort, executionMode, updatedAt };
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSessionComposerPrefs(
+  prefs: Record<string, SessionComposerPref>
+): void {
+  try {
+    const entries = Object.entries(prefs).filter(
+      ([key]) => key.length > 0 && !key.startsWith("draft:")
+    );
+    entries.sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0));
+    const trimmed =
+      entries.length > MAX_SESSION_COMPOSER_PREFS
+        ? entries.slice(0, MAX_SESSION_COMPOSER_PREFS)
+        : entries;
+    localStorage.setItem(
+      SESSION_COMPOSER_PREFS_KEY,
+      JSON.stringify(Object.fromEntries(trimmed))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
   {

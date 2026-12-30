@@ -12,6 +12,7 @@ import {
   Sparkles,
   Terminal,
   Wand2,
+  Workflow,
   X,
   Zap,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import type {
 
 interface WorkflowLaunchModalProps {
   template: WorkflowTemplate;
+  templates?: WorkflowTemplate[];
   clis: DetectedCli[];
   workspaces: WorkspaceStat[];
   defaultWorkspace: string | null;
@@ -53,8 +55,46 @@ interface WorkflowLaunchModalProps {
 
 const CLI_SOURCES: CliSource[] = ["codex", "claude", "agy"];
 
+function adaptStagesForProfile(
+  rawStages: WorkflowStage[],
+  workspaceProfile: WorkspaceProfile | null,
+  installedSources: CliSource[]
+): { stages: WorkflowStage[]; notes: string[]; changed: boolean } {
+  const notes: string[] = [];
+  let changed = false;
+  const stages = rawStages.map((st) => {
+    if (
+      st.kind === "agent" &&
+      installedSources.length > 0 &&
+      !installedSources.includes(st.source)
+    ) {
+      const fallback = installedSources[0];
+      notes.push(
+        `${st.name}: ${SOURCE_META[st.source].label} → ${SOURCE_META[fallback].label}`
+      );
+      changed = true;
+      return { ...st, source: fallback, model: null };
+    }
+    if (
+      workspaceProfile &&
+      st.kind === "command" &&
+      workspaceProfile.recommendedVerifyCommand &&
+      (!st.command ||
+        ((st.command === "pnpm test" || st.command === "npm test") &&
+          !workspaceProfile.verifyCommands.some((c) => c.command === st.command)))
+    ) {
+      notes.push(`${st.name}: ${workspaceProfile.recommendedVerifyCommand}`);
+      changed = true;
+      return { ...st, command: workspaceProfile.recommendedVerifyCommand };
+    }
+    return st;
+  });
+  return { stages, notes, changed };
+}
+
 export function WorkflowLaunchModal({
   template,
+  templates,
   clis,
   workspaces,
   defaultWorkspace,
@@ -63,6 +103,11 @@ export function WorkflowLaunchModal({
   onClose,
 }: WorkflowLaunchModalProps) {
   const { t } = useI18n();
+  const availableTemplates =
+    templates && templates.length > 0 ? templates : [template];
+  const [selectedTemplateId, setSelectedTemplateId] = useState(template.id);
+  const activeTemplate =
+    availableTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? template;
   const [workspacePath, setWorkspacePath] = useState(
     defaultWorkspace || workspaces[0]?.workspacePath || ""
   );
@@ -101,6 +146,21 @@ export function WorkflowLaunchModal({
     clis.some((c) => c.source === src && c.installed)
   );
 
+  const handleSelectTemplate = (nextId: string) => {
+    const nextTpl = availableTemplates.find((tpl) => tpl.id === nextId);
+    if (!nextTpl) return;
+    setSelectedTemplateId(nextTpl.id);
+    const cloned = nextTpl.stages.map((s) => ({
+      ...s,
+      context: { ...s.context },
+    }));
+    const adapted = adaptStagesForProfile(cloned, profile, installedSources);
+    setStages(adapted.stages);
+    setAdaptNotes(adapted.notes);
+    setOverridden(adapted.changed);
+    setRationale(null);
+  };
+
   // Auto-profile workspace & intelligently adapt unavailable CLIs or generic test commands
   useEffect(() => {
     const ws = workspacePath.trim();
@@ -114,39 +174,15 @@ export function WorkflowLaunchModal({
       .then((p) => {
         if (cancelled) return;
         setProfile(p);
-        const notes: string[] = [];
-        let changed = false;
-        setStages((prev) =>
-          prev.map((st) => {
-            if (
-              st.kind === "agent" &&
-              installedSources.length > 0 &&
-              !installedSources.includes(st.source)
-            ) {
-              const fallback = installedSources[0];
-              notes.push(
-                `${st.name}: ${SOURCE_META[st.source].label} → ${SOURCE_META[fallback].label}`
-              );
-              changed = true;
-              return { ...st, source: fallback, model: null };
-            }
-            if (
-              st.kind === "command" &&
-              p.recommendedVerifyCommand &&
-              (!st.command ||
-                ((st.command === "pnpm test" || st.command === "npm test") &&
-                  !p.verifyCommands.some((c) => c.command === st.command)))
-            ) {
-              notes.push(`${st.name}: ${p.recommendedVerifyCommand}`);
-              changed = true;
-              return { ...st, command: p.recommendedVerifyCommand };
-            }
-            return st;
-          })
-        );
-        if (changed) {
+        let adaptedResult: { notes: string[]; changed: boolean } | null = null;
+        setStages((prev) => {
+          const adapted = adaptStagesForProfile(prev, p, installedSources);
+          adaptedResult = { notes: adapted.notes, changed: adapted.changed };
+          return adapted.stages;
+        });
+        if (adaptedResult && (adaptedResult as { changed: boolean }).changed) {
           setOverridden(true);
-          setAdaptNotes(notes);
+          setAdaptNotes((adaptedResult as { notes: string[] }).notes);
         }
       })
       .catch(() => {
@@ -267,11 +303,11 @@ export function WorkflowLaunchModal({
             <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" />
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">
-                {t("wf.launchTitle")} · {template.name}
+                {t("wf.launchTitle")} · {activeTemplate.name}
               </h2>
-              {template.description && (
+              {activeTemplate.description && (
                 <p className="mt-0.5 text-micro text-zinc-400">
-                  {template.description}
+                  {activeTemplate.description}
                 </p>
               )}
             </div>
@@ -286,6 +322,34 @@ export function WorkflowLaunchModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto pr-0.5">
+          {/* Workflow Template Picker */}
+          {availableTemplates.length > 1 && (
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-caption font-medium text-zinc-400">
+                <Workflow className="h-3.5 w-3.5" />
+                {t("wf.launchTemplate")}
+              </label>
+              <SelectField
+                value={activeTemplate.id}
+                onChange={(e) => handleSelectTemplate(e.target.value)}
+              >
+                {availableTemplates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ·{" "}
+                    {t("wf.launchTemplateStageCount", {
+                      count: tpl.stages.length,
+                    })}
+                  </option>
+                ))}
+              </SelectField>
+              {activeTemplate.description && (
+                <p className="mt-1 text-micro text-zinc-500">
+                  {activeTemplate.description}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Workspace */}
           <div>
             <label className="mb-1.5 flex items-center gap-1.5 text-caption font-medium text-zinc-400">
@@ -648,7 +712,7 @@ export function WorkflowLaunchModal({
             onClick={() => {
               const parsedBudget = Number(budgetInput);
               onLaunch({
-                templateId: template.id,
+                templateId: activeTemplate.id,
                 workspacePath: workspacePath.trim(),
                 goal: buildPromptWithAttachments(goal.trim(), attachments),
                 stagesOverride: overridden ? stages : null,
